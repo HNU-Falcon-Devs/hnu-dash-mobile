@@ -153,6 +153,8 @@ extension OfflineV2Store on SecureAttendanceStore {
         .isNotEmpty;
   }
 
+  bool permitsV2Collection() => !_hasUnsettledLegacy();
+
   bool _hasUnsettledLegacy() {
     _ensureOpen();
     return _database
@@ -287,8 +289,9 @@ extension OfflineV2Store on SecureAttendanceStore {
   void saveV2Preparation(
     V2Request request,
     V2Preparation preparation,
-    V2Anchor anchor,
-  ) {
+    V2Anchor anchor, {
+    bool captureClosed = false,
+  }) {
     _v2Transaction(() {
       final rows = _database.select(
         '''
@@ -321,8 +324,8 @@ extension OfflineV2Store on SecureAttendanceStore {
       _database.execute(
         '''
         INSERT INTO offline_v2_preparations
-          (preparation_id,request_id,staff_user_id,event_id,receipt,anchor)
-        VALUES (?,?,?,?,?,?);
+          (preparation_id,request_id,staff_user_id,event_id,receipt,anchor,capture_closed)
+        VALUES (?,?,?,?,?,?,?);
         ''',
         [
           preparation.id,
@@ -331,6 +334,7 @@ extension OfflineV2Store on SecureAttendanceStore {
           request.scope.eventId,
           jsonEncode(preparation.receipt),
           jsonEncode(anchor.toJson()),
+          captureClosed ? 1 : 0,
         ],
       );
     });

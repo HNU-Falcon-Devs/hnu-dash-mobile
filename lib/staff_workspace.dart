@@ -1168,7 +1168,14 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         final discovery = V2Discovery(
           owner: account,
           available: () => controller.accountAvailable && _foreground,
-          session: () => gateway.client.auth.getSession(),
+          session: () async {
+            final session = await gateway.client.auth.getSession();
+            if (session == null) return null;
+            return StaffScanSession(
+              staffUserId: session.user.id,
+              accessToken: session.accessToken,
+            );
+          },
           rpc: (name, parameters, token) => gateway.client
               .rpc(name, params: parameters)
               .setHeader('Authorization', 'Bearer $token'),

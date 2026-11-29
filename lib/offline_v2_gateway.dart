@@ -94,6 +94,7 @@ class OfflineV2Controller {
   String? _checkpoint;
   bool _prepareAllowed = false;
   bool _replayOnly = false;
+  bool _knownClosed = false;
   bool _collecting = false;
   bool _invalidated = false;
   bool _busy = false;
@@ -146,6 +147,11 @@ class OfflineV2Controller {
 
   bool get canPrepare => accountAvailable && _prepareAllowed;
 
+  bool get canResume =>
+      accountAvailable &&
+      selected?.canCapture == true &&
+      _store.permitsV2Collection();
+
   void clearSelection() {
     _ensureIdle();
     stop();
@@ -153,6 +159,7 @@ class OfflineV2Controller {
     _selected = null;
     _prepareAllowed = false;
     _replayOnly = false;
+    _knownClosed = false;
   }
 
   /// An exact local receipt is required for offline recovery. Never synthesize
@@ -164,6 +171,7 @@ class OfflineV2Controller {
     _selected = null;
     _prepareAllowed = false;
     _replayOnly = false;
+    _knownClosed = false;
     final saved = _store.readV2Preparation(id);
     _scope = saved.scope;
     _selected = saved.preparation.id;
@@ -177,8 +185,9 @@ class OfflineV2Controller {
       final scope = saved.scope;
       if (scope.eventId == event.eventId &&
           scope.assignmentId == event.assignmentId &&
-          scope.organizationId == event.organizationId &&
-          (event.terminal || !event.preparationExists)) {
+          (scope.organizationId != event.organizationId ||
+              event.terminal ||
+              !event.preparationExists)) {
         _store.stopV2Capture(saved.preparation.id);
         if (_selected == saved.preparation.id) stop();
       }
@@ -190,8 +199,7 @@ class OfflineV2Controller {
     for (final saved in savedPreparations) {
       final scope = saved.scope;
       if (scope.eventId == event.eventId &&
-          scope.assignmentId == event.assignmentId &&
-          scope.organizationId == event.organizationId) {
+          scope.assignmentId == event.assignmentId) {
         _store.stopV2Capture(saved.preparation.id);
         if (_selected == saved.preparation.id) stop();
       }
@@ -207,16 +215,24 @@ class OfflineV2Controller {
     _selected = null;
     _prepareAllowed = false;
     _replayOnly = false;
+    _knownClosed = false;
     observeAssignment(event);
     if (event.checkpoints == null || event.checkpoints!.isEmpty) return;
     final scope = event.scope;
-    final saved = _store.findV2Preparation(scope);
+    final V2SavedPreparation? saved;
+    try {
+      saved = _store.findV2Preparation(scope);
+    } catch (_) {
+      fenceAssignment(event);
+      rethrow;
+    }
     _scope = scope;
     _selected = saved?.preparation.id;
     if (saved != null) return;
     _replayOnly = event.preparationExists;
-    _prepareAllowed = event.canPrepare ||
-        (_replayOnly && _store.hasV2Request(scope));
+    _knownClosed = event.terminal;
+    _prepareAllowed =
+        event.canPrepare || (_replayOnly && _store.hasV2Request(scope));
   }
 
   /// Select an injected fixture and recover the exact encrypted context.
@@ -230,6 +246,7 @@ class OfflineV2Controller {
     _scope = scope;
     _prepareAllowed = _selected == null;
     _replayOnly = false;
+    _knownClosed = false;
   }
 
   void stop() {
@@ -261,6 +278,7 @@ class OfflineV2Controller {
     _scope = null;
     _prepareAllowed = false;
     _replayOnly = false;
+    _knownClosed = false;
   }
 
   void _ensureNetwork(int epoch) {
@@ -348,7 +366,12 @@ class OfflineV2Controller {
           ? 'replayed'
           : 'unknown',
     );
-    _store.saveV2Preparation(request, preparation, anchor);
+    _store.saveV2Preparation(
+      request,
+      preparation,
+      anchor,
+      captureClosed: _knownClosed,
+    );
     _selected = preparation.id;
     _prepareAllowed = false;
   });
@@ -359,7 +382,7 @@ class OfflineV2Controller {
   void resume() {
     _ensureIdle();
     final saved = selected;
-    if (!_foreground() || saved == null || !saved.canCapture) {
+    if (!_foreground() || saved == null || !canResume) {
       throw StateError('The original preparation cannot resume capture.');
     }
     stop();

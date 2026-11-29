@@ -21,7 +21,7 @@ class EntryV2Workspace extends StatefulWidget {
 
   final OfflineV2Controller controller;
   final V2Discovery discovery;
-  final Stream<void> accountChanges;
+  final Stream<String?> accountChanges;
   final ScannerSurfaceBuilder? scannerBuilder;
 
   @override
@@ -32,11 +32,12 @@ class EntryV2Workspace extends StatefulWidget {
 class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     with WidgetsBindingObserver {
   OfflineV2Controller get controller => widget.controller;
-  StreamSubscription<void>? _auth;
+  StreamSubscription<String?>? _auth;
   List<V2AssignedEvent> _events = [];
   V2AssignedEvent? _detail;
   String? _discoveryError;
   bool _discovered = false;
+  bool _loading = false;
   bool _foreground = true;
   int _epoch = 0;
   bool _busy = false;
@@ -76,7 +77,12 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       controller.suspend();
       if (mounted) {
         _dismissActiveRoute();
-        setState(() {});
+        setState(() {
+          if (_loading) {
+            _discoveryError = 'Discovery interrupted. Refresh explicitly.';
+          }
+          _loading = false;
+        });
       }
     }
   }
@@ -112,17 +118,21 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
   bool _current(int epoch) =>
       mounted && _foreground && controller.accountAvailable && epoch == _epoch;
 
-  Future<void> _refresh() => _run(() async {
-    if (controller.collecting) return;
+  Future<void> _refresh() async {
+    if (_busy || _loading || !_foreground || !controller.accountAvailable ||
+        controller.collecting) {
+      return;
+    }
     final epoch = ++_epoch;
     setState(() {
       _events = [];
       _discovered = false;
+      _loading = true;
       _discoveryError = null;
       _detail = null;
     });
-    controller.clearSelection();
     try {
+      controller.clearSelection();
       final events = await widget.discovery.list(() => _current(epoch));
       if (!_current(epoch)) return;
       for (final event in events) {
@@ -139,8 +149,10 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
               'Assigned events unavailable. Saved recovery remains separate.',
         );
       }
+    } finally {
+      if (_current(epoch)) setState(() => _loading = false);
     }
-  });
+  }
 
   Future<V2AssignedEvent> _readDetail(
     V2AssignedEvent event,
@@ -183,14 +195,20 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     if (!controller.canPrepare) return;
     await controller.prepare();
     if (!_current(epoch)) return;
-    if (fresh.terminal) controller.observeAssignment(fresh);
-    setState(() => _message = 'Original preparation saved. Start explicitly.');
+    setState(
+      () => _message = fresh.terminal
+          ? 'Original receipt recovered. Capture is closed; evidence retained.'
+          : 'Original preparation saved. Start explicitly.',
+    );
   });
 
   Future<void> _recover(String id) => _run(() {
     _epoch++;
+    setState(() {
+      _detail = null;
+      _loading = false;
+    });
     controller.selectSaved(id);
-    setState(() => _detail = null);
   });
 
   Future<bool> _confirm(String title, String content, String action) async {
@@ -315,10 +333,13 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
             const Text('Synthetic IDs only. Not official attendance.'),
             if (!collecting) ...[
               OutlinedButton(
-                onPressed: _busy ? null : _refresh,
+                onPressed: _busy || _loading ? null : _refresh,
                 child: const Text('Refresh policy 2 assignments'),
               ),
+              if (_loading) const LinearProgressIndicator(),
               if (_discoveryError != null) Text(_discoveryError!),
+              if (!_loading && !_discovered && _discoveryError == null)
+                const Text('Online assignments not loaded. Refresh explicitly.'),
               if (_discovered && _events.isEmpty)
                 const Text('No registered policy 2 assignments.'),
               for (final event in _events)
@@ -352,7 +373,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
               Text('Observed server state: ${_detail!.state}'),
               if (_detail!.state == 'DRAFT')
                 const Text(
-                  'DRAFT is preparation only. Local evidence does not open '
+                  'DRAFT is not an open event. Local evidence does not open '
                   'attendance; Backend validates actual opening and timing.',
                 ),
               for (final checkpoint in _detail!.checkpoints ?? [])
@@ -428,7 +449,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                 ),
               ] else ...[
                 FilledButton(
-                  onPressed: _busy || !saved.canCapture
+                  onPressed: _busy || !controller.canResume
                       ? null
                       : () => _run(controller.resume),
                   child: const Text('Resume local collection'),
@@ -475,7 +496,8 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
               ],
             ],
             if (_busy) const LinearProgressIndicator(),
-            if (_message != null) Text(_message!),
+            if (_message != null)
+              Semantics(liveRegion: true, child: Text(_message!)),
           ],
         ),
       );

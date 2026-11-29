@@ -121,7 +121,7 @@ The job uses the pinned Flutter SDK, enforces the lockfile, inventories Dart pac
 
 No distribution clearance: verify upstream binary provenance (packaging/stripping can change hashes), security advisories, exact license/attribution requirements, institution approval, and provide offline user-accessible notices plus required accompanying materials before redistribution. No new dependencies or license acceptance inferred. The current developer APK identity is not a production identity, and existing encrypted evidence must not be deleted or moved to force an upgrade. Signed release, production config, device support policy and physical encrypted-data upgrade checks remain separately gated by [Mobile #19](https://github.com/HNU-Falcon-Devs/hnu-dash-mobile/issues/19), [Mobile #13](https://github.com/HNU-Falcon-Devs/hnu-dash-mobile/issues/13) and [Backend #24](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/24).
 
-## M1 policy 2 — fixture-only local-first consumer
+## M1 policy 2 — local-first evidence foundation
 
 Authorized [M1 package](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/27#issuecomment-7226350590)
 and [owner approval](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/27#issuecomment-7226560645).
@@ -132,13 +132,13 @@ and [B2 evidence/accounting](https://github.com/HNU-Falcon-Devs/hnu-dash-backend
 - `lib/offline_v2.dart`: exact policy 2 receipt/clock/status parsing, separate QR
   and confirmation observations, advisory consecutive checkpoint/category
   warnings. B2 is the only eligibility authority.
-- `lib/offline_v2_gateway.dart`: explicit injected fixture context; no
-  connection from `main.dart` or normal Staff navigation. The harness must
-  provide the securely restored original owner, a monotonic account-change
-  epoch (including sign-out and A→B→A), live session for RPCs and foreground
-  state. No new offline login. Each request pins the bearer via the existing
-  per-query header technique. Late results after account/lifecycle change
-  leave immutable attempts unconfirmed.
+- `lib/offline_v2_gateway.dart`: existing local-first controller used by the
+  synthetic fixture harness and bounded Entry-M registered Staff route below.
+  The controller binds the securely restored original owner, a monotonic
+  account-change epoch (including sign-out and A→B→A), live session for RPCs
+  and foreground state. No new offline login. Each request pins the bearer
+  via the existing per-query header technique. Late results after
+  account/lifecycle change leave immutable attempts unconfirmed.
 - SQLCipher schema 4 adds separate requests/preparations/claims. No v1
   conversion, rekey or deletion. Original request UUID/observation is
   persisted before dispatch; a replay cannot create a response anchor.
@@ -182,10 +182,39 @@ Generic submitted receipts are not accepted attendance. SQLSTATE 22023/23505
 retain blocked immutable claim evidence; 42501/55000 pause admission with
 original evidence retained; 40001, transport interruption and malformed
 acknowledgement remain unconfirmed. No client-side deadline admission or
-roster eligibility decision. The test-only workspace is under `test/`,
-not an ordinary navigation route. Mock transport and encrypted fixture tests
-do not establish actual Backend HTTP, real OAuth or physical Android
-acceptance. Ordinary version discovery, creation/opening/assignment and
-coordinated activation/cutover require separate Backend-owned contracts,
-combined tuple acceptance and owner authorization. Mobile #13/#19 and
+roster eligibility decision. The original fixture workspace remains under
+`test/`; normal Staff navigation uses registered Entry-M discovery instead.
+Mock transport and encrypted fixture tests do not establish actual Backend
+HTTP, real OAuth or physical Android acceptance. Coordinated activation
+requires combined tuple acceptance and separate owner authorization. Mobile #13/#19 and
 institutional QR/privacy/recovery/redistribution gates remain pending.
+
+## Entry-M — registered policy 2 Staff navigation (development only)
+
+[Approved scope](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/27#issuecomment-7259243646)
+and [owner authorization](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/27#issuecomment-7259481070);
+pinned [Entry-B contract](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/blob/d090a91eb7a9b420ef7f9eb5bc9edddf2c0bb460/docs/integration/offline-first-entry.md).
+The Staff workspace provides separate registered policy-2 assigned events
+and saved encrypted preparations, without routing legacy events through v2.
+The ordinary legacy list remains policy-1 scoped by Backend RLS.
+
+- Online discovery uses `list_assigned_events_v2(p_limit,p_offset)` and
+  `get_assigned_event_v2(p_event_id,p_assignment_id)`. The list envelope
+  establishes policy provenance; detail has no policy_version field.
+- Fresh preparation requires an eligible detail; an existing preparation may
+  be recovered only from the original encrypted receipt or persisted request.
+  Missing local evidence is support-only. Frozen DRAFT preparation does not
+  open an event. Local evidence remains unverified.
+- The existing Staff scan gateway owns the account-bound SQLCipher handle;
+  policy-2 navigation temporarily leases it exclusively and invalidates the
+  controller on release, sign-out or switch, without deleting evidence.
+  Saved recovery is separate from discovery; a pending discovery does not
+  block selecting an original stored scope. Known closure, denial or
+  contradiction fences capture, not evidence retention or authorized retry.
+- Capture, warnings, explicit sync and immutable completion reuse M1/B1/B2.
+  No schema/dependency/key change, automatic upload, roster cache, production
+  QR input, fixture promotion, activation toggle or local eligibility verdict.
+
+The registered route is a development consumer candidate, not ordinary
+operational activation. Combined Entry-QA, physical Android QA and all
+institutional, privacy, security and distribution gates remain separate.

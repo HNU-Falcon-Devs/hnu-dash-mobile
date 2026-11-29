@@ -1,7 +1,6 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
-
 import 'offline_capture.dart';
 import 'offline_v2.dart';
+import 'scan_ingestion.dart';
 
 /// Provenance is the versioned Staff RPC, not a legacy offline flag.
 class V2AssignedEvent {
@@ -161,7 +160,7 @@ class V2Discovery {
 
   final String owner;
   final bool Function() available;
-  final Future<Session?> Function() session;
+  final CurrentStaffSession session;
   final V2DiscoveryCall rpc;
 
   Future<dynamic> _call(
@@ -178,7 +177,7 @@ class V2Discovery {
     ensure();
     final auth = await session();
     ensure();
-    if (auth == null || auth.user.id != owner || auth.accessToken.isEmpty) {
+    if (auth == null || auth.staffUserId != owner || auth.accessToken.isEmpty) {
       throw StateError('Live Staff session unavailable.');
     }
     final raw = await rpc(name, parameters, auth.accessToken);
@@ -201,7 +200,17 @@ class V2Discovery {
           page.items.any((event) => !ids.add(event.eventId))) {
         throw StateError('Assignments changed while loading; refresh.');
       }
-      items.addAll(page.items);
+      for (final event in page.items) {
+        if (items.isNotEmpty) {
+          final previous = items.last;
+          if (event.starts.isAfter(previous.starts) ||
+              (event.starts == previous.starts &&
+                  event.eventId.compareTo(previous.eventId) <= 0)) {
+            throw StateError('Assignments changed while loading; refresh.');
+          }
+        }
+        items.add(event);
+      }
     } while (items.length < total);
     return List.unmodifiable(items);
   }
