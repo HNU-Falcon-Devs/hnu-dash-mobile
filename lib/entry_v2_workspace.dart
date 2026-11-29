@@ -1,0 +1,490 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'entry_v2.dart';
+import 'offline_v2.dart';
+import 'offline_v2_gateway.dart';
+import 'student_qr_scanner.dart';
+
+/// Ordinary assigned-event navigation and original encrypted recovery.
+/// No arbitrary event ID entry or fixture selector.
+class EntryV2Workspace extends StatefulWidget {
+  const EntryV2Workspace({
+    super.key,
+    required this.controller,
+    required this.discovery,
+    required this.accountChanges,
+    this.scannerBuilder,
+  });
+
+  final OfflineV2Controller controller;
+  final V2Discovery discovery;
+  final Stream<void> accountChanges;
+  final ScannerSurfaceBuilder? scannerBuilder;
+
+  @override
+  State<EntryV2Workspace> createState() =>
+      _EntryV2WorkspaceState();
+}
+
+class _EntryV2WorkspaceState extends State<EntryV2Workspace>
+    with WidgetsBindingObserver {
+  OfflineV2Controller get controller => widget.controller;
+  StreamSubscription<void>? _auth;
+  List<V2AssignedEvent> _events = [];
+  V2AssignedEvent? _detail;
+  String? _discoveryError;
+  bool _discovered = false;
+  bool _foreground = true;
+  int _epoch = 0;
+  bool _busy = false;
+  String? _message;
+  Route<dynamic>? _activeRoute;
+
+  void _dismissActiveRoute() {
+    final route = _activeRoute;
+    _activeRoute = null;
+    if (route != null && route.isActive) {
+      Navigator.of(context, rootNavigator: true).removeRoute(route);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _auth = widget.accountChanges.listen((_) {
+      if (!controller.accountAvailable) {
+        controller.detach();
+        _epoch++;
+        if (mounted) {
+          _dismissActiveRoute();
+          setState(() => _message = null);
+        }
+      }
+    });
+    unawaited(_refresh());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground) {
+      _epoch++;
+      controller.suspend();
+      if (mounted) {
+        _dismissActiveRoute();
+        setState(() {});
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _epoch++;
+    controller.suspend();
+    unawaited(_auth?.cancel());
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  Future<void> _run(FutureOr<void> Function() action) async {
+    if (_busy || !_foreground || !controller.accountAvailable) return;
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    try {
+      await action();
+    } catch (_) {
+      if (mounted && controller.accountAvailable) {
+        setState(
+          () => _message = 'Operation not confirmed. Evidence retained; retry or contact support.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  bool _current(int epoch) =>
+      mounted && _foreground && controller.accountAvailable && epoch == _epoch;
+
+  Future<void> _refresh() => _run(() async {
+    if (controller.collecting) return;
+    final epoch = ++_epoch;
+    setState(() {
+      _events = [];
+      _discovered = false;
+      _discoveryError = null;
+      _detail = null;
+    });
+    controller.clearSelection();
+    try {
+      final events = await widget.discovery.list(() => _current(epoch));
+      if (!_current(epoch)) return;
+      for (final event in events) {
+        controller.observeAssignment(event);
+      }
+      setState(() {
+        _events = events;
+        _discovered = true;
+      });
+    } catch (_) {
+      if (_current(epoch)) {
+        setState(
+          () => _discoveryError =
+              'Assigned events unavailable. Saved recovery remains separate.',
+        );
+      }
+    }
+  });
+
+  Future<V2AssignedEvent> _readDetail(
+    V2AssignedEvent event,
+    int epoch,
+  ) async {
+    try {
+      return await widget.discovery.detail(event, () => _current(epoch));
+    } on PostgrestException catch (error) {
+      if (_current(epoch) &&
+          (error.code == '42501' || error.code == '55000')) {
+        controller.fenceAssignment(event);
+      }
+      rethrow;
+    } on FormatException {
+      if (_current(epoch)) controller.fenceAssignment(event);
+      rethrow;
+    }
+  }
+
+  Future<void> _open(V2AssignedEvent event) => _run(() async {
+    final epoch = ++_epoch;
+    controller.clearSelection();
+    setState(() => _detail = null);
+    final detail = await _readDetail(event, epoch);
+    if (!_current(epoch)) return;
+    controller.selectRegistered(detail);
+    setState(() => _detail = detail);
+  });
+
+  Future<void> _prepare() => _run(() async {
+    final event = _detail;
+    if (event == null) return;
+    final epoch = ++_epoch;
+    controller.clearSelection();
+    setState(() => _detail = null);
+    final fresh = await _readDetail(event, epoch);
+    if (!_current(epoch)) return;
+    controller.selectRegistered(fresh);
+    setState(() => _detail = fresh);
+    if (!controller.canPrepare) return;
+    await controller.prepare();
+    if (!_current(epoch)) return;
+    if (fresh.terminal) controller.observeAssignment(fresh);
+    setState(() => _message = 'Original preparation saved. Start explicitly.');
+  });
+
+  Future<void> _recover(String id) => _run(() {
+    _epoch++;
+    controller.selectSaved(id);
+    setState(() => _detail = null);
+  });
+
+  Future<bool> _confirm(String title, String content, String action) async {
+    if (!mounted || !_foreground || !controller.accountAvailable) return false;
+    final route = DialogRoute<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Text(content),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(action),
+          ),
+        ],
+      ),
+    );
+    _activeRoute = route;
+    try {
+      final confirmed = await Navigator.of(
+        context,
+        rootNavigator: true,
+      ).push(route);
+      return confirmed == true &&
+          mounted &&
+          _foreground &&
+          controller.accountAvailable;
+    } finally {
+      if (identical(_activeRoute, route)) _activeRoute = null;
+    }
+  }
+
+  Future<void> _scan() async {
+    V2PendingQr? observation;
+    try {
+      final route = MaterialPageRoute<String>(
+        builder: (_) => StudentQrScannerPage(
+          scannerBuilder: widget.scannerBuilder,
+          onObservation: (id) async {
+            observation = await controller.observeQr(id);
+          },
+        ),
+      );
+      _activeRoute = route;
+      final result = await Navigator.of(
+        context,
+        rootNavigator: true,
+      ).push(route);
+      if (identical(_activeRoute, route)) _activeRoute = null;
+      final pending = observation;
+      if (!mounted ||
+          !_foreground ||
+          !controller.accountAvailable ||
+          result == null ||
+          pending == null ||
+          result != pending.studentId) {
+        return;
+      }
+      if (pending.warning != null) {
+        final description = switch (pending.warning!) {
+          V2Warning.early => 'Before the planned checkpoint window.',
+          V2Warning.late => 'At or after the planned checkpoint end.',
+          V2Warning.unknown => 'The observation clock is unavailable.',
+        };
+        if (!await _confirm(
+          'Schedule warning',
+          '$description Continue collecting unverified evidence?',
+          'Continue',
+        )) {
+          return;
+        }
+        controller.continueAfterWarning(pending);
+      }
+      final saved = controller.selected!;
+      final checkpoint = saved.preparation.checkpoints.singleWhere(
+        (c) => c.id == pending.checkpointId,
+      );
+      if (!await _confirm(
+        'Confirm local capture',
+        '${saved.preparation.receipt['event_title']}\n'
+            '${checkpoint.label} (${checkpoint.direction})\n'
+            'Student ID: ${maskStudentId(pending.studentId)}\n'
+            'Save unverified evidence only, not attendance.',
+        'Save locally',
+      )) {
+        return;
+      }
+      final claim = await controller.confirm(pending);
+      final clock = claim.parameters['p_clock'] as Map;
+      if (mounted && controller.accountAvailable) {
+        setState(
+          () => _message = clock['anomaly'] == 'none'
+              ? 'Saved locally. No upload or attendance decision.'
+              : 'Saved locally with uncertain timing. No attendance decision.',
+        );
+      }
+    } finally {
+      controller.cancelQr();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!controller.accountAvailable) {
+      return const Scaffold(
+        body: Center(child: Text('Original Staff session unavailable.')),
+      );
+    }
+    try {
+      final saved = controller.selected;
+      final counts = controller.counts;
+      final collecting = controller.collecting;
+      return Scaffold(
+        appBar: AppBar(title: const Text('Policy 2 assigned events')),
+        body: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Text('Synthetic IDs only. Not official attendance.'),
+            if (!collecting) ...[
+              OutlinedButton(
+                onPressed: _busy ? null : _refresh,
+                child: const Text('Refresh policy 2 assignments'),
+              ),
+              if (_discoveryError != null) Text(_discoveryError!),
+              if (_discovered && _events.isEmpty)
+                const Text('No registered policy 2 assignments.'),
+              for (final event in _events)
+                Card(
+                  child: ListTile(
+                    title: Text(event.title),
+                    subtitle: Text('Server state: ${event.state}'),
+                    onTap: _busy ? null : () => _open(event),
+                  ),
+                ),
+              const Text('Saved encrypted preparations — this account only'),
+              for (final preparation in controller.savedPreparations)
+                Card(
+                  child: ListTile(
+                    title: Text(
+                      preparation.preparation.receipt['event_title'] as String,
+                    ),
+                    subtitle: Text(
+                      preparation.canCapture
+                          ? 'Original saved scope — local recovery'
+                          : 'Capture closed — evidence retained',
+                    ),
+                    onTap: _busy
+                        ? null
+                        : () => _recover(preparation.preparation.id),
+                  ),
+                ),
+            ],
+            if (_detail != null) ...[
+              Text(_detail!.title),
+              Text('Observed server state: ${_detail!.state}'),
+              if (_detail!.state == 'DRAFT')
+                const Text(
+                  'DRAFT is preparation only. Local evidence does not open '
+                  'attendance; Backend validates actual opening and timing.',
+                ),
+              for (final checkpoint in _detail!.checkpoints ?? [])
+                Text('${checkpoint.label} (${checkpoint.direction})'),
+            ],
+            Text(
+              'Installation unresolved: ${controller.installationUnresolved} / 2400',
+            ),
+            if (saved == null || counts == null) ...[
+              if (_detail != null && controller.canPrepare)
+                FilledButton(
+                  onPressed: _busy ? null : _prepare,
+                  child: Text(
+                    _detail!.preparationExists
+                        ? 'Recover original preparation receipt'
+                        : 'Prepare online',
+                  ),
+                )
+              else if (_detail?.preparationExists == true)
+                const Text(
+                  'Original local preparation unavailable. Contact support; '
+                  'do not prepare a replacement.',
+                )
+              else if (_detail != null)
+                const Text('Preparation is not currently available.'),
+            ] else ...[
+              Text(saved.preparation.receipt['event_title'] as String),
+              Text('Preparation: ${saved.preparation.id}'),
+              Text(
+                'State at issuance: '
+                '${saved.preparation.receipt['prepared_event_state']} '
+                '(historical, not current authority).',
+              ),
+              const Text(
+                'Local collection is unverified; the device cannot open an '
+                'event or determine official attendance.',
+              ),
+              Text(
+                'Queued: ${counts.queued}; attempted: ${counts.attempted}; '
+                'submitted: ${counts.submitted}; blocked: ${counts.blocked}',
+              ),
+              Text('Accounting: ${saved.disposition ?? 'not declared'}'),
+              if (saved.intent != null)
+                Text('Retained completion count: ${saved.intent}'),
+              if (collecting) ...[
+                DropdownButton<String>(
+                  hint: const Text('Select checkpoint'),
+                  value: controller.selectedCheckpoint,
+                  items: [
+                    for (final c in saved.preparation.checkpoints)
+                      DropdownMenuItem(
+                        value: c.id,
+                        child: Text('${c.label} (${c.direction})'),
+                      ),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (id) {
+                          if (id != null) {
+                            setState(() => controller.selectCheckpoint(id));
+                          }
+                        },
+                ),
+                FilledButton(
+                  onPressed: _busy || controller.selectedCheckpoint == null
+                      ? null
+                      : () => _run(_scan),
+                  child: const Text('Scan QR'),
+                ),
+                OutlinedButton(
+                  onPressed: _busy ? null : () => setState(controller.stop),
+                  child: const Text('Stop collecting'),
+                ),
+              ] else ...[
+                FilledButton(
+                  onPressed: _busy || !saved.canCapture
+                      ? null
+                      : () => _run(controller.resume),
+                  child: const Text('Resume local collection'),
+                ),
+                OutlinedButton(
+                  onPressed: _busy
+                      ? null
+                      : () => _run(() async {
+                          final status = await controller.checkStatus();
+                          if (mounted) {
+                            setState(
+                              () => _message =
+                                  'Server: ${status.state}; submitted: ${status.count}.',
+                            );
+                          }
+                        }),
+                  child: const Text('Check server status'),
+                ),
+                FilledButton(
+                  onPressed: _busy || counts.unresolved == 0
+                      ? null
+                      : () => _run(controller.sync),
+                  child: const Text('Synchronize selected preparation'),
+                ),
+                FilledButton(
+                  onPressed:
+                      _busy ||
+                          counts.unresolved != 0 ||
+                          (saved.disposition != null &&
+                              saved.disposition != 'completed')
+                      ? null
+                      : () => _run(() async {
+                          final count = counts.submitted;
+                          if (await _confirm(
+                            'Complete preparation?',
+                            'Declare $count distinct acknowledged claims. This stops collection permanently, not attendance acceptance.',
+                            'Declare $count',
+                          )) {
+                            await controller.complete(count);
+                          }
+                        }),
+                  child: const Text('Complete preparation'),
+                ),
+              ],
+            ],
+            if (_busy) const LinearProgressIndicator(),
+            if (_message != null) Text(_message!),
+          ],
+        ),
+      );
+    } catch (_) {
+      return const Scaffold(
+        body: Center(
+          child: Text('Secure context unavailable. Evidence retained.'),
+        ),
+      );
+    }
+  }
+}

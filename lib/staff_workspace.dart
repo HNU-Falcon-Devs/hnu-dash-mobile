@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'development_scan_policy.dart';
+import 'entry_v2.dart';
+import 'entry_v2_workspace.dart';
 import 'offline_capture.dart';
 import 'offline_completion.dart';
 import 'scan_ingestion.dart';
@@ -1140,6 +1142,63 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     );
   }
 
+  Future<void> _openV2Assignments() async {
+    final account = _account;
+    final gateway = widget.gateway;
+    final scanGateway = widget.scanGateway;
+    final generation = _accountEpoch;
+    if (account == null ||
+        gateway is! SupabaseStaffGateway ||
+        scanGateway is! SupabaseStaffScanGateway ||
+        !_scanStoreReady ||
+        _scanBusy ||
+        _offlineMode ||
+        !_foreground) {
+      return;
+    }
+    setState(() {
+      _scanBusy = true;
+      _scanMessage = null;
+    });
+    try {
+      final controller = scanGateway.openV2Workspace(
+        () => mounted && _foreground,
+      );
+      try {
+        final discovery = V2Discovery(
+          owner: account,
+          available: () => controller.accountAvailable && _foreground,
+          session: () => gateway.client.auth.getSession(),
+          rpc: (name, parameters, token) => gateway.client
+              .rpc(name, params: parameters)
+              .setHeader('Authorization', 'Bearer $token'),
+        );
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) => EntryV2Workspace(
+              controller: controller,
+              discovery: discovery,
+              accountChanges: gateway.authChanges,
+            ),
+          ),
+        );
+      } finally {
+        scanGateway.releaseV2Workspace(controller);
+      }
+    } catch (_) {
+      if (_validScanAccount(account, generation)) {
+        setState(
+          () => _scanMessage = 'Policy-2 workspace unavailable. Evidence retained.',
+        );
+      }
+    } finally {
+      if (_validScanAccount(account, generation)) {
+        setState(() => _scanBusy = false);
+        await _refreshScanRecords(account);
+      }
+    }
+  }
+
   Future<void> _signIn() async {
     setState(() {
       _busy = true;
@@ -1285,6 +1344,14 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
               if (!_offlineMode) ...[
                 const Text('Assigned events', style: TextStyle(fontSize: 24)),
                 const Text('Read-only • Asia/Manila'),
+                if (widget.gateway is SupabaseStaffGateway &&
+                    widget.scanGateway is SupabaseStaffScanGateway)
+                  OutlinedButton(
+                    onPressed: _scanStoreReady && !_scanBusy
+                        ? _openV2Assignments
+                        : null,
+                    child: const Text('Policy 2 assigned events and recovery'),
+                  ),
               ],
             ],
             if (_busy) const Center(child: CircularProgressIndicator()),

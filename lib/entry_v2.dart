@@ -189,14 +189,14 @@ class V2Discovery {
   Future<List<V2AssignedEvent>> list(bool Function() current) async {
     final items = <V2AssignedEvent>[];
     final ids = <String>{};
-    int? total;
+    var total = -1;
     do {
       final raw = await _call('list_assigned_events_v2', {
         'p_limit': 100,
         'p_offset': items.length,
       }, current);
       final page = V2AssignedPage.parse(raw, owner, items.length);
-      total ??= page.total;
+      if (total == -1) total = page.total;
       if (total != page.total ||
           page.items.any((event) => !ids.add(event.eventId))) {
         throw StateError('Assignments changed while loading; refresh.');

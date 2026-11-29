@@ -146,6 +146,15 @@ class OfflineV2Controller {
 
   bool get canPrepare => accountAvailable && _prepareAllowed;
 
+  void clearSelection() {
+    _ensureIdle();
+    stop();
+    _scope = null;
+    _selected = null;
+    _prepareAllowed = false;
+    _replayOnly = false;
+  }
+
   /// An exact local receipt is required for offline recovery. Never synthesize
   /// a scope from a list item or replace a missing receipt.
   void selectSaved(String id) {
@@ -326,6 +335,9 @@ class OfflineV2Controller {
     final end = await _clock();
     _ensureNetwork(epoch);
     final preparation = V2Preparation.parse(raw, scope, _owner, request.id);
+    if (_replayOnly && !preparation.replayed) {
+      throw const FormatException('Expected the original preparation receipt.');
+    }
     final original = request.created && !preparation.replayed;
     final anchor = V2Anchor(
       request.observation,
