@@ -721,9 +721,15 @@ void main() {
       for (final detail in [false, true]) {
         test('OPEN from $source fences DRAFT (detail=$detail)', () async {
           backend.state = source == 'receipt' ? 'OPEN' : 'DRAFT';
-          controller.selectRegistered(assignedDetail(state: backend.state));
-          clock.pair(1000, 1200);
-          await controller.prepare();
+          if (source == 'receipt') {
+            // Isolate issuance evidence: the fixture does not persist a
+            // separate registered OPEN observation.
+            await prepare();
+          } else {
+            controller.selectRegistered(assignedDetail());
+            clock.pair(1000, 1200);
+            await controller.prepare();
+          }
           final original = controller.selected!;
           start();
           final claim = await capture();
@@ -776,6 +782,18 @@ void main() {
         });
       }
     }
+
+    test('status DRAFT cannot regress an OPEN issuance receipt', () async {
+      backend.state = 'OPEN';
+      await prepare();
+      backend.state = 'DRAFT';
+      await expectLater(
+        controller.checkStatus(),
+        throwsA(isA<V2StatusContradiction>()),
+      );
+      expect(controller.selected!.captureClosed, isTrue);
+      expect(controller.resume, throwsStateError);
+    });
 
     test('frozen DRAFT and forward OPEN remain locally recoverable', () async {
       controller.selectRegistered(assignedDetail());
@@ -1445,6 +1463,59 @@ void main() {
         await tester.pumpAndSettle();
         expect(controller.collecting, isTrue);
         expect(backend.calls, [V2Rpc.prepare]);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'current detail denial fences saved OPEN without erasing evidence',
+      (tester) async {
+        backend.state = 'OPEN';
+        await prepare();
+        start();
+        final claim = await capture();
+        controller.stop();
+        final discovery = V2Discovery(
+          owner: staffA,
+          available: () => controller.accountAvailable,
+          session: () async => const StaffScanSession(
+            staffUserId: staffA,
+            accessToken: 'owner-token',
+          ),
+          rpc: (name, _, _) async {
+            if (name == 'list_assigned_events_v2') {
+              return {
+                'policy_version': 2,
+                'items': [assignedItem(state: 'OPEN', exists: true)],
+                'total': 1,
+              };
+            }
+            throw const PostgrestException(message: 'denied', code: '42501');
+          },
+        );
+        tester.view.physicalSize = const Size(1000, 1600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: EntryV2Workspace(
+              controller: controller,
+              discovery: discovery,
+              accountChanges: const Stream<String?>.empty(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Server state: OPEN'));
+        await tester.pumpAndSettle();
+        expect(store.readV2Preparation(preparationV2).captureClosed, isTrue);
+        expect(
+          store.unresolvedV2Claims(preparationV2).single.payload,
+          claim.payload,
+        );
+        expect(find.text('Capture closed — evidence retained'), findsOneWidget);
+        expect(backend.sent, isEmpty);
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
