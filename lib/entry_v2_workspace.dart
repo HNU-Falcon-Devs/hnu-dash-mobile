@@ -25,8 +25,7 @@ class EntryV2Workspace extends StatefulWidget {
   final ScannerSurfaceBuilder? scannerBuilder;
 
   @override
-  State<EntryV2Workspace> createState() =>
-      _EntryV2WorkspaceState();
+  State<EntryV2Workspace> createState() => _EntryV2WorkspaceState();
 }
 
 class _EntryV2WorkspaceState extends State<EntryV2Workspace>
@@ -157,15 +156,12 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     }
   }
 
-  Future<V2AssignedEvent> _readDetail(
-    V2AssignedEvent event,
-    int epoch,
-  ) async {
+  Future<V2AssignedEvent> _readDetail(V2AssignedEvent event, int epoch) async {
     try {
       return await widget.discovery.detail(event, () => _current(epoch));
     } on PostgrestException catch (error) {
-      if (_current(epoch) &&
-          (error.code == '42501' || error.code == '55000')) {
+      final denied = error.code == '42501' || error.code == '55000';
+      if (_current(epoch) && denied) {
         controller.fenceAssignment(event);
       }
       rethrow;
@@ -342,7 +338,9 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
               if (_loading) const LinearProgressIndicator(),
               if (_discoveryError != null) Text(_discoveryError!),
               if (!_loading && !_discovered && _discoveryError == null)
-                const Text('Online assignments not loaded. Refresh explicitly.'),
+                const Text(
+                  'Online assignments not loaded. Refresh explicitly.',
+                ),
               if (_discovered && _events.isEmpty)
                 const Text('No registered policy 2 assignments.'),
               for (final event in _events)

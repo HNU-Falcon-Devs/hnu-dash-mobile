@@ -110,10 +110,7 @@ Map<String, dynamic> assignedItem({
   'preparation_exists': exists,
 };
 
-V2AssignedEvent assignedDetail({
-  String state = 'DRAFT',
-  bool exists = false,
-}) {
+V2AssignedEvent assignedDetail({String state = 'DRAFT', bool exists = false}) {
   final item = assignedItem(state: state, exists: exists);
   return V2AssignedEvent.parse(
     {...item, 'checkpoints': scope.checkpoints.map((c) => c.toJson()).toList()},
@@ -289,10 +286,19 @@ void main() {
       {...item, 'checkpoints': [], 'policy_version': 2},
       {...item, 'checkpoints': []},
       {...item, 'assignment_id': assignmentB, 'checkpoints': []},
-      {...item, 'checkpoints': [scope.checkpoints.first.toJson(),
-        scope.checkpoints.first.toJson()]},
-      {...item, 'checkpoints': [{...scope.checkpoints.first.toJson(),
-        'direction': 'OTHER'}]},
+      {
+        ...item,
+        'checkpoints': [
+          scope.checkpoints.first.toJson(),
+          scope.checkpoints.first.toJson(),
+        ],
+      },
+      {
+        ...item,
+        'checkpoints': [
+          {...scope.checkpoints.first.toJson(), 'direction': 'OTHER'},
+        ],
+      },
     ]) {
       expect(
         () => V2AssignedEvent.parse(invalid, staffA, expected: page.items.single),
@@ -310,13 +316,13 @@ void main() {
     expect(() => draft.scope, throwsFormatException);
   });
 
-  test('Entry discovery paginates with pinned owner and exact detail', () async {
+  test('Entry discovery paginates with pinned owner', () async {
+    String suffix(int i) => i.toString().padLeft(12, '0');
     final rows = [
       for (var i = 0; i < 101; i++)
         assignedItem(
-          event: '92000000-0000-4000-8000-${i.toString().padLeft(12, '0')}',
-          assignment:
-              '93000000-0000-4000-8000-${i.toString().padLeft(12, '0')}',
+          event: '92000000-0000-4000-8000-${suffix(i)}',
+          assignment: '93000000-0000-4000-8000-${suffix(i)}',
         ),
     ];
     final paths = <String>[];
@@ -360,8 +366,10 @@ void main() {
     final discovery = V2Discovery(
       owner: staffA,
       available: () => true,
-      session: () async =>
-          const StaffScanSession(staffUserId: staffA, accessToken: 'owner-token'),
+      session: () async => const StaffScanSession(
+        staffUserId: staffA,
+        accessToken: 'owner-token',
+      ),
       rpc: (name, parameters, token) =>
           pinnedV2DiscoveryRpc(client, name, parameters, token),
     );
@@ -619,7 +627,7 @@ void main() {
       await directory.delete(recursive: true);
     });
 
-    test('registered existing preparation without evidence cannot be replaced', () async {
+    test('existing preparation cannot be replaced', () async {
       controller.selectRegistered(assignedDetail(exists: true));
       expect(controller.canPrepare, isFalse);
       expect(controller.selected, isNull);
@@ -628,7 +636,7 @@ void main() {
       expect(store.savedV2Preparations(), isEmpty);
     });
 
-    test('registered ambiguity replays only original request and fences closure', () async {
+    test('original request replay fences closure', () async {
       backend.losePrepare = true;
       controller.selectRegistered(assignedDetail());
       clock.samples.add(observation(1000));
@@ -657,7 +665,7 @@ void main() {
       expect(controller.selected!.canCapture, isFalse);
     });
 
-    test('saved enumeration and original anchor are owner scoped', () async {
+    test('saved recovery is owner scoped', () async {
       controller.selectRegistered(assignedDetail());
       clock.pair(1000, 1200);
       await controller.prepare();
@@ -674,7 +682,8 @@ void main() {
       owner = staffA;
       epoch++;
       controller = bind();
-      expect(controller.savedPreparations.single.scope.toJson(), scope.toJson());
+      final saved = controller.savedPreparations.single;
+      expect(saved.scope.toJson(), scope.toJson());
       controller.selectSaved(preparationV2);
       expect(controller.selected!.anchor.toJson(), original);
       expect(controller.collecting, isFalse);
@@ -682,12 +691,13 @@ void main() {
       expect(controller.collecting, isTrue);
       expect(backend.calls, [V2Rpc.prepare]);
       controller.stop();
-      controller.observeAssignment(assignedDetail(state: 'SYNCING', exists: true));
+      final terminal = assignedDetail(state: 'SYNCING', exists: true);
+      controller.observeAssignment(terminal);
       expect(controller.canResume, isFalse);
       expect(controller.resume, throwsStateError);
     });
 
-    test('shared route lease fences legacy operations and stale handles', () async {
+    test('route lease fences legacy and stale handles', () async {
       await store.close();
       var opens = 0;
       final gateway = SupabaseStaffScanGateway.test(

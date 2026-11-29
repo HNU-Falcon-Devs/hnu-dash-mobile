@@ -67,6 +67,7 @@ class V2AssignedEvent {
     final state = v2Text(value['state']);
     final canPrepare = v2Bool(value['can_prepare']);
     final exists = v2Bool(value['preparation_exists']);
+    final preparableState = state == 'DRAFT' || state == 'OPEN';
     if (offlineUuid(value['staff_user_id']) != owner ||
         !starts.isBefore(ends) ||
         !['DRAFT', 'OPEN', 'SYNCING', 'FINALIZED'].contains(state) ||
@@ -74,8 +75,7 @@ class V2AssignedEvent {
         (state != 'DRAFT' && (opened == null || frozen == null)) ||
         (opened != null && frozen != null && opened.isBefore(frozen)) ||
         (exists && frozen == null) ||
-        (canPrepare &&
-            (exists || frozen == null || !['DRAFT', 'OPEN'].contains(state))) ||
+        (canPrepare && (exists || frozen == null || !preparableState)) ||
         (expected != null &&
             (event != expected.eventId ||
                 assignment != expected.assignmentId ||
@@ -89,13 +89,18 @@ class V2AssignedEvent {
       if (rawCheckpoints is! List) {
         throw const FormatException('Invalid assigned checkpoints.');
       }
-      checkpoints = List.unmodifiable(
-        rawCheckpoints.map(
-          (raw) => OfflineCheckpoint.parse(
-            v2Object(raw, {'id', 'label', 'direction', 'opens_at', 'closes_at'}),
-          ),
-        ),
-      );
+      final parsed = <OfflineCheckpoint>[];
+      for (final raw in rawCheckpoints) {
+        final value = v2Object(raw, {
+          'id',
+          'label',
+          'direction',
+          'opens_at',
+          'closes_at',
+        });
+        parsed.add(OfflineCheckpoint.parse(value));
+      }
+      checkpoints = List.unmodifiable(parsed);
       if (checkpoints.map((c) => c.id).toSet().length != checkpoints.length ||
           (frozen != null && checkpoints.isEmpty) ||
           checkpoints.any(
@@ -135,12 +140,8 @@ class V2AssignedPage {
         rawItems.length != (total - offset).clamp(0, 100)) {
       throw const FormatException('Invalid assigned events page.');
     }
-    return V2AssignedPage(
-      List.unmodifiable(
-        rawItems.map((raw) => V2AssignedEvent.parse(raw, owner)),
-      ),
-      total,
-    );
+    final items = rawItems.map((raw) => V2AssignedEvent.parse(raw, owner));
+    return V2AssignedPage(List.unmodifiable(items), total);
   }
 }
 
@@ -202,20 +203,18 @@ class V2Discovery {
     final assignments = <String>{};
     var total = -1;
     do {
-      final raw = await _call('list_assigned_events_v2', {
-        'p_limit': 100,
-        'p_offset': items.length,
-      }, current);
+      final parameters = {'p_limit': 100, 'p_offset': items.length};
+      final raw = await _call('list_assigned_events_v2', parameters, current);
       final page = V2AssignedPage.parse(raw, owner, items.length);
       if (total == -1) total = page.total;
-      if (total != page.total ||
-          page.items.any(
-            (event) =>
-                !ids.add(event.eventId) || !assignments.add(event.assignmentId),
-          )) {
+      if (total != page.total) {
         throw StateError('Assignments changed while loading; refresh.');
       }
       for (final event in page.items) {
+        if (!ids.add(event.eventId) ||
+            !assignments.add(event.assignmentId)) {
+          throw StateError('Assignments changed while loading; refresh.');
+        }
         if (items.isNotEmpty) {
           final previous = items.last;
           if (event.starts.isAfter(previous.starts) ||
@@ -233,12 +232,12 @@ class V2Discovery {
   Future<V2AssignedEvent> detail(
     V2AssignedEvent event,
     bool Function() current,
-  ) async => V2AssignedEvent.parse(
-    await _call('get_assigned_event_v2', {
+  ) async {
+    final parameters = {
       'p_event_id': event.eventId,
       'p_assignment_id': event.assignmentId,
-    }, current),
-    owner,
-    expected: event,
-  );
+    };
+    final raw = await _call('get_assigned_event_v2', parameters, current);
+    return V2AssignedEvent.parse(raw, owner, expected: event);
+  }
 }

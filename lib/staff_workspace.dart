@@ -1161,9 +1161,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _scanMessage = null;
     });
     try {
-      final controller = scanGateway.openV2Workspace(
-        () => mounted && _foreground,
-      );
+      bool foreground() => mounted && _foreground;
+      final controller = scanGateway.openV2Workspace(foreground);
       try {
         final discovery = V2Discovery(
           owner: account,
@@ -1193,9 +1192,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       }
     } catch (_) {
       if (_validScanAccount(account, generation)) {
-        setState(
-          () => _scanMessage = 'Policy-2 workspace unavailable. Evidence retained.',
-        );
+        setState(() {
+          _scanMessage = 'Policy-2 workspace unavailable. Evidence retained.';
+        });
       }
     } finally {
       if (_validScanAccount(account, generation)) {
