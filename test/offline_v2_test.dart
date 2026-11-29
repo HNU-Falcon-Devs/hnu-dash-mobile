@@ -384,6 +384,26 @@ void main() {
     ]);
   });
 
+  test('exact detail cannot regress a current OPEN list item', () async {
+    final discovery = V2Discovery(
+      owner: staffA,
+      available: () => true,
+      session: () async => const StaffScanSession(
+        staffUserId: staffA,
+        accessToken: 'owner-token',
+      ),
+      rpc: (_, _, _) async => {
+        ...assignedItem(exists: true),
+        'checkpoints': scope.checkpoints.map((c) => c.toJson()).toList(),
+      },
+    );
+    final open = V2AssignedEvent.parse(
+      assignedItem(state: 'OPEN', exists: true),
+      staffA,
+    );
+    await expectLater(discovery.detail(open, () => true), throwsFormatException);
+  });
+
   test('late discovery after A to B to A cannot expose old result', () async {
     var epoch = 0;
     var owner = staffA;
@@ -695,6 +715,125 @@ void main() {
       controller.observeAssignment(terminal);
       expect(controller.canResume, isFalse);
       expect(controller.resume, throwsStateError);
+    });
+
+    for (final source in ['receipt', 'status', 'discovery']) {
+      for (final detail in [false, true]) {
+        test('OPEN from $source fences DRAFT (detail=$detail)', () async {
+          backend.state = source == 'receipt' ? 'OPEN' : 'DRAFT';
+          controller.selectRegistered(assignedDetail(state: backend.state));
+          clock.pair(1000, 1200);
+          await controller.prepare();
+          final original = controller.selected!;
+          start();
+          final claim = await capture();
+          controller.stop();
+
+          if (source == 'status') {
+            backend.state = 'OPEN';
+            await controller.checkStatus();
+          } else if (source == 'discovery') {
+            controller.observeAssignment(
+              assignedDetail(state: 'OPEN', exists: true),
+            );
+          }
+          expect(controller.canResume, isTrue);
+
+          // Reopen before observing the contradiction: OPEN knowledge itself
+          // must be durable, not just the eventual capture fence.
+          await store.close();
+          store = await open();
+          controller = bind();
+          controller.selectSaved(preparationV2);
+          final draft = assignedDetail(exists: true);
+          if (detail) {
+            controller.selectRegistered(draft);
+          } else {
+            controller.observeAssignment(draft);
+          }
+          expect(controller.canResume, isFalse);
+          expect(controller.resume, throwsStateError);
+
+          await store.close();
+          store = await open();
+          controller = bind();
+          controller.selectSaved(preparationV2);
+          expect(controller.selected!.captureClosed, isTrue);
+          expect(controller.selected!.anchor.toJson(), original.anchor.toJson());
+          expect(
+            controller.selected!.preparation.receipt,
+            original.preparation.receipt,
+          );
+          expect(
+            store.unresolvedV2Claims(preparationV2).single.payload,
+            claim.payload,
+          );
+          expect(controller.resume, throwsStateError);
+          backend.state = 'OPEN';
+          await controller.checkStatus();
+          expect(controller.resume, throwsStateError);
+          expect(backend.sent, isEmpty);
+        });
+      }
+    }
+
+    test('frozen DRAFT and forward OPEN remain locally recoverable', () async {
+      controller.selectRegistered(assignedDetail());
+      clock.pair(1000, 1200);
+      await controller.prepare();
+      final anchor = controller.selected!.anchor.toJson();
+      controller.observeAssignment(assignedDetail(exists: true));
+      expect(controller.canResume, isTrue);
+      controller.selectRegistered(assignedDetail(state: 'OPEN', exists: true));
+      expect(controller.canResume, isTrue);
+      await store.close();
+      store = await open();
+      controller = bind();
+      controller.selectSaved(preparationV2);
+      expect(controller.selected!.anchor.toJson(), anchor);
+      controller.resume();
+      expect(controller.collecting, isTrue);
+      expect(backend.calls, [V2Rpc.prepare]);
+    });
+
+    test('historical DRAFT replay after observed OPEN is not a regression', () async {
+      backend.losePrepare = true;
+      controller.selectRegistered(assignedDetail());
+      clock.samples.add(observation(1000));
+      await expectLater(controller.prepare(), throwsA(isA<TimeoutException>()));
+      backend.state = 'OPEN';
+      controller.selectRegistered(assignedDetail(state: 'OPEN', exists: true));
+      clock.pair(9000, 9200);
+      await controller.prepare();
+      expect(controller.selected!.anchor.provenance, 'replayed');
+      expect(controller.selected!.anchor.response, isNull);
+      expect(controller.canResume, isTrue);
+      controller.observeAssignment(assignedDetail(exists: true));
+      expect(controller.canResume, isFalse);
+    });
+
+    test('fresh DRAFT receipt after registered OPEN is fenced', () async {
+      controller.selectRegistered(assignedDetail(state: 'OPEN'));
+      clock.pair(1000, 1200);
+      await controller.prepare();
+      expect(controller.selected!.captureClosed, isTrue);
+      expect(controller.resume, throwsStateError);
+    });
+
+    test('foreign assignment cannot regress original OPEN scope', () async {
+      backend.state = 'OPEN';
+      await prepare();
+      final foreign = assignedItem(
+        assignment: assignmentB,
+        exists: true,
+      );
+      controller.observeAssignment(V2AssignedEvent.parse(foreign, staffA));
+      expect(controller.canResume, isTrue);
+      expect(
+        () => V2AssignedEvent.parse(assignedItem(owner: staffB), staffA),
+        throwsFormatException,
+      );
+      expect(controller.canResume, isTrue);
     });
 
     test('route lease fences legacy and stale handles', () async {

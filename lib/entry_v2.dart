@@ -238,6 +238,12 @@ class V2Discovery {
       'p_assignment_id': event.assignmentId,
     };
     final raw = await _call('get_assigned_event_v2', parameters, current);
-    return V2AssignedEvent.parse(raw, owner, expected: event);
+    final detail = V2AssignedEvent.parse(raw, owner, expected: event);
+    // A current list/detail pair cannot regress from OPEN to DRAFT. The
+    // workspace's existing malformed-detail path fences any saved scope.
+    if (event.state == 'OPEN' && detail.state == 'DRAFT') {
+      throw const FormatException('Assigned event lifecycle regressed.');
+    }
+    return detail;
   }
 }

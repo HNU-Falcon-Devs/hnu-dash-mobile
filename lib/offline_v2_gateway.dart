@@ -95,6 +95,7 @@ class OfflineV2Controller {
   bool _prepareAllowed = false;
   bool _replayOnly = false;
   bool _knownClosed = false;
+  bool _observedOpen = false;
   bool _collecting = false;
   bool _invalidated = false;
   bool _busy = false;
@@ -160,6 +161,7 @@ class OfflineV2Controller {
     _prepareAllowed = false;
     _replayOnly = false;
     _knownClosed = false;
+    _observedOpen = false;
   }
 
   /// An exact local receipt is required for offline recovery. Never synthesize
@@ -172,6 +174,7 @@ class OfflineV2Controller {
     _prepareAllowed = false;
     _replayOnly = false;
     _knownClosed = false;
+    _observedOpen = false;
     final saved = _store.readV2Preparation(id);
     _scope = saved.scope;
     _selected = saved.preparation.id;
@@ -183,13 +186,18 @@ class OfflineV2Controller {
     _ensureIdle();
     for (final saved in savedPreparations) {
       final scope = saved.scope;
-      if (scope.eventId == event.eventId &&
-          scope.assignmentId == event.assignmentId &&
-          (scope.organizationId != event.organizationId ||
-              event.terminal ||
-              !event.preparationExists)) {
-        _store.stopV2Capture(saved.preparation.id);
-        if (_selected == saved.preparation.id) stop();
+      if (scope.eventId != event.eventId ||
+          scope.assignmentId != event.assignmentId) {
+        continue;
+      }
+      final id = saved.preparation.id;
+      if (scope.organizationId != event.organizationId ||
+          event.terminal ||
+          !event.preparationExists) {
+        _store.stopV2Capture(id);
+        if (_selected == id) stop();
+      } else if (!_store.recordV2DiscoveryState(id, event.state)) {
+        if (_selected == id) stop();
       }
     }
   }
@@ -216,6 +224,7 @@ class OfflineV2Controller {
     _prepareAllowed = false;
     _replayOnly = false;
     _knownClosed = false;
+    _observedOpen = false;
     observeAssignment(event);
     if (event.checkpoints == null || event.checkpoints!.isEmpty) return;
     final scope = event.scope;
@@ -231,6 +240,7 @@ class OfflineV2Controller {
     if (saved != null) return;
     _replayOnly = event.preparationExists;
     _knownClosed = event.terminal;
+    _observedOpen = event.state == 'OPEN';
     _prepareAllowed =
         event.canPrepare || (_replayOnly && _store.hasV2Request(scope));
   }
@@ -247,6 +257,7 @@ class OfflineV2Controller {
     _prepareAllowed = _selected == null;
     _replayOnly = false;
     _knownClosed = false;
+    _observedOpen = false;
   }
 
   void stop() {
@@ -279,6 +290,7 @@ class OfflineV2Controller {
     _prepareAllowed = false;
     _replayOnly = false;
     _knownClosed = false;
+    _observedOpen = false;
   }
 
   void _ensureNetwork(int epoch) {
@@ -371,6 +383,7 @@ class OfflineV2Controller {
       preparation,
       anchor,
       captureClosed: _knownClosed,
+      observedOpen: _observedOpen,
     );
     _selected = preparation.id;
     _prepareAllowed = false;
