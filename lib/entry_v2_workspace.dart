@@ -119,7 +119,10 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       mounted && _foreground && controller.accountAvailable && epoch == _epoch;
 
   Future<void> _refresh() async {
-    if (_busy || _loading || !_foreground || !controller.accountAvailable ||
+    if (_busy ||
+        _loading ||
+        !_foreground ||
+        !controller.accountAvailable ||
         controller.collecting) {
       return;
     }

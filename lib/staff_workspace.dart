@@ -1176,9 +1176,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
               accessToken: session.accessToken,
             );
           },
-          rpc: (name, parameters, token) => gateway.client
-              .rpc(name, params: parameters)
-              .setHeader('Authorization', 'Bearer $token'),
+          rpc: (name, parameters, token) =>
+              pinnedV2DiscoveryRpc(gateway.client, name, parameters, token),
         );
         await Navigator.of(context).push<void>(
           MaterialPageRoute(

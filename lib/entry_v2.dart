@@ -1,3 +1,5 @@
+import 'package:supabase_flutter/supabase_flutter.dart';
+
 import 'offline_capture.dart';
 import 'offline_v2.dart';
 import 'scan_ingestion.dart';
@@ -148,6 +150,15 @@ typedef V2DiscoveryCall = Future<dynamic> Function(
   String bearer,
 );
 
+Future<dynamic> pinnedV2DiscoveryRpc(
+  SupabaseClient client,
+  String rpc,
+  Map<String, dynamic> parameters,
+  String bearer,
+) => client
+    .rpc(rpc, params: parameters)
+    .setHeader('Authorization', 'Bearer $bearer');
+
 /// One account epoch per workspace. The current token is pinned for each
 /// request and results are rejected after account/scope or foreground changes.
 class V2Discovery {
@@ -188,6 +199,7 @@ class V2Discovery {
   Future<List<V2AssignedEvent>> list(bool Function() current) async {
     final items = <V2AssignedEvent>[];
     final ids = <String>{};
+    final assignments = <String>{};
     var total = -1;
     do {
       final raw = await _call('list_assigned_events_v2', {
@@ -197,7 +209,10 @@ class V2Discovery {
       final page = V2AssignedPage.parse(raw, owner, items.length);
       if (total == -1) total = page.total;
       if (total != page.total ||
-          page.items.any((event) => !ids.add(event.eventId))) {
+          page.items.any(
+            (event) =>
+                !ids.add(event.eventId) || !assignments.add(event.assignmentId),
+          )) {
         throw StateError('Assignments changed while loading; refresh.');
       }
       for (final event in page.items) {

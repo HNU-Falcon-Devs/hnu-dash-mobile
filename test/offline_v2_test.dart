@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hnu_dash_mobile/entry_v2.dart';
+import 'package:hnu_dash_mobile/entry_v2_workspace.dart';
 import 'package:hnu_dash_mobile/offline_capture.dart';
 import 'package:hnu_dash_mobile/offline_v2.dart';
 import 'package:hnu_dash_mobile/offline_v2_gateway.dart';
@@ -86,6 +88,40 @@ Map<String, dynamic> prepResponse(
   'replayed': replayed,
 };
 
+Map<String, dynamic> assignedItem({
+  String owner = staffA,
+  String event = eventV2,
+  String assignment = assignmentV2,
+  String state = 'DRAFT',
+  bool frozen = true,
+  bool exists = false,
+}) => {
+  'event_id': event,
+  'organization_id': organization,
+  'assignment_id': assignment,
+  'staff_user_id': owner,
+  'title': 'Synthetic assembly',
+  'starts_at': issued.add(const Duration(minutes: 30)).toIso8601String(),
+  'ends_at': issued.add(const Duration(hours: 4)).toIso8601String(),
+  'state': state,
+  'roster_frozen_at': frozen ? issued.toIso8601String() : null,
+  'opened_at': state == 'DRAFT' ? null : issued.toIso8601String(),
+  'can_prepare': frozen && !exists && ['DRAFT', 'OPEN'].contains(state),
+  'preparation_exists': exists,
+};
+
+V2AssignedEvent assignedDetail({
+  String state = 'DRAFT',
+  bool exists = false,
+}) {
+  final item = assignedItem(state: state, exists: exists);
+  return V2AssignedEvent.parse(
+    {...item, 'checkpoints': scope.checkpoints.map((c) => c.toJson()).toList()},
+    staffA,
+    expected: V2AssignedEvent.parse(item, staffA),
+  );
+}
+
 class FakeClock {
   final samples = <V2Observation>[];
 
@@ -105,6 +141,7 @@ class FakeV2Backend {
   int deadlineHours = 28;
   String? disposition;
   String? requestId;
+  String? preparedState;
   bool losePrepare = false;
   bool loseSubmit = false;
   bool loseComplete = false;
@@ -147,11 +184,12 @@ class FakeV2Backend {
         final replay = requestId != null;
         if (replay) expect(request, requestId);
         requestId = request;
+        preparedState ??= state;
         if (losePrepare) {
           losePrepare = false;
           throw TimeoutException('synthetic lost response');
         }
-        return prepResponse(request, replayed: replay, state: state);
+        return prepResponse(request, replayed: replay, state: preparedState!);
       case V2Rpc.status:
         expect(params, {'p_preparation_id': preparationV2});
         if (denyStatus) {
@@ -219,6 +257,152 @@ class FakeV2Backend {
 }
 
 void main() {
+  test('Entry-B list envelope and exact detail establish policy scope', () {
+    final item = assignedItem();
+    final envelope = {
+      'policy_version': 2,
+      'items': [item],
+      'total': 1,
+    };
+    final page = V2AssignedPage.parse(envelope, staffA, 0);
+    final detail = V2AssignedEvent.parse(
+      {...item, 'checkpoints': scope.checkpoints.map((c) => c.toJson()).toList()},
+      staffA,
+      expected: page.items.single,
+    );
+    expect(detail.scope.toJson(), scope.toJson());
+    expect(detail.canPrepare, isTrue);
+    for (final invalid in [
+      {...envelope, 'policy_version': 1},
+      {...envelope, 'total': 2},
+      {...envelope, 'items': [assignedItem(owner: staffB)]},
+      {...envelope, 'items': [{...item, 'state': 'LOCKED'}]},
+      {...envelope, 'items': [{...item, 'starts_at': '2027-01-01T00:00:00'}]},
+      {...envelope, 'items': [{...item, 'preparation_exists': true}]},
+    ]) {
+      expect(
+        () => V2AssignedPage.parse(invalid, staffA, 0),
+        throwsFormatException,
+      );
+    }
+    for (final invalid in [
+      {...item, 'checkpoints': [], 'policy_version': 2},
+      {...item, 'checkpoints': []},
+      {...item, 'assignment_id': assignmentB, 'checkpoints': []},
+      {...item, 'checkpoints': [scope.checkpoints.first.toJson(),
+        scope.checkpoints.first.toJson()]},
+      {...item, 'checkpoints': [{...scope.checkpoints.first.toJson(),
+        'direction': 'OTHER'}]},
+    ]) {
+      expect(
+        () => V2AssignedEvent.parse(invalid, staffA, expected: page.items.single),
+        throwsFormatException,
+      );
+    }
+    final unfrozen = assignedItem(frozen: false);
+    final draft = V2AssignedEvent.parse(
+      {...unfrozen, 'checkpoints': []},
+      staffA,
+      expected: V2AssignedEvent.parse(unfrozen, staffA),
+    );
+    expect(draft.canPrepare, isFalse);
+    expect(draft.checkpoints, isEmpty);
+    expect(() => draft.scope, throwsFormatException);
+  });
+
+  test('Entry discovery paginates with pinned owner and exact detail', () async {
+    final rows = [
+      for (var i = 0; i < 101; i++)
+        assignedItem(
+          event: '92000000-0000-4000-8000-${i.toString().padLeft(12, '0')}',
+          assignment:
+              '93000000-0000-4000-8000-${i.toString().padLeft(12, '0')}',
+        ),
+    ];
+    final paths = <String>[];
+    final client = SupabaseClient(
+      'https://project.example',
+      'sb_publishable_synthetic_test',
+      httpClient: MockClient((request) async {
+        paths.add(request.url.path);
+        expect(request.headers['authorization'], 'Bearer owner-token');
+        final parameters = jsonDecode(request.body) as Map;
+        final Object response;
+        if (request.url.path.endsWith('list_assigned_events_v2')) {
+          expect(parameters['p_limit'], 100);
+          final offset = parameters['p_offset'] as int;
+          expect(offset, paths.length == 1 ? 0 : 100);
+          response = {
+            'policy_version': 2,
+            'total': rows.length,
+            'items': rows.skip(offset).take(100).toList(),
+          };
+        } else {
+          expect(parameters, {
+            'p_event_id': rows.first['event_id'],
+            'p_assignment_id': rows.first['assignment_id'],
+          });
+          response = {
+            ...rows.first,
+            'checkpoints': scope.checkpoints.map((c) => c.toJson()).toList(),
+          };
+        }
+        return http.Response(
+          jsonEncode(response),
+          200,
+          headers: {'content-type': 'application/json'},
+          request: request,
+        );
+      }),
+      accessToken: () async => 'other-token',
+    );
+    addTearDown(client.dispose);
+    final discovery = V2Discovery(
+      owner: staffA,
+      available: () => true,
+      session: () async =>
+          const StaffScanSession(staffUserId: staffA, accessToken: 'owner-token'),
+      rpc: (name, parameters, token) =>
+          pinnedV2DiscoveryRpc(client, name, parameters, token),
+    );
+    final events = await discovery.list(() => true);
+    expect(events.length, 101);
+    final detail = await discovery.detail(events.first, () => true);
+    expect(detail.eventId, events.first.eventId);
+    expect(paths, [
+      '/rest/v1/rpc/list_assigned_events_v2',
+      '/rest/v1/rpc/list_assigned_events_v2',
+      '/rest/v1/rpc/get_assigned_event_v2',
+    ]);
+  });
+
+  test('late discovery after A to B to A cannot expose old result', () async {
+    var epoch = 0;
+    var owner = staffA;
+    final sent = Completer<void>();
+    final result = Completer<dynamic>();
+    final discovery = V2Discovery(
+      owner: staffA,
+      available: () => owner == staffA && epoch == 0,
+      session: () async =>
+          StaffScanSession(staffUserId: owner, accessToken: 'owner-token'),
+      rpc: (_, _, token) {
+        expect(token, 'owner-token');
+        sent.complete();
+        return result.future;
+      },
+    );
+    final pending = discovery.list(() => true);
+    final rejected = expectLater(pending, throwsStateError);
+    await sent.future;
+    owner = staffB;
+    epoch++;
+    owner = staffA;
+    epoch++;
+    result.complete({'policy_version': 2, 'items': [], 'total': 0});
+    await rejected;
+  });
+
   test('B1 response validates policy, exact scope, and DRAFT/OPEN context', () {
     for (final state in ['DRAFT', 'OPEN']) {
       final raw = prepResponse(requestId, state: state);
@@ -433,6 +617,119 @@ void main() {
     tearDown(() async {
       await store.close();
       await directory.delete(recursive: true);
+    });
+
+    test('registered existing preparation without evidence cannot be replaced', () async {
+      controller.selectRegistered(assignedDetail(exists: true));
+      expect(controller.canPrepare, isFalse);
+      expect(controller.selected, isNull);
+      await expectLater(controller.prepare(), throwsStateError);
+      expect(backend.calls, isEmpty);
+      expect(store.savedV2Preparations(), isEmpty);
+    });
+
+    test('registered ambiguity replays only original request and fences closure', () async {
+      backend.losePrepare = true;
+      controller.selectRegistered(assignedDetail());
+      clock.samples.add(observation(1000));
+      await expectLater(controller.prepare(), throwsA(isA<TimeoutException>()));
+      final original = backend.requestId;
+      await store.close();
+      store = await open();
+      controller = bind();
+      backend.state = 'SYNCING';
+      controller.selectRegistered(
+        assignedDetail(state: 'SYNCING', exists: true),
+      );
+      expect(controller.canPrepare, isTrue);
+      clock.pair(9000, 9200);
+      await controller.prepare();
+      expect(backend.requestId, original);
+      expect(controller.selected!.anchor.request.elapsedMs, 1000);
+      expect(controller.selected!.anchor.response, isNull);
+      expect(controller.selected!.anchor.provenance, 'replayed');
+      expect(controller.selected!.canCapture, isFalse);
+      expect(controller.resume, throwsStateError);
+      await store.close();
+      store = await open();
+      controller = bind();
+      controller.selectSaved(preparationV2);
+      expect(controller.selected!.canCapture, isFalse);
+    });
+
+    test('saved enumeration and original anchor are owner scoped', () async {
+      controller.selectRegistered(assignedDetail());
+      clock.pair(1000, 1200);
+      await controller.prepare();
+      final original = controller.selected!.anchor.toJson();
+      await store.close();
+      store = await open(staff: staffB);
+      owner = staffB;
+      epoch++;
+      controller = bind();
+      expect(controller.savedPreparations, isEmpty);
+      expect(() => controller.selectSaved(preparationV2), throwsStateError);
+      await store.close();
+      store = await open();
+      owner = staffA;
+      epoch++;
+      controller = bind();
+      expect(controller.savedPreparations.single.scope.toJson(), scope.toJson());
+      controller.selectSaved(preparationV2);
+      expect(controller.selected!.anchor.toJson(), original);
+      expect(controller.collecting, isFalse);
+      controller.resume();
+      expect(controller.collecting, isTrue);
+      expect(backend.calls, [V2Rpc.prepare]);
+      controller.stop();
+      controller.observeAssignment(assignedDetail(state: 'SYNCING', exists: true));
+      expect(controller.canResume, isFalse);
+      expect(controller.resume, throwsStateError);
+    });
+
+    test('shared route lease fences legacy operations and stale handles', () async {
+      await store.close();
+      var opens = 0;
+      final gateway = SupabaseStaffScanGateway.test(
+        currentStaffId: () => owner,
+        currentSession: () async =>
+            StaffScanSession(staffUserId: owner, accessToken: 'owner-token'),
+        ingest: (_, _) async => throw StateError('unexpected legacy RPC'),
+        v2Rpc: backend.call,
+        openStore: (staff) {
+          opens++;
+          return open(staff: staff);
+        },
+      );
+      addTearDown(gateway.close);
+      await gateway.openForAccount(staffA);
+      final first = gateway.openV2Workspace(() => foreground);
+      expect(first.accountAvailable, isTrue);
+      expect(() => gateway.openV2Workspace(() => true), throwsStateError);
+      await expectLater(
+        gateway.capture(
+          eventId: eventId,
+          checkpointId: checkpointId,
+          studentId: 'SYNTHETIC-LEASE',
+        ),
+        throwsStateError,
+      );
+      gateway.releaseV2Workspace(first);
+      expect(first.accountAvailable, isFalse);
+      expect(await gateway.readRecent(), isEmpty);
+      expect(opens, 1);
+      final old = gateway.openV2Workspace(() => foreground);
+      owner = staffB;
+      await gateway.openForAccount(staffB);
+      owner = staffA;
+      await gateway.openForAccount(staffA);
+      expect(old.accountAvailable, isFalse);
+      final current = gateway.openV2Workspace(() => foreground);
+      gateway.releaseV2Workspace(old);
+      expect(current.accountAvailable, isTrue);
+      gateway.releaseV2Workspace(current);
+      expect(await gateway.readRecent(), isEmpty);
+      expect(opens, 3);
     });
 
     test('original request is durable before dispatch; capture is local even online', () async {
@@ -954,6 +1251,52 @@ void main() {
           store.unresolvedV2Claims(preparationV2).single.payload,
           v2claim.payload,
         );
+      },
+    );
+
+    testWidgets(
+      'ordinary saved recovery does not wait for unavailable discovery',
+      (tester) async {
+        await prepare();
+        final pending = Completer<dynamic>();
+        final discovery = V2Discovery(
+          owner: staffA,
+          available: () => controller.accountAvailable,
+          session: () async => const StaffScanSession(
+            staffUserId: staffA,
+            accessToken: 'owner-token',
+          ),
+          rpc: (_, _, _) => pending.future,
+        );
+        tester.view.physicalSize = const Size(1000, 1600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: EntryV2Workspace(
+              controller: controller,
+              discovery: discovery,
+              accountChanges: const Stream<String?>.empty(),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.tap(find.text('Synthetic assembly'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Resume local collection'));
+        await tester.pumpAndSettle();
+        expect(controller.collecting, isTrue);
+        expect(controller.selected!.anchor.response!.elapsedMs, 1200);
+        pending.complete({
+          'policy_version': 2,
+          'items': [assignedItem(state: 'SYNCING', exists: true)],
+          'total': 1,
+        });
+        await tester.pumpAndSettle();
+        expect(controller.collecting, isTrue);
+        expect(backend.calls, [V2Rpc.prepare]);
+        await tester.pumpWidget(const SizedBox.shrink());
       },
     );
 
