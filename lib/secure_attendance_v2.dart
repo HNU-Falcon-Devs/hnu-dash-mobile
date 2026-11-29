@@ -187,7 +187,11 @@ extension OfflineV2Store on SecureAttendanceStore {
         as int;
   }
 
-  V2Request reserveV2Request(V2Scope scope, V2Observation observation) {
+  V2Request reserveV2Request(
+    V2Scope scope,
+    V2Observation observation, {
+    bool requireExisting = false,
+  }) {
     offlineUuid(staffUserId);
     return _v2Transaction(() {
       if (_hasUnsettledLegacy()) {
@@ -213,6 +217,9 @@ extension OfflineV2Store on SecureAttendanceStore {
           false,
         );
       }
+      if (requireExisting) {
+        throw StateError('Original preparation request unavailable.');
+      }
       final id = const Uuid().v4();
       _database.execute(
         '''
@@ -231,6 +238,33 @@ extension OfflineV2Store on SecureAttendanceStore {
       );
       return V2Request(id, scope, observation, true);
     });
+  }
+
+  bool hasV2Request(V2Scope scope) {
+    _ensureOpen();
+    final rows = _database.select(
+      'SELECT scope FROM offline_v2_requests '
+      'WHERE staff_user_id = ? AND event_id = ? AND assignment_id = ?;',
+      [staffUserId, scope.eventId, scope.assignmentId],
+    );
+    if (rows.isEmpty) return false;
+    if (rows.single['scope'] != jsonEncode(scope.toJson())) {
+      throw StateError('Original preparation scope changed.');
+    }
+    return true;
+  }
+
+  /// Enumerate original owner-bound preparations, independent of discovery.
+  List<V2SavedPreparation> savedV2Preparations() {
+    _ensureOpen();
+    final rows = _database.select(
+      'SELECT preparation_id FROM offline_v2_preparations '
+      'WHERE staff_user_id = ? ORDER BY preparation_id;',
+      [staffUserId],
+    );
+    return List.unmodifiable(
+      rows.map((row) => readV2Preparation(row['preparation_id'] as String)),
+    );
   }
 
   V2SavedPreparation? findV2Preparation(V2Scope scope) {

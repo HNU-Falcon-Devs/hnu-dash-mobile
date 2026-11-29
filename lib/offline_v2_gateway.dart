@@ -1,6 +1,7 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'development_scan_policy.dart';
+import 'entry_v2.dart';
 import 'offline_capture.dart';
 import 'offline_v2.dart';
 import 'scan_ingestion.dart';
@@ -45,9 +46,8 @@ class V2PendingQr {
   final V2Warning? warning;
 }
 
-/// Dormant fixture consumer. No application route, event discovery or
-/// activation constructs this controller. A harness supplies only known
-/// synthetic context and the existing securely restored session binding.
+/// Owner-bound policy-2 capture and synchronization. Runtime entry uses
+/// validated registered discovery; existing synthetic fixtures remain tests.
 /// Account epoch must change on sign-out/switch, including A -> B -> A.
 class OfflineV2Controller {
   factory OfflineV2Controller({
@@ -92,6 +92,8 @@ class OfflineV2Controller {
   V2Scope? _scope;
   String? _selected;
   String? _checkpoint;
+  bool _prepareAllowed = false;
+  bool _replayOnly = false;
   bool _collecting = false;
   bool _invalidated = false;
   bool _busy = false;
@@ -137,6 +139,77 @@ class OfflineV2Controller {
     return _store.installationUnresolvedCount();
   }
 
+  List<V2SavedPreparation> get savedPreparations {
+    _ensureOwner();
+    return _store.savedV2Preparations();
+  }
+
+  bool get canPrepare => accountAvailable && _prepareAllowed;
+
+  /// An exact local receipt is required for offline recovery. Never synthesize
+  /// a scope from a list item or replace a missing receipt.
+  void selectSaved(String id) {
+    _ensureIdle();
+    stop();
+    _scope = null;
+    _selected = null;
+    _prepareAllowed = false;
+    _replayOnly = false;
+    final saved = _store.readV2Preparation(id);
+    _scope = saved.scope;
+    _selected = saved.preparation.id;
+  }
+
+  /// Known closure or contradictory discovery permanently fences the original
+  /// capture context. Absence from a changing list is not a status receipt.
+  void observeAssignment(V2AssignedEvent event) {
+    _ensureIdle();
+    for (final saved in savedPreparations) {
+      final scope = saved.scope;
+      if (scope.eventId == event.eventId &&
+          scope.assignmentId == event.assignmentId &&
+          scope.organizationId == event.organizationId &&
+          (event.terminal || !event.preparationExists)) {
+        _store.stopV2Capture(saved.preparation.id);
+        if (_selected == saved.preparation.id) stop();
+      }
+    }
+  }
+
+  void fenceAssignment(V2AssignedEvent event) {
+    _ensureIdle();
+    for (final saved in savedPreparations) {
+      final scope = saved.scope;
+      if (scope.eventId == event.eventId &&
+          scope.assignmentId == event.assignmentId &&
+          scope.organizationId == event.organizationId) {
+        _store.stopV2Capture(saved.preparation.id);
+        if (_selected == saved.preparation.id) stop();
+      }
+    }
+  }
+
+  /// Only a validated detail supplies a fresh registered scope. A persisted
+  /// request may recover an ambiguous original receipt, not issue another.
+  void selectRegistered(V2AssignedEvent event) {
+    _ensureIdle();
+    stop();
+    _scope = null;
+    _selected = null;
+    _prepareAllowed = false;
+    _replayOnly = false;
+    observeAssignment(event);
+    if (event.checkpoints == null || event.checkpoints!.isEmpty) return;
+    final scope = event.scope;
+    final saved = _store.findV2Preparation(scope);
+    _scope = scope;
+    _selected = saved?.preparation.id;
+    if (saved != null) return;
+    _replayOnly = event.preparationExists;
+    _prepareAllowed = event.canPrepare ||
+        (_replayOnly && _store.hasV2Request(scope));
+  }
+
   /// Select an injected fixture and recover the exact encrypted context.
   /// Does not perform login, network access, re-anchoring, or resume capture.
   void selectFixture(V2Scope scope) {
@@ -146,6 +219,8 @@ class OfflineV2Controller {
     _selected = null;
     _selected = _store.findV2Preparation(scope)?.preparation.id;
     _scope = scope;
+    _prepareAllowed = _selected == null;
+    _replayOnly = false;
   }
 
   void stop() {
@@ -165,11 +240,18 @@ class OfflineV2Controller {
   /// A new controller and newly opened owner-bound handle are required after
   /// sign-out/account change; close the original handle without deleting data.
   Future<void> invalidate() async {
+    detach();
+    await _store.close();
+  }
+
+  /// The ordinary Staff gateway owns the shared store and closes it itself.
+  void detach() {
     suspend();
     _invalidated = true;
     _selected = null;
     _scope = null;
-    await _store.close();
+    _prepareAllowed = false;
+    _replayOnly = false;
   }
 
   void _ensureNetwork(int epoch) {
@@ -220,13 +302,17 @@ class OfflineV2Controller {
 
   Future<void> prepare() => _exclusive((epoch) async {
     final scope = _scope;
-    if (scope == null || _selected != null) {
-      throw StateError('Select an unprepared synthetic fixture.');
+    if (scope == null || _selected != null || !_prepareAllowed) {
+      throw StateError('No eligible original preparation request.');
     }
     final session = await _session(epoch);
     final start = await _clock();
     _ensureNetwork(epoch);
-    final request = _store.reserveV2Request(scope, start);
+    final request = _store.reserveV2Request(
+      scope,
+      start,
+      requireExisting: _replayOnly,
+    );
     final raw = await _call(
       V2Rpc.prepare,
       {
@@ -252,6 +338,7 @@ class OfflineV2Controller {
     );
     _store.saveV2Preparation(request, preparation, anchor);
     _selected = preparation.id;
+    _prepareAllowed = false;
   });
 
   /// Resume only the stored, originally authorized context. Offline recovery

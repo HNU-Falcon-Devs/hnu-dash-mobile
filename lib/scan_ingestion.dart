@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'development_scan_policy.dart';
 import 'offline_capture.dart';
 import 'offline_completion.dart';
+import 'offline_v2_gateway.dart';
 import 'secure_attendance_store.dart';
 import 'secure_value_store.dart';
 
@@ -165,6 +166,8 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
              statusPinnedOfflineRpc(client, parameters, token),
          complete: (parameters, token) =>
              completePinnedOfflineRpc(client, parameters, token),
+         v2Rpc: (operation, parameters, token) =>
+             pinnedV2Rpc(client, operation, parameters, token),
          openStore: (staffUserId) => SecureAttendanceStore.openOnDevice(
            staffUserId: staffUserId,
            keyStore: secureValues,
@@ -181,6 +184,7 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
     AttendanceScanRpc? upload,
     AttendanceScanRpc? status,
     AttendanceScanRpc? complete,
+    V2RpcCall? v2Rpc,
   }) : this._(
          currentStaffId: currentStaffId,
          currentSession: currentSession,
@@ -189,6 +193,7 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
          upload: upload,
          status: status,
          complete: complete,
+         v2Rpc: v2Rpc,
          openStore: openStore,
        );
 
@@ -201,6 +206,7 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
     required this._status,
     required this._complete,
     required this._openStore,
+    required this._v2Rpc,
   });
 
   final CurrentStaffId _currentStaffId;
@@ -208,6 +214,8 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
   final AttendanceScanRpc _ingest;
   final AttendanceScanRpc? _prepare, _upload, _status, _complete;
   final AttendanceStoreOpener _openStore;
+  final V2RpcCall? _v2Rpc;
+  OfflineV2Controller? _v2Workspace;
   SecureAttendanceStore? _store;
   String? _staffUserId;
   int _bindingEpoch = 0;
@@ -258,9 +266,40 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
     await opening;
   }
 
+  /// Exclusive lease for the ordinary policy-2 route; legacy operations
+  /// cannot run while the successor controller holds the shared handle.
+  OfflineV2Controller openV2Workspace(bool Function() foreground) {
+    _ensureCurrentAccount();
+    final rpc = _v2Rpc;
+    if (rpc == null || _operation != null) {
+      throw StateError('Another attendance operation is in progress.');
+    }
+    suspendOffline();
+    final controller = OfflineV2Controller(
+      store: _store!,
+      currentStaffId: _currentStaffId,
+      accountEpoch: () => _bindingEpoch,
+      liveSession: _currentSession,
+      foreground: foreground,
+      rpc: rpc,
+    );
+    _v2Workspace = controller;
+    _operation = controller;
+    return controller;
+  }
+
+  void releaseV2Workspace(OfflineV2Controller controller) {
+    if (!identical(_v2Workspace, controller)) return;
+    controller.detach();
+    _v2Workspace = null;
+    if (identical(_operation, controller)) _operation = null;
+  }
+
   @override
   Future<void> close() async {
     _bindingEpoch++;
+    _v2Workspace?.detach();
+    _v2Workspace = null;
     invalidateOffline();
     _operation = null;
     final store = _store;
@@ -439,7 +478,8 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
   bool canCaptureOffline(String preparationId, String checkpointId) {
     _ensureCurrentAccount();
     final guard = _offlineGuard;
-    return _captureReady &&
+    return _operation == null &&
+        _captureReady &&
         guard != null &&
         guard.preparation.id == preparationId &&
         !_store!.preparationSummary(preparationId).captureStopped &&

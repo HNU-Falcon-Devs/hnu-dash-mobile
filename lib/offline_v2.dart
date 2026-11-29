@@ -114,7 +114,7 @@ Future<V2Observation> observeAndroidClock() async {
   }
 }
 
-/// The only source of this context is an explicit test/harness fixture.
+/// Original context from registered detail or explicit synthetic test fixture.
 class V2Scope {
   V2Scope({
     required this.eventId,
