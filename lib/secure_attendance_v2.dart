@@ -153,6 +153,8 @@ extension OfflineV2Store on SecureAttendanceStore {
         .isNotEmpty;
   }
 
+  bool permitsV2Collection() => !_hasUnsettledLegacy();
+
   bool _hasUnsettledLegacy() {
     _ensureOpen();
     return _database
@@ -187,7 +189,11 @@ extension OfflineV2Store on SecureAttendanceStore {
         as int;
   }
 
-  V2Request reserveV2Request(V2Scope scope, V2Observation observation) {
+  V2Request reserveV2Request(
+    V2Scope scope,
+    V2Observation observation, {
+    bool requireExisting = false,
+  }) {
     offlineUuid(staffUserId);
     return _v2Transaction(() {
       if (_hasUnsettledLegacy()) {
@@ -213,6 +219,9 @@ extension OfflineV2Store on SecureAttendanceStore {
           false,
         );
       }
+      if (requireExisting) {
+        throw StateError('Original preparation request unavailable.');
+      }
       final id = const Uuid().v4();
       _database.execute(
         '''
@@ -231,6 +240,33 @@ extension OfflineV2Store on SecureAttendanceStore {
       );
       return V2Request(id, scope, observation, true);
     });
+  }
+
+  bool hasV2Request(V2Scope scope) {
+    _ensureOpen();
+    final rows = _database.select(
+      'SELECT scope FROM offline_v2_requests '
+      'WHERE staff_user_id = ? AND event_id = ? AND assignment_id = ?;',
+      [staffUserId, scope.eventId, scope.assignmentId],
+    );
+    if (rows.isEmpty) return false;
+    if (rows.single['scope'] != jsonEncode(scope.toJson())) {
+      throw StateError('Original preparation scope changed.');
+    }
+    return true;
+  }
+
+  /// Enumerate original owner-bound preparations, independent of discovery.
+  List<V2SavedPreparation> savedV2Preparations() {
+    _ensureOpen();
+    final rows = _database.select(
+      'SELECT preparation_id FROM offline_v2_preparations '
+      'WHERE staff_user_id = ? ORDER BY preparation_id;',
+      [staffUserId],
+    );
+    return List.unmodifiable(
+      rows.map((row) => readV2Preparation(row['preparation_id'] as String)),
+    );
   }
 
   V2SavedPreparation? findV2Preparation(V2Scope scope) {
@@ -253,8 +289,10 @@ extension OfflineV2Store on SecureAttendanceStore {
   void saveV2Preparation(
     V2Request request,
     V2Preparation preparation,
-    V2Anchor anchor,
-  ) {
+    V2Anchor anchor, {
+    bool captureClosed = false,
+    bool observedOpen = false,
+  }) {
     _v2Transaction(() {
       final rows = _database.select(
         '''
@@ -287,8 +325,8 @@ extension OfflineV2Store on SecureAttendanceStore {
       _database.execute(
         '''
         INSERT INTO offline_v2_preparations
-          (preparation_id,request_id,staff_user_id,event_id,receipt,anchor)
-        VALUES (?,?,?,?,?,?);
+          (preparation_id,request_id,staff_user_id,event_id,receipt,anchor,capture_closed,server_state)
+        VALUES (?,?,?,?,?,?,?,?);
         ''',
         [
           preparation.id,
@@ -297,6 +335,13 @@ extension OfflineV2Store on SecureAttendanceStore {
           request.scope.eventId,
           jsonEncode(preparation.receipt),
           jsonEncode(anchor.toJson()),
+          captureClosed ||
+                  (observedOpen &&
+                      !preparation.replayed &&
+                      preparation.receipt['prepared_event_state'] == 'DRAFT')
+              ? 1
+              : 0,
+          observedOpen ? 'OPEN' : null,
         ],
       );
     });
@@ -570,6 +615,37 @@ extension OfflineV2Store on SecureAttendanceStore {
     );
   }
 
+  // Discovery has no status count, seal or deadline. Only retain observed
+  // OPEN in the existing lifecycle field, or durably fence a regression.
+  // A historical issuance receipt is also a lower bound on lifecycle state.
+  bool recordV2DiscoveryState(String id, String state) {
+    return _v2Transaction(() {
+      final saved = readV2Preparation(id);
+      final previous = _database.select(
+        'SELECT server_state FROM offline_v2_preparations '
+        'WHERE preparation_id = ? AND staff_user_id = ?;',
+        [id, staffUserId],
+      ).single['server_state'];
+      final knownOpen =
+          saved.preparation.receipt['prepared_event_state'] == 'OPEN' ||
+          previous == 'OPEN' ||
+          previous == 'SYNCING' ||
+          previous == 'FINALIZED';
+      if (state == 'DRAFT' && knownOpen) {
+        stopV2Capture(id);
+        return false;
+      }
+      if (state == 'OPEN' && (previous == null || previous == 'DRAFT')) {
+        _database.execute(
+          "UPDATE offline_v2_preparations SET server_state = 'OPEN' "
+          'WHERE preparation_id = ? AND staff_user_id = ?;',
+          [id, staffUserId],
+        );
+      }
+      return true;
+    });
+  }
+
   void recordV2Status(String id, V2Status status) {
     _v2Transaction(() {
       final saved = readV2Preparation(id);
@@ -580,7 +656,12 @@ extension OfflineV2Store on SecureAttendanceStore {
         [id, staffUserId],
       ).single;
       final previousCount = previous['server_count'] as int?;
-      final previousState = previous['server_state'] as String?;
+      final storedState = previous['server_state'] as String?;
+      final previousState =
+          saved.preparation.receipt['prepared_event_state'] == 'OPEN' &&
+              (storedState == null || storedState == 'DRAFT')
+          ? 'OPEN'
+          : storedState;
       final previousDeadline = previous['server_deadline'] as String?;
       const states = ['DRAFT', 'OPEN', 'SYNCING', 'FINALIZED'];
       if (status.count < counts.submitted ||
