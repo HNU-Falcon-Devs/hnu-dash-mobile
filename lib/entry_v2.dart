@@ -211,8 +211,7 @@ class V2Discovery {
         throw StateError('Assignments changed while loading; refresh.');
       }
       for (final event in page.items) {
-        if (!ids.add(event.eventId) ||
-            !assignments.add(event.assignmentId)) {
+        if (!ids.add(event.eventId) || !assignments.add(event.assignmentId)) {
           throw StateError('Assignments changed while loading; refresh.');
         }
         if (items.isNotEmpty) {
