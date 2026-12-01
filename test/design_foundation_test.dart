@@ -66,7 +66,8 @@ void main() {
         scheme.surfaceContainer,
         theme.scaffoldBackgroundColor,
       ]) {
-        expect(_contrast(surface, scheme.onSurface), greaterThanOrEqualTo(4.5));
+        final textContrast = _contrast(surface, scheme.onSurface);
+        expect(textContrast, greaterThanOrEqualTo(4.5));
         final mutedContrast = _contrast(surface, scheme.onSurfaceVariant);
         expect(mutedContrast, greaterThanOrEqualTo(4.5));
         expect(_contrast(surface, scheme.outline), greaterThanOrEqualTo(3));
@@ -77,11 +78,10 @@ void main() {
       final filled = theme.filledButtonTheme.style!;
       final focused = filled.side!.resolve({WidgetState.focused})!;
       expect(filled.backgroundBuilder, isNotNull);
-      expect(
-        _contrast(focused.color, scheme.secondary),
-        greaterThanOrEqualTo(3),
-      );
-      expect(_contrast(scheme.primary, focused.color), greaterThanOrEqualTo(3));
+      final ringContrast = _contrast(focused.color, scheme.secondary);
+      final fillContrast = _contrast(scheme.primary, focused.color);
+      expect(ringContrast, greaterThanOrEqualTo(3));
+      expect(fillContrast, greaterThanOrEqualTo(3));
       final outlined = theme.outlinedButtonTheme.style!;
       expect(outlined.side!.resolve({})!.color, scheme.outline);
     }
@@ -124,7 +124,8 @@ void main() {
     gateway.pending.completeError(StateError('Synthetic provider failure'));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('workspace-error')), findsOneWidget);
-    expect(find.textContaining('Google sign-in could not start'), findsOneWidget);
+    final error = find.textContaining('Google sign-in could not start');
+    expect(error, findsOneWidget);
     expect(tester.widget<FilledButton>(action).onPressed, isNotNull);
     expect(find.text('Assigned events'), findsNothing);
   });

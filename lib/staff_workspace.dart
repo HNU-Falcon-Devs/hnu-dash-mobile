@@ -1308,6 +1308,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
 
     final bottomPadding = MediaQuery.paddingOf(context).bottom;
     final signInPadding = EdgeInsets.fromLTRB(20, 20, 20, 20 + bottomPadding);
+    final errorColor = Theme.of(context).colorScheme.error;
 
     return Scaffold(
       appBar: AppBar(
@@ -1394,7 +1395,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                   child: Text(
                     _error!,
                     key: const Key('workspace-error'),
-                    style: TextStyle(color: Theme.of(context).colorScheme.error),
+                    style: TextStyle(color: errorColor),
                   ),
                 ),
               if (signedIn)

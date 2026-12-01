@@ -91,23 +91,23 @@ DashStatusColors dashStatusColors(ColorScheme scheme, DashStatus status) {
       }
       return const DashStatusColors(Color(0xFFE6F3E9), Color(0xFF14633A));
     case DashStatus.info:
-      return DashStatusColors(
-        scheme.secondaryContainer,
-        scheme.onSecondaryContainer,
-      );
+      final bg = scheme.secondaryContainer;
+      return DashStatusColors(bg, scheme.onSecondaryContainer);
     case DashStatus.warning:
       if (dark) {
         return const DashStatusColors(Color(0xFF392E17), Color(0xFFF3D37A));
       }
       return const DashStatusColors(Color(0xFFFFF4CE), Color(0xFF825A00));
     case DashStatus.error:
-      return DashStatusColors(scheme.errorContainer, scheme.onErrorContainer);
+      final bg = scheme.errorContainer;
+      return DashStatusColors(bg, scheme.onErrorContainer);
   }
 }
 
 ThemeData dashTheme(Brightness brightness) {
   final scheme = brightness == Brightness.dark ? _darkScheme : _lightScheme;
-  final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(12));
+  final radius = BorderRadius.circular(12);
+  final shape = RoundedRectangleBorder(borderRadius: radius);
 
   // Blue is the focus role on neutral surfaces. On filled controls use a
   // contrasting inner edge as well: blue alone cannot distinguish green focus.
@@ -141,12 +141,12 @@ ThemeData dashTheme(Brightness brightness) {
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(shape: shape).copyWith(
-        side: WidgetStateProperty.resolveWith(
-          (states) => focusSide(states, filled: true),
-        ),
+        side: WidgetStateProperty.resolveWith((states) {
+          return focusSide(states, filled: true);
+        }),
         backgroundBuilder: (context, states, child) {
-          if (!states.contains(WidgetState.focused) ||
-              states.contains(WidgetState.disabled)) {
+          final focused = states.contains(WidgetState.focused);
+          if (!focused || states.contains(WidgetState.disabled)) {
             return child!;
           }
           // The neutral Material side separates the blue inner ring from
