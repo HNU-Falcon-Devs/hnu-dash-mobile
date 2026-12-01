@@ -182,9 +182,8 @@ ThemeData dashTheme(Brightness brightness) {
       ),
     ),
     textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(shape: shape).copyWith(
-        side: WidgetStateProperty.resolveWith(focusSide),
-      ),
+      style: TextButton.styleFrom(shape: shape)
+          .copyWith(side: WidgetStateProperty.resolveWith(focusSide)),
     ),
     iconButtonTheme: IconButtonThemeData(
       style: IconButton.styleFrom(minimumSize: const Size(48, 48)),

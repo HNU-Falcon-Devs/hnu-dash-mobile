@@ -150,13 +150,17 @@ void main() {
     expect(tester.getSize(action).height, greaterThanOrEqualTo(48));
     expect(tester.takeException(), isNull);
 
+    await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpWidget(
       const HnuDashMobileApp(
-        configurationError:
-            'Secure device storage could not be initialized. Existing local records have not been intentionally removed.',
+        configurationError: 'Secure device storage could not be initialized. Existing local records have not been intentionally removed.',
       ),
     );
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Sign-in and scanning unavailable'),
+      100,
+    );
     expect(find.text('Sign-in and scanning unavailable'), findsOneWidget);
     expect(find.textContaining('Existing local records'), findsOneWidget);
     expect(find.text('Continue with Google'), findsNothing);
