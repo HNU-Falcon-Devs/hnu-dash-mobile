@@ -67,31 +67,27 @@ void main() {
         theme.scaffoldBackgroundColor,
       ]) {
         expect(_contrast(surface, scheme.onSurface), greaterThanOrEqualTo(4.5));
-        expect(
-          _contrast(surface, scheme.onSurfaceVariant),
-          greaterThanOrEqualTo(4.5),
-        );
+        final mutedContrast = _contrast(surface, scheme.onSurfaceVariant);
+        expect(mutedContrast, greaterThanOrEqualTo(4.5));
         expect(_contrast(surface, scheme.outline), greaterThanOrEqualTo(3));
         expect(_contrast(surface, scheme.secondary), greaterThanOrEqualTo(3));
       }
+      final primaryContrast = _contrast(scheme.primary, scheme.onPrimary);
+      expect(primaryContrast, greaterThanOrEqualTo(4.5));
+      final filled = theme.filledButtonTheme.style!;
+      final focused = filled.side!.resolve({WidgetState.focused})!;
+      expect(filled.backgroundBuilder, isNotNull);
       expect(
-        _contrast(scheme.primary, scheme.onPrimary),
-        greaterThanOrEqualTo(4.5),
+        _contrast(focused.color, scheme.secondary),
+        greaterThanOrEqualTo(3),
       );
-      final focused = theme.filledButtonTheme.style!.side!.resolve({
-        WidgetState.focused,
-      })!;
       expect(_contrast(scheme.primary, focused.color), greaterThanOrEqualTo(3));
-      expect(
-        theme.outlinedButtonTheme.style!.side!.resolve({})!.color,
-        scheme.outline,
-      );
+      final outlined = theme.outlinedButtonTheme.style!;
+      expect(outlined.side!.resolve({})!.color, scheme.outline);
     }
   });
 
-  testWidgets('system brightness selects both explicit Material 3 themes', (
-    tester,
-  ) async {
+  testWidgets('system brightness selects both themes', (tester) async {
     final dispatcher = tester.binding.platformDispatcher;
     addTearDown(dispatcher.clearPlatformBrightnessTestValue);
     dispatcher.platformBrightnessTestValue = Brightness.light;
@@ -112,9 +108,7 @@ void main() {
     );
   });
 
-  testWidgets('sign-in pending disables repeat dispatch and failure is visible', (
-    tester,
-  ) async {
+  testWidgets('pending and failed sign-in remain safe', (tester) async {
     final gateway = _SignInGateway();
     addTearDown(gateway.changes.close);
     await tester.pumpWidget(HnuDashMobileApp(gateway: gateway));
@@ -135,9 +129,7 @@ void main() {
     expect(find.text('Assigned events'), findsNothing);
   });
 
-  testWidgets('small scaled sign-in and configuration remain scrollable', (
-    tester,
-  ) async {
+  testWidgets('small scaled screens remain scrollable', (tester) async {
     final dispatcher = tester.binding.platformDispatcher;
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(320, 480);
@@ -151,7 +143,7 @@ void main() {
     addTearDown(gateway.changes.close);
     await tester.pumpWidget(HnuDashMobileApp(gateway: gateway));
     final action = find.widgetWithText(FilledButton, 'Continue with Google');
-    await tester.ensureVisible(action);
+    await tester.scrollUntilVisible(action, 100);
     await tester.pumpAndSettle();
     expect(action.hitTestable(), findsOneWidget);
     expect(tester.getSize(action).height, greaterThanOrEqualTo(48));
@@ -168,7 +160,7 @@ void main() {
     expect(find.textContaining('Existing local records'), findsOneWidget);
     expect(find.text('Continue with Google'), findsNothing);
     final warning = find.text('DEVELOPMENT ONLY');
-    await tester.ensureVisible(warning);
+    await tester.scrollUntilVisible(warning, 100);
     await tester.pumpAndSettle();
     expect(warning.hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);

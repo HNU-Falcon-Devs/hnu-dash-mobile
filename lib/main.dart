@@ -9,6 +9,10 @@ import 'staff_workspace.dart';
 
 const _url = String.fromEnvironment('SUPABASE_URL');
 const _key = String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY');
+const _missingConfigurationMessage =
+    'Development configuration required. Supply SUPABASE_URL and '
+    'SUPABASE_PUBLISHABLE_KEY using --dart-define. '
+    'Use synthetic Student IDs only.';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -107,19 +111,14 @@ class ConfigurationScreen extends StatelessWidget {
               status: DashStatus.error,
               icon: Icons.error_outline,
               title: 'Sign-in and scanning unavailable',
-              message:
-                  error ??
-                  'Development configuration required. Supply SUPABASE_URL and '
-                      'SUPABASE_PUBLISHABLE_KEY using --dart-define. '
-                      'Use synthetic Student IDs only.',
+              message: error ?? _missingConfigurationMessage,
             ),
             const SizedBox(height: 16),
             const DashNotice(
               status: DashStatus.warning,
               icon: Icons.science_outlined,
               title: 'DEVELOPMENT ONLY',
-              message:
-                  'Synthetic Student IDs only. Real attendance collection is not authorized.',
+              message: developmentOnlyMessage,
             ),
           ],
         ),

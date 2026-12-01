@@ -1306,6 +1306,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         !_hasUnresolvedScans &&
         widget.scanGateway != null;
 
+    final bottomPadding = MediaQuery.paddingOf(context).bottom;
+    final signInPadding = EdgeInsets.fromLTRB(20, 20, 20, 20 + bottomPadding);
+
     return Scaffold(
       appBar: AppBar(
         title: Text(signedIn ? 'HNU DASH Staff' : 'HNU DASH'),
@@ -1326,14 +1329,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       body: RefreshIndicator(
         onRefresh: signedIn ? _refresh : () async {},
         child: ListView(
-          padding: signedIn
-              ? const EdgeInsets.all(20)
-              : EdgeInsets.fromLTRB(
-                  20,
-                  20,
-                  20,
-                  20 + MediaQuery.paddingOf(context).bottom,
-                ),
+          padding: signedIn ? const EdgeInsets.all(20) : signInPadding,
           children: [
             if (!signedIn) ...[
               Text(
@@ -1349,15 +1345,12 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                 status: DashStatus.warning,
                 icon: Icons.science_outlined,
                 title: 'DEVELOPMENT ONLY',
-                message:
-                    'Synthetic Student IDs only. Real attendance collection is not authorized.',
+                message: developmentOnlyMessage,
               ),
               const SizedBox(height: 24),
               FilledButton(
                 onPressed: _busy ? null : _signIn,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(48, 48),
-                ),
+                style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
                 child: const Text('Continue with Google'),
               ),
               if (_busy)

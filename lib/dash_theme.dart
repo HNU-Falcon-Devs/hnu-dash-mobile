@@ -71,38 +71,38 @@ const _darkScheme = ColorScheme(
 
 enum DashStatus { success, info, warning, error }
 
-typedef DashStatusColors = ({Color background, Color foreground});
+class DashStatusColors {
+  const DashStatusColors(this.background, this.foreground);
+
+  final Color background;
+  final Color foreground;
+}
+
+const developmentOnlyMessage =
+    'Synthetic Student IDs only. '
+    'Real attendance collection is not authorized.';
 
 DashStatusColors dashStatusColors(ColorScheme scheme, DashStatus status) {
   final dark = scheme.brightness == Brightness.dark;
-  return switch (status) {
-    DashStatus.success => dark
-        ? (
-            background: const Color(0xFF203E2C),
-            foreground: const Color(0xFF9CE5B3),
-          )
-        : (
-            background: const Color(0xFFE6F3E9),
-            foreground: const Color(0xFF14633A),
-          ),
-    DashStatus.info => (
-      background: scheme.secondaryContainer,
-      foreground: scheme.onSecondaryContainer,
-    ),
-    DashStatus.warning => dark
-        ? (
-            background: const Color(0xFF392E17),
-            foreground: const Color(0xFFF3D37A),
-          )
-        : (
-            background: const Color(0xFFFFF4CE),
-            foreground: const Color(0xFF825A00),
-          ),
-    DashStatus.error => (
-      background: scheme.errorContainer,
-      foreground: scheme.onErrorContainer,
-    ),
-  };
+  switch (status) {
+    case DashStatus.success:
+      if (dark) {
+        return const DashStatusColors(Color(0xFF203E2C), Color(0xFF9CE5B3));
+      }
+      return const DashStatusColors(Color(0xFFE6F3E9), Color(0xFF14633A));
+    case DashStatus.info:
+      return DashStatusColors(
+        scheme.secondaryContainer,
+        scheme.onSecondaryContainer,
+      );
+    case DashStatus.warning:
+      if (dark) {
+        return const DashStatusColors(Color(0xFF392E17), Color(0xFFF3D37A));
+      }
+      return const DashStatusColors(Color(0xFFFFF4CE), Color(0xFF825A00));
+    case DashStatus.error:
+      return DashStatusColors(scheme.errorContainer, scheme.onErrorContainer);
+  }
 }
 
 ThemeData dashTheme(Brightness brightness) {
@@ -129,7 +129,7 @@ ThemeData dashTheme(Brightness brightness) {
     focusColor: scheme.secondary,
     materialTapTargetSize: MaterialTapTargetSize.padded,
     visualDensity: VisualDensity.standard,
-    appBarTheme: AppBarTheme(
+    appBarTheme: AppBarThemeData(
       backgroundColor: scheme.surface,
       foregroundColor: scheme.onSurface,
       surfaceTintColor: Colors.transparent,
@@ -144,17 +144,41 @@ ThemeData dashTheme(Brightness brightness) {
         side: WidgetStateProperty.resolveWith(
           (states) => focusSide(states, filled: true),
         ),
+        backgroundBuilder: (context, states, child) {
+          if (!states.contains(WidgetState.focused) ||
+              states.contains(WidgetState.disabled)) {
+            return child!;
+          }
+          // The neutral Material side separates the blue inner ring from
+          // the green fill. The overlay does not change layout or hit area.
+          return Stack(
+            fit: StackFit.passthrough,
+            children: [
+              child!,
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        border: Border.all(color: scheme.secondary, width: 2),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(shape: shape).copyWith(
-        side: WidgetStateProperty.resolveWith(
-          (states) =>
-              focusSide(states) ??
-              (states.contains(WidgetState.disabled)
-                  ? null
-                  : BorderSide(color: scheme.outline)),
-        ),
+        side: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) return null;
+          return focusSide(states) ?? BorderSide(color: scheme.outline);
+        }),
       ),
     ),
     textButtonTheme: TextButtonThemeData(
