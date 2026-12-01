@@ -1354,11 +1354,11 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                 child: const Text('Continue with Google'),
               ),
               if (_busy)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
                   child: Semantics(
                     liveRegion: true,
-                    child: Text('Starting Google sign-in…'),
+                    child: const Text('Starting Google sign-in…'),
                   ),
                 ),
             ] else ...[
