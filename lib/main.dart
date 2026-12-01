@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'dash_theme.dart';
 import 'scan_ingestion.dart';
 import 'secure_supabase_storage.dart';
 import 'secure_value_store.dart';
@@ -70,10 +71,9 @@ class HnuDashMobileApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'HNU DASH Mobile',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF164A68)),
-        useMaterial3: true,
-      ),
+      theme: dashTheme(Brightness.light),
+      darkTheme: dashTheme(Brightness.dark),
+      themeMode: ThemeMode.system,
       home: gateway == null
           ? ConfigurationScreen(error: configurationError)
           : StaffWorkspace(
@@ -93,16 +93,35 @@ class ConfigurationScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('HNU DASH Mobile')),
-      body: Center(
-        child: Padding(
+      appBar: AppBar(title: const Text('HNU DASH')),
+      body: SafeArea(
+        child: ListView(
           padding: const EdgeInsets.all(24),
-          child: Text(
-            error ??
-                'Development configuration required. Supply SUPABASE_URL and '
-                    'SUPABASE_PUBLISHABLE_KEY using --dart-define. '
-                    'Use synthetic Student IDs only.',
-          ),
+          children: [
+            Text(
+              'Configuration unavailable',
+              style: Theme.of(context).textTheme.headlineSmall,
+            ),
+            const SizedBox(height: 16),
+            DashNotice(
+              status: DashStatus.error,
+              icon: Icons.error_outline,
+              title: 'Sign-in and scanning unavailable',
+              message:
+                  error ??
+                  'Development configuration required. Supply SUPABASE_URL and '
+                      'SUPABASE_PUBLISHABLE_KEY using --dart-define. '
+                      'Use synthetic Student IDs only.',
+            ),
+            const SizedBox(height: 16),
+            const DashNotice(
+              status: DashStatus.warning,
+              icon: Icons.science_outlined,
+              title: 'DEVELOPMENT ONLY',
+              message:
+                  'Synthetic Student IDs only. Real attendance collection is not authorized.',
+            ),
+          ],
         ),
       ),
     );

@@ -1,0 +1,228 @@
+import 'package:flutter/material.dart';
+
+// HNU-inspired application tokens, not official university brand specifications.
+const _lightScheme = ColorScheme(
+  brightness: Brightness.light,
+  primary: Color(0xFF156438),
+  onPrimary: Color(0xFFFFFFFF),
+  secondary: Color(0xFF0D6490),
+  onSecondary: Color(0xFFFFFFFF),
+  tertiary: Color(0xFFF4D64D),
+  onTertiary: Color(0xFF332900),
+  error: Color(0xFFA52A31),
+  onError: Color(0xFFFFFFFF),
+  errorContainer: Color(0xFFFDEBEC),
+  onErrorContainer: Color(0xFFA52A31),
+  surface: Color(0xFFFFFFFF),
+  onSurface: Color(0xFF19241E),
+  onSurfaceVariant: Color(0xFF52635A),
+  outline: Color(0xFF78877E),
+  outlineVariant: Color(0xFFD5DED7),
+  surfaceContainer: Color(0xFFEAF0EB),
+  surfaceContainerHigh: Color(0xFFEAF0EB),
+  surfaceContainerHighest: Color(0xFFEAF0EB),
+  surfaceContainerLow: Color(0xFFF5F7F5),
+  surfaceContainerLowest: Color(0xFFFFFFFF),
+  primaryContainer: Color(0xFFEAF0EB),
+  onPrimaryContainer: Color(0xFF156438),
+  secondaryContainer: Color(0xFFE6F4FB),
+  onSecondaryContainer: Color(0xFF075B86),
+  tertiaryContainer: Color(0xFFF4D64D),
+  onTertiaryContainer: Color(0xFF332900),
+  inverseSurface: Color(0xFF19241E),
+  onInverseSurface: Color(0xFFFFFFFF),
+  inversePrimary: Color(0xFF7CD8A1),
+  surfaceTint: Colors.transparent,
+);
+
+const _darkScheme = ColorScheme(
+  brightness: Brightness.dark,
+  primary: Color(0xFF7CD8A1),
+  onPrimary: Color(0xFF10291C),
+  secondary: Color(0xFF78C8F0),
+  onSecondary: Color(0xFF10222D),
+  tertiary: Color(0xFFE8CD65),
+  onTertiary: Color(0xFF332900),
+  error: Color(0xFFFFB4B8),
+  onError: Color(0xFF1B241E),
+  errorContainer: Color(0xFF48252A),
+  onErrorContainer: Color(0xFFFFB4B8),
+  surface: Color(0xFF1B241E),
+  onSurface: Color(0xFFE7EEE9),
+  onSurfaceVariant: Color(0xFFAABAB0),
+  outline: Color(0xFF75877B),
+  outlineVariant: Color(0xFF35453A),
+  surfaceContainer: Color(0xFF253129),
+  surfaceContainerHigh: Color(0xFF253129),
+  surfaceContainerHighest: Color(0xFF253129),
+  surfaceContainerLow: Color(0xFF131A16),
+  surfaceContainerLowest: Color(0xFF131A16),
+  primaryContainer: Color(0xFF253129),
+  onPrimaryContainer: Color(0xFF7CD8A1),
+  secondaryContainer: Color(0xFF193647),
+  onSecondaryContainer: Color(0xFF98D8F7),
+  tertiaryContainer: Color(0xFFE8CD65),
+  onTertiaryContainer: Color(0xFF332900),
+  inverseSurface: Color(0xFFE7EEE9),
+  onInverseSurface: Color(0xFF1B241E),
+  inversePrimary: Color(0xFF156438),
+  surfaceTint: Colors.transparent,
+);
+
+enum DashStatus { success, info, warning, error }
+
+typedef DashStatusColors = ({Color background, Color foreground});
+
+DashStatusColors dashStatusColors(ColorScheme scheme, DashStatus status) {
+  final dark = scheme.brightness == Brightness.dark;
+  return switch (status) {
+    DashStatus.success => dark
+        ? (
+            background: const Color(0xFF203E2C),
+            foreground: const Color(0xFF9CE5B3),
+          )
+        : (
+            background: const Color(0xFFE6F3E9),
+            foreground: const Color(0xFF14633A),
+          ),
+    DashStatus.info => (
+      background: scheme.secondaryContainer,
+      foreground: scheme.onSecondaryContainer,
+    ),
+    DashStatus.warning => dark
+        ? (
+            background: const Color(0xFF392E17),
+            foreground: const Color(0xFFF3D37A),
+          )
+        : (
+            background: const Color(0xFFFFF4CE),
+            foreground: const Color(0xFF825A00),
+          ),
+    DashStatus.error => (
+      background: scheme.errorContainer,
+      foreground: scheme.onErrorContainer,
+    ),
+  };
+}
+
+ThemeData dashTheme(Brightness brightness) {
+  final scheme = brightness == Brightness.dark ? _darkScheme : _lightScheme;
+  final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(12));
+
+  // Blue is the focus role on neutral surfaces. On filled controls use a
+  // contrasting inner edge as well: blue alone cannot distinguish green focus.
+  BorderSide? focusSide(Set<WidgetState> states, {bool filled = false}) {
+    if (states.contains(WidgetState.disabled)) return null;
+    if (states.contains(WidgetState.focused)) {
+      return BorderSide(
+        color: filled ? scheme.onPrimary : scheme.secondary,
+        width: 2,
+      );
+    }
+    return null;
+  }
+
+  return ThemeData(
+    useMaterial3: true,
+    colorScheme: scheme,
+    scaffoldBackgroundColor: scheme.surfaceContainerLow,
+    focusColor: scheme.secondary,
+    materialTapTargetSize: MaterialTapTargetSize.padded,
+    visualDensity: VisualDensity.standard,
+    appBarTheme: AppBarTheme(
+      backgroundColor: scheme.surface,
+      foregroundColor: scheme.onSurface,
+      surfaceTintColor: Colors.transparent,
+    ),
+    cardTheme: CardThemeData(
+      color: scheme.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: shape,
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(shape: shape).copyWith(
+        side: WidgetStateProperty.resolveWith(
+          (states) => focusSide(states, filled: true),
+        ),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(shape: shape).copyWith(
+        side: WidgetStateProperty.resolveWith(
+          (states) =>
+              focusSide(states) ??
+              (states.contains(WidgetState.disabled)
+                  ? null
+                  : BorderSide(color: scheme.outline)),
+        ),
+      ),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(shape: shape).copyWith(
+        side: WidgetStateProperty.resolveWith(focusSide),
+      ),
+    ),
+    iconButtonTheme: IconButtonThemeData(
+      style: IconButton.styleFrom(minimumSize: const Size(48, 48)),
+    ),
+  );
+}
+
+/// Text and icon are mandatory; status color alone does not convey meaning.
+class DashNotice extends StatelessWidget {
+  const DashNotice({
+    super.key,
+    required this.status,
+    required this.icon,
+    required this.title,
+    required this.message,
+  });
+
+  final DashStatus status;
+  final IconData icon;
+  final String title;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = dashStatusColors(theme.colorScheme, status);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.background,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, color: colors.foreground),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: colors.foreground,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    message,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colors.foreground,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

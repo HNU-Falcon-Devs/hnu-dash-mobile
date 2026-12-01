@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'dash_theme.dart';
 import 'development_scan_policy.dart';
 import 'entry_v2.dart';
 import 'entry_v2_workspace.dart';
@@ -1307,7 +1308,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('HNU DASH Staff'),
+        title: Text(signedIn ? 'HNU DASH Staff' : 'HNU DASH'),
         actions: [
           if (signedIn)
             IconButton(
@@ -1325,17 +1326,48 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       body: RefreshIndicator(
         onRefresh: signedIn ? _refresh : () async {},
         child: ListView(
-          padding: const EdgeInsets.all(20),
+          padding: signedIn
+              ? const EdgeInsets.all(20)
+              : EdgeInsets.fromLTRB(
+                  20,
+                  20,
+                  20,
+                  20 + MediaQuery.paddingOf(context).bottom,
+                ),
           children: [
             if (!signedIn) ...[
-              const Text('Staff sign-in', style: TextStyle(fontSize: 24)),
+              Text(
+                'Staff sign-in',
+                style: Theme.of(context).textTheme.headlineSmall,
+              ),
+              const SizedBox(height: 8),
               const Text(
                 'Use your verified HNU Google account. Staff access is assigned by HNU DASH.',
               ),
+              const SizedBox(height: 24),
+              const DashNotice(
+                status: DashStatus.warning,
+                icon: Icons.science_outlined,
+                title: 'DEVELOPMENT ONLY',
+                message:
+                    'Synthetic Student IDs only. Real attendance collection is not authorized.',
+              ),
+              const SizedBox(height: 24),
               FilledButton(
                 onPressed: _busy ? null : _signIn,
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                ),
                 child: const Text('Continue with Google'),
               ),
+              if (_busy)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text('Starting Google sign-in…'),
+                  ),
+                ),
             ] else ...[
               const Card(
                 child: ListTile(
@@ -1361,7 +1393,17 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             ],
             if (_busy) const Center(child: CircularProgressIndicator()),
             if (_error != null) ...[
-              Text(_error!, key: const Key('workspace-error')),
+              if (signedIn)
+                Text(_error!, key: const Key('workspace-error'))
+              else
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    _error!,
+                    key: const Key('workspace-error'),
+                    style: TextStyle(color: Theme.of(context).colorScheme.error),
+                  ),
+                ),
               if (signedIn)
                 TextButton(onPressed: _refresh, child: const Text('Retry')),
             ],
