@@ -1308,57 +1308,65 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   }
 
   Widget _appearanceSettings(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          tooltip: 'Back to Staff workspace',
-          onPressed: () => setState(() => _settingsOpen = false),
-          icon: const Icon(Icons.arrow_back),
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && mounted) {
+          setState(() => _settingsOpen = false);
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          leading: IconButton(
+            tooltip: 'Back to Staff workspace',
+            onPressed: () => setState(() => _settingsOpen = false),
+            icon: const Icon(Icons.arrow_back),
+          ),
+          title: const Text('Settings'),
         ),
-        title: const Text('Settings'),
-      ),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(20),
-          children: [
-            Text(
-              'Appearance',
-              style: Theme.of(context).textTheme.headlineSmall,
-            ),
-            const Text('Saved on this device only. Sign-in uses system theme.'),
-            const SizedBox(height: 16),
-            for (final mode in ThemeMode.values)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Semantics(
-                  selected: widget.appearance == mode,
-                  child: OutlinedButton.icon(
-                    onPressed: widget.appearanceBusy
-                        ? null
-                        : () => widget.onAppearanceChanged?.call(mode),
-                    icon: Icon(
-                      widget.appearance == mode
-                          ? Icons.check_circle
-                          : Icons.circle_outlined,
-                    ),
-                    label: Text(switch (mode) {
-                      ThemeMode.system => 'System',
-                      ThemeMode.light => 'Light',
-                      ThemeMode.dark => 'Dark',
-                    }),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(48, 48),
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              Text(
+                'Appearance',
+                style: Theme.of(context).textTheme.headlineSmall,
+              ),
+              const Text('Saved on this device only. Sign-in uses system theme.'),
+              const SizedBox(height: 16),
+              for (final mode in ThemeMode.values)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Semantics(
+                    selected: widget.appearance == mode,
+                    child: OutlinedButton.icon(
+                      onPressed: widget.appearanceBusy
+                          ? null
+                          : () => widget.onAppearanceChanged?.call(mode),
+                      icon: Icon(
+                        widget.appearance == mode
+                            ? Icons.check_circle
+                            : Icons.circle_outlined,
+                      ),
+                      label: Text(switch (mode) {
+                        ThemeMode.system => 'System',
+                        ThemeMode.light => 'Light',
+                        ThemeMode.dark => 'Dark',
+                      }),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            if (widget.appearanceBusy) const LinearProgressIndicator(),
-            if (widget.appearanceError != null)
-              Semantics(
-                liveRegion: true,
-                child: Text(widget.appearanceError!),
-              ),
-          ],
+              if (widget.appearanceBusy) const LinearProgressIndicator(),
+              if (widget.appearanceError != null)
+                Semantics(
+                  liveRegion: true,
+                  child: Text(widget.appearanceError!),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -1367,7 +1375,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   @override
   Widget build(BuildContext context) {
     final signedIn = _account != null;
-    if (signedIn && _settingsOpen) return _appearanceSettings(context);
+    if (signedIn && _settingsOpen && widget.gateway.account == _account) {
+      return _appearanceSettings(context);
+    }
     final eventIsOpen = _selected?.state == 'OPEN';
     final canScan =
         signedIn &&
@@ -1396,7 +1406,11 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           if (signedIn && widget.onAppearanceChanged != null)
             IconButton(
               tooltip: 'Settings',
-              onPressed: _busy || _scanBusy || _offlineMode
+              onPressed:
+                  _busy ||
+                      _scanBusy ||
+                      _offlineMode ||
+                      widget.gateway.account != _account
                   ? null
                   : () => setState(() => _settingsOpen = true),
               icon: const Icon(Icons.settings_outlined),
@@ -1446,13 +1460,21 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                   ),
                 ),
             ] else ...[
-              const Card(
-                child: ListTile(
-                  leading: Icon(Icons.science_outlined),
-                  title: Text('DEVELOPMENT ONLY'),
-                  subtitle: Text(developmentOnlyMessage),
+              if (_selected == null && !_offlineMode)
+                const DashNotice(
+                  status: DashStatus.warning,
+                  icon: Icons.science_outlined,
+                  title: 'DEVELOPMENT ONLY',
+                  message: developmentOnlyMessage,
+                )
+              else
+                const Card(
+                  child: ListTile(
+                    leading: Icon(Icons.science_outlined),
+                    title: Text('DEVELOPMENT ONLY'),
+                    subtitle: Text(developmentOnlyMessage),
+                  ),
                 ),
-              ),
               if (!_offlineMode) ...[
                 Text(
                   'Assigned events',

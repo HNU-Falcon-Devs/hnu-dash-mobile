@@ -67,6 +67,7 @@ class DashAppearancePreferences {
 
   Future<ThemeMode> read() async {
     final preferences = await SharedPreferences.getInstance();
+    await preferences.reload();
     return switch (preferences.getString(key)) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
@@ -159,7 +160,9 @@ class _HnuDashMobileAppState extends State<HnuDashMobileApp> {
       title: 'HNU DASH Mobile',
       theme: dashTheme(Brightness.light),
       darkTheme: dashTheme(Brightness.dark),
-      themeMode: _signedIn ? _preference : ThemeMode.system,
+      themeMode: _signedIn && widget.gateway?.account != null
+          ? _preference
+          : ThemeMode.system,
       home: widget.gateway == null
           ? ConfigurationScreen(error: widget.configurationError)
           : StaffWorkspace(

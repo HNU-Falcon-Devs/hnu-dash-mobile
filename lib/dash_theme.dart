@@ -8,7 +8,7 @@ const _lightScheme = ColorScheme(
   secondary: Color(0xFF5B586B),
   onSecondary: Color(0xFFFFFFFF),
   tertiary: Color(0xFF8B5CF6),
-  onTertiary: Color(0xFF16151D),
+  onTertiary: Color(0xFF000000),
   error: Color(0xFFA52A31),
   onError: Color(0xFFFFFFFF),
   errorContainer: Color(0xFFFDEBEC),

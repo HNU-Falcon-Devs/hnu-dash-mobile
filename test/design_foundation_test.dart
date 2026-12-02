@@ -90,8 +90,18 @@ void main() {
         expect(_contrast(surface, scheme.outline), greaterThanOrEqualTo(3));
         expect(_contrast(surface, scheme.secondary), greaterThanOrEqualTo(3));
       }
-      final primaryContrast = _contrast(scheme.primary, scheme.onPrimary);
-      expect(primaryContrast, greaterThanOrEqualTo(4.5));
+      for (final pair in [
+        (scheme.primary, scheme.onPrimary),
+        (scheme.secondary, scheme.onSecondary),
+        (scheme.tertiary, scheme.onTertiary),
+        (scheme.primaryContainer, scheme.onPrimaryContainer),
+        (scheme.secondaryContainer, scheme.onSecondaryContainer),
+        (scheme.tertiaryContainer, scheme.onTertiaryContainer),
+        (scheme.inverseSurface, scheme.onInverseSurface),
+        (scheme.inverseSurface, scheme.inversePrimary),
+      ]) {
+        expect(_contrast(pair.$1, pair.$2), greaterThanOrEqualTo(4.5));
+      }
       final filled = theme.filledButtonTheme.style!;
       final focused = filled.side!.resolve({WidgetState.focused})!;
       expect(filled.backgroundBuilder, isNotNull);
@@ -166,6 +176,21 @@ void main() {
     gateway.setAccount('synthetic-staff-b');
     await tester.pumpAndSettle();
     expect(mode(), ThemeMode.light);
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Appearance'), findsNothing);
+    expect(find.text('Assigned events'), findsOneWidget);
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    expect(mode(), ThemeMode.system);
+    expect(find.byTooltip('Settings'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    gateway.setAccount('synthetic-staff');
+    await tester.pumpWidget(HnuDashMobileApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    expect(mode(), ThemeMode.light);
   });
 
   testWidgets('system brightness selects both themes', (tester) async {
@@ -234,6 +259,35 @@ void main() {
     expect(error, findsOneWidget);
     expect(tester.widget<FilledButton>(action).onPressed, isNotNull);
     expect(find.text('Assigned events'), findsNothing);
+  });
+
+  testWidgets('scaled Staff Settings offers reachable appearance controls', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final dispatcher = tester.binding.platformDispatcher;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 480);
+    dispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(dispatcher.clearTextScaleFactorTestValue);
+    final gateway = _SignInGateway()..account = 'synthetic-staff';
+    addTearDown(gateway.changes.close);
+    await tester.pumpWidget(HnuDashMobileApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byTooltip('Settings')).height,
+        greaterThanOrEqualTo(48));
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    final action = find.widgetWithText(OutlinedButton, 'Dark');
+    await tester.scrollUntilVisible(action, 100);
+    await tester.pumpAndSettle();
+    expect(action.hitTestable(), findsOneWidget);
+    expect(tester.getSize(action).height, greaterThanOrEqualTo(48));
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('small scaled screens remain scrollable', (tester) async {
