@@ -124,7 +124,8 @@ class _HnuDashMobileAppState extends State<HnuDashMobileApp> {
     } catch (_) {
       if (mounted) {
         setState(() {
-          _appearanceError = 'Saved appearance unavailable. Using system theme.';
+          _appearanceError =
+              'Saved appearance unavailable. Using system theme.';
         });
       }
     } finally {

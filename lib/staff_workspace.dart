@@ -1332,7 +1332,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                 'Appearance',
                 style: Theme.of(context).textTheme.headlineSmall,
               ),
-              const Text('Saved on this device only. Sign-in uses system theme.'),
+              const Text(
+                'Saved on this device only. Sign-in uses system theme.',
+              ),
               const SizedBox(height: 16),
               for (final mode in ThemeMode.values)
                 Padding(
@@ -1392,6 +1394,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     final bottomPadding = MediaQuery.paddingOf(context).bottom;
     final signInPadding = EdgeInsets.fromLTRB(20, 20, 20, 20 + bottomPadding);
     final errorColor = Theme.of(context).colorScheme.error;
+    final compactAppBar = MediaQuery.sizeOf(context).width < 400;
 
     return Scaffold(
       appBar: AppBar(
@@ -1416,10 +1419,16 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
               icon: const Icon(Icons.settings_outlined),
             ),
           if (signedIn)
-            TextButton(
-              onPressed: _busy ? null : _signOut,
-              child: const Text('Sign out'),
-            ),
+            compactAppBar
+                ? IconButton(
+                    tooltip: 'Sign out',
+                    onPressed: _busy ? null : _signOut,
+                    icon: const Icon(Icons.logout),
+                  )
+                : TextButton(
+                    onPressed: _busy ? null : _signOut,
+                    child: const Text('Sign out'),
+                  ),
         ],
       ),
       body: RefreshIndicator(

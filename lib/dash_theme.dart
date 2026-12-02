@@ -145,45 +145,46 @@ ThemeData dashTheme(Brightness brightness) {
       shape: shape,
     ),
     filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(
-        shape: shape,
-        backgroundColor: brandFill,
-        foregroundColor: Colors.white,
-      ).copyWith(
-        side: WidgetStateProperty.resolveWith((states) {
-          return focusSide(states, filled: true);
-        }),
-        backgroundBuilder: (context, states, child) {
-          final focused = states.contains(WidgetState.focused);
-          if (!focused || states.contains(WidgetState.disabled)) {
-            return child!;
-          }
-          // A dark inner edge separates the white focus border from the
-          // label area without changing layout or hit area.
-          return Stack(
-            fit: StackFit.passthrough,
-            children: [
-              child!,
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: Padding(
-                    padding: const EdgeInsets.all(2),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: Border.all(
-                          color: const Color(0xFF16151D),
-                          width: 2,
+      style:
+          FilledButton.styleFrom(
+            shape: shape,
+            backgroundColor: brandFill,
+            foregroundColor: Colors.white,
+          ).copyWith(
+            side: WidgetStateProperty.resolveWith((states) {
+              return focusSide(states, filled: true);
+            }),
+            backgroundBuilder: (context, states, child) {
+              final focused = states.contains(WidgetState.focused);
+              if (!focused || states.contains(WidgetState.disabled)) {
+                return child!;
+              }
+              // A dark inner edge separates the white focus border from the
+              // label area without changing layout or hit area.
+              return Stack(
+                fit: StackFit.passthrough,
+                children: [
+                  child!,
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: Padding(
+                        padding: const EdgeInsets.all(2),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            border: Border.all(
+                              color: const Color(0xFF16151D),
+                              width: 2,
+                            ),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
                         ),
-                        borderRadius: BorderRadius.circular(10),
                       ),
                     ),
                   ),
-                ),
-              ),
-            ],
-          );
-        },
-      ),
+                ],
+              );
+            },
+          ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(shape: shape).copyWith(
@@ -261,7 +262,6 @@ class DashNotice extends StatelessWidget {
     );
   }
 }
-
 
 /// Neutral local asset; replace this file when approved branding arrives.
 class DashBrand extends StatelessWidget {

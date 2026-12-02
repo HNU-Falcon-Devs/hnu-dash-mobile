@@ -105,10 +105,7 @@ void main() {
       final filled = theme.filledButtonTheme.style!;
       final focused = filled.side!.resolve({WidgetState.focused})!;
       expect(filled.backgroundBuilder, isNotNull);
-      final ringContrast = _contrast(
-        focused.color,
-        const Color(0xFF16151D),
-      );
+      final ringContrast = _contrast(focused.color, const Color(0xFF16151D));
       final fill = filled.backgroundColor!.resolve({})!;
       final fillContrast = _contrast(fill, focused.color);
       expect(
@@ -136,9 +133,8 @@ void main() {
     addTearDown(gateway.changes.close);
     await tester.pumpWidget(HnuDashMobileApp(gateway: gateway));
     await tester.pumpAndSettle();
-    ThemeMode mode() => tester.widget<MaterialApp>(
-      find.byType(MaterialApp),
-    ).themeMode!;
+    ThemeMode mode() =>
+        tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode!;
     expect(mode(), ThemeMode.system);
     expect(find.byTooltip('Settings'), findsNothing);
     gateway.setAccount('synthetic-staff');
@@ -160,8 +156,10 @@ void main() {
     expect(mode(), ThemeMode.system);
     dispatcher.platformBrightnessTestValue = Brightness.dark;
     await tester.pumpAndSettle();
-    expect(Theme.of(tester.element(find.text('Appearance'))).brightness,
-        Brightness.dark);
+    expect(
+      Theme.of(tester.element(find.text('Appearance'))).brightness,
+      Brightness.dark,
+    );
     await tester.tap(find.text('Light'));
     await tester.pumpAndSettle();
     gateway.setAccount(null);
@@ -220,7 +218,10 @@ void main() {
     final gateway = _SignInGateway()..account = 'synthetic-staff';
     addTearDown(gateway.changes.close);
     await tester.pumpWidget(
-      HnuDashMobileApp(gateway: gateway, appearance: const _FailingAppearance()),
+      HnuDashMobileApp(
+        gateway: gateway,
+        appearance: const _FailingAppearance(),
+      ),
     );
     await tester.pumpAndSettle();
     expect(find.text('Assigned events'), findsOneWidget);
@@ -229,7 +230,10 @@ void main() {
     expect(find.textContaining('Saved appearance unavailable'), findsOneWidget);
     await tester.tap(find.text('Dark'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Appearance could not be saved'), findsOneWidget);
+    expect(
+      find.textContaining('Appearance could not be saved'),
+      findsOneWidget,
+    );
     expect(
       tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
       ThemeMode.system,
@@ -276,8 +280,15 @@ void main() {
     addTearDown(gateway.changes.close);
     await tester.pumpWidget(HnuDashMobileApp(gateway: gateway));
     await tester.pumpAndSettle();
-    expect(tester.getSize(find.byTooltip('Settings')).height,
-        greaterThanOrEqualTo(48));
+    expect(find.text('HNU DASH Staff'), findsOneWidget);
+    expect(
+      tester.getSize(find.byTooltip('Sign out')).height,
+      greaterThanOrEqualTo(48),
+    );
+    expect(
+      tester.getSize(find.byTooltip('Settings')).height,
+      greaterThanOrEqualTo(48),
+    );
     await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
     final action = find.widgetWithText(OutlinedButton, 'Dark');
