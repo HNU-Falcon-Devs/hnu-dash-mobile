@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hnu_dash_mobile/dash_theme.dart';
 import 'package:hnu_dash_mobile/main.dart';
 import 'package:hnu_dash_mobile/staff_workspace.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _SignInGateway implements StaffGateway {
   final changes = StreamController<String?>.broadcast();
@@ -12,7 +13,12 @@ class _SignInGateway implements StaffGateway {
   int calls = 0;
 
   @override
-  String? get account => null;
+  String? account;
+
+  void setAccount(String? value) {
+    account = value;
+    changes.add(value);
+  }
 
   @override
   Stream<String?> get authChanges => changes.stream;
@@ -24,13 +30,24 @@ class _SignInGateway implements StaffGateway {
   }
 
   @override
-  Future<void> signOut() async {}
+  Future<void> signOut() async => setAccount(null);
 
   @override
   Future<List<StaffEvent>> events() async => [];
 
   @override
   Future<List<Checkpoint>> checkpoints(String eventId) async => [];
+}
+
+class _FailingAppearance extends DashAppearancePreferences {
+  const _FailingAppearance();
+
+  @override
+  Future<ThemeMode> read() async => throw StateError('synthetic read failure');
+
+  @override
+  Future<void> write(ThemeMode mode) async =>
+      throw StateError('synthetic write failure');
 }
 
 double _contrast(Color a, Color b) {
@@ -47,12 +64,12 @@ void main() {
       final theme = dashTheme(brightness);
       final scheme = theme.colorScheme;
       final dark = brightness == Brightness.dark;
-      expect(scheme.primary, Color(dark ? 0xFF7CD8A1 : 0xFF156438));
-      expect(scheme.secondary, Color(dark ? 0xFF78C8F0 : 0xFF0D6490));
-      expect(scheme.tertiary, Color(dark ? 0xFFE8CD65 : 0xFFF4D64D));
+      expect(scheme.primary, Color(dark ? 0xFFA78BFA : 0xFF6D28D9));
+      expect(scheme.secondary, Color(dark ? 0xFFA29FB3 : 0xFF5B586B));
+      expect(scheme.tertiary, Color(dark ? 0xFFA78BFA : 0xFF8B5CF6));
       expect(
         theme.scaffoldBackgroundColor,
-        Color(dark ? 0xFF131A16 : 0xFFF5F7F5),
+        Color(dark ? 0xFF121216 : 0xFFFAFAFC),
       );
       for (final status in DashStatus.values) {
         final colors = dashStatusColors(scheme, status);
@@ -78,13 +95,77 @@ void main() {
       final filled = theme.filledButtonTheme.style!;
       final focused = filled.side!.resolve({WidgetState.focused})!;
       expect(filled.backgroundBuilder, isNotNull);
-      final ringContrast = _contrast(focused.color, scheme.secondary);
-      final fillContrast = _contrast(scheme.primary, focused.color);
+      final ringContrast = _contrast(
+        focused.color,
+        const Color(0xFF16151D),
+      );
+      final fill = filled.backgroundColor!.resolve({})!;
+      final fillContrast = _contrast(fill, focused.color);
+      expect(
+        _contrast(fill, filled.foregroundColor!.resolve({})!),
+        greaterThanOrEqualTo(4.5),
+      );
       expect(ringContrast, greaterThanOrEqualTo(3));
       expect(fillContrast, greaterThanOrEqualTo(3));
       final outlined = theme.outlinedButtonTheme.style!;
       expect(outlined.side!.resolve({})!.color, scheme.outline);
     }
+  });
+
+  testWidgets('device appearance applies only to authenticated workspace', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      DashAppearancePreferences.key: 'dark',
+      'unrelated': 'keep',
+    });
+    final dispatcher = tester.binding.platformDispatcher;
+    addTearDown(dispatcher.clearPlatformBrightnessTestValue);
+    dispatcher.platformBrightnessTestValue = Brightness.light;
+    final gateway = _SignInGateway();
+    addTearDown(gateway.changes.close);
+    await tester.pumpWidget(HnuDashMobileApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    ThemeMode mode() => tester.widget<MaterialApp>(
+      find.byType(MaterialApp),
+    ).themeMode!;
+    expect(mode(), ThemeMode.system);
+    expect(find.byTooltip('Settings'), findsNothing);
+    gateway.setAccount('synthetic-staff');
+    await tester.pumpAndSettle();
+    expect(mode(), ThemeMode.dark);
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Light'));
+    await tester.pumpAndSettle();
+    expect(mode(), ThemeMode.light);
+    expect(
+      (await SharedPreferences.getInstance()).getString(
+        DashAppearancePreferences.key,
+      ),
+      'light',
+    );
+    await tester.tap(find.text('System'));
+    await tester.pumpAndSettle();
+    expect(mode(), ThemeMode.system);
+    dispatcher.platformBrightnessTestValue = Brightness.dark;
+    await tester.pumpAndSettle();
+    expect(Theme.of(tester.element(find.text('Appearance'))).brightness,
+        Brightness.dark);
+    await tester.tap(find.text('Light'));
+    await tester.pumpAndSettle();
+    gateway.setAccount(null);
+    await tester.pumpAndSettle();
+    expect(mode(), ThemeMode.system);
+    expect(find.text('Appearance'), findsNothing);
+    expect(find.byTooltip('Settings'), findsNothing);
+    expect(
+      (await SharedPreferences.getInstance()).getString('unrelated'),
+      'keep',
+    );
+    gateway.setAccount('synthetic-staff-b');
+    await tester.pumpAndSettle();
+    expect(mode(), ThemeMode.light);
   });
 
   testWidgets('system brightness selects both themes', (tester) async {
@@ -98,14 +179,39 @@ void main() {
     final notice = find.byType(DashNotice).first;
     expect(
       Theme.of(tester.element(notice)).colorScheme.primary,
-      const Color(0xFF156438),
+      const Color(0xFF6D28D9),
     );
     dispatcher.platformBrightnessTestValue = Brightness.dark;
     await tester.pumpAndSettle();
     expect(
       Theme.of(tester.element(notice)).colorScheme.primary,
-      const Color(0xFF7CD8A1),
+      const Color(0xFFA78BFA),
     );
+  });
+
+  testWidgets('appearance storage failure does not block Staff access', (
+    tester,
+  ) async {
+    final gateway = _SignInGateway()..account = 'synthetic-staff';
+    addTearDown(gateway.changes.close);
+    await tester.pumpWidget(
+      HnuDashMobileApp(gateway: gateway, appearance: const _FailingAppearance()),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Assigned events'), findsOneWidget);
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Saved appearance unavailable'), findsOneWidget);
+    await tester.tap(find.text('Dark'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Appearance could not be saved'), findsOneWidget);
+    expect(
+      tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
+      ThemeMode.system,
+    );
+    await tester.tap(find.byTooltip('Back to Staff workspace'));
+    await tester.pumpAndSettle();
+    expect(find.text('Assigned events'), findsOneWidget);
   });
 
   testWidgets('pending and failed sign-in remain safe', (tester) async {

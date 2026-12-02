@@ -1,71 +1,71 @@
 import 'package:flutter/material.dart';
 
-// HNU-inspired application tokens, not official university brand specifications.
+// SYComP-inspired application tokens, not official university brand colors.
 const _lightScheme = ColorScheme(
   brightness: Brightness.light,
-  primary: Color(0xFF156438),
+  primary: Color(0xFF6D28D9),
   onPrimary: Color(0xFFFFFFFF),
-  secondary: Color(0xFF0D6490),
+  secondary: Color(0xFF5B586B),
   onSecondary: Color(0xFFFFFFFF),
-  tertiary: Color(0xFFF4D64D),
-  onTertiary: Color(0xFF332900),
+  tertiary: Color(0xFF8B5CF6),
+  onTertiary: Color(0xFF16151D),
   error: Color(0xFFA52A31),
   onError: Color(0xFFFFFFFF),
   errorContainer: Color(0xFFFDEBEC),
   onErrorContainer: Color(0xFFA52A31),
   surface: Color(0xFFFFFFFF),
-  onSurface: Color(0xFF19241E),
-  onSurfaceVariant: Color(0xFF52635A),
-  outline: Color(0xFF78877E),
-  outlineVariant: Color(0xFFD5DED7),
-  surfaceContainer: Color(0xFFEAF0EB),
-  surfaceContainerHigh: Color(0xFFEAF0EB),
-  surfaceContainerHighest: Color(0xFFEAF0EB),
-  surfaceContainerLow: Color(0xFFF5F7F5),
+  onSurface: Color(0xFF16151D),
+  onSurfaceVariant: Color(0xFF5B586B),
+  outline: Color(0xFF827D90),
+  outlineVariant: Color(0xFFDCD9E5),
+  surfaceContainer: Color(0xFFEFEDF5),
+  surfaceContainerHigh: Color(0xFFEFEDF5),
+  surfaceContainerHighest: Color(0xFFEFEDF5),
+  surfaceContainerLow: Color(0xFFFAFAFC),
   surfaceContainerLowest: Color(0xFFFFFFFF),
-  primaryContainer: Color(0xFFEAF0EB),
-  onPrimaryContainer: Color(0xFF156438),
-  secondaryContainer: Color(0xFFE6F4FB),
-  onSecondaryContainer: Color(0xFF075B86),
-  tertiaryContainer: Color(0xFFF4D64D),
-  onTertiaryContainer: Color(0xFF332900),
-  inverseSurface: Color(0xFF19241E),
+  primaryContainer: Color(0xFFEFEDF5),
+  onPrimaryContainer: Color(0xFF6D28D9),
+  secondaryContainer: Color(0xFFEFEDF5),
+  onSecondaryContainer: Color(0xFF5B586B),
+  tertiaryContainer: Color(0xFFEFEDF5),
+  onTertiaryContainer: Color(0xFF6D28D9),
+  inverseSurface: Color(0xFF16151D),
   onInverseSurface: Color(0xFFFFFFFF),
-  inversePrimary: Color(0xFF7CD8A1),
+  inversePrimary: Color(0xFFA78BFA),
   surfaceTint: Colors.transparent,
 );
 
 const _darkScheme = ColorScheme(
   brightness: Brightness.dark,
-  primary: Color(0xFF7CD8A1),
-  onPrimary: Color(0xFF10291C),
-  secondary: Color(0xFF78C8F0),
-  onSecondary: Color(0xFF10222D),
-  tertiary: Color(0xFFE8CD65),
-  onTertiary: Color(0xFF332900),
+  primary: Color(0xFFA78BFA),
+  onPrimary: Color(0xFF16151D),
+  secondary: Color(0xFFA29FB3),
+  onSecondary: Color(0xFF16151D),
+  tertiary: Color(0xFFA78BFA),
+  onTertiary: Color(0xFF16151D),
   error: Color(0xFFFFB4B8),
-  onError: Color(0xFF1B241E),
+  onError: Color(0xFF1B1A22),
   errorContainer: Color(0xFF48252A),
   onErrorContainer: Color(0xFFFFB4B8),
-  surface: Color(0xFF1B241E),
-  onSurface: Color(0xFFE7EEE9),
-  onSurfaceVariant: Color(0xFFAABAB0),
-  outline: Color(0xFF75877B),
-  outlineVariant: Color(0xFF35453A),
-  surfaceContainer: Color(0xFF253129),
-  surfaceContainerHigh: Color(0xFF253129),
-  surfaceContainerHighest: Color(0xFF253129),
-  surfaceContainerLow: Color(0xFF131A16),
-  surfaceContainerLowest: Color(0xFF131A16),
-  primaryContainer: Color(0xFF253129),
-  onPrimaryContainer: Color(0xFF7CD8A1),
-  secondaryContainer: Color(0xFF193647),
-  onSecondaryContainer: Color(0xFF98D8F7),
-  tertiaryContainer: Color(0xFFE8CD65),
-  onTertiaryContainer: Color(0xFF332900),
-  inverseSurface: Color(0xFFE7EEE9),
-  onInverseSurface: Color(0xFF1B241E),
-  inversePrimary: Color(0xFF156438),
+  surface: Color(0xFF1B1A22),
+  onSurface: Color(0xFFF4F3F8),
+  onSurfaceVariant: Color(0xFFA29FB3),
+  outline: Color(0xFF827D90),
+  outlineVariant: Color(0xFF454352),
+  surfaceContainer: Color(0xFF25242E),
+  surfaceContainerHigh: Color(0xFF25242E),
+  surfaceContainerHighest: Color(0xFF25242E),
+  surfaceContainerLow: Color(0xFF121216),
+  surfaceContainerLowest: Color(0xFF121216),
+  primaryContainer: Color(0xFF25242E),
+  onPrimaryContainer: Color(0xFFA78BFA),
+  secondaryContainer: Color(0xFF302E3C),
+  onSecondaryContainer: Color(0xFFF4F3F8),
+  tertiaryContainer: Color(0xFFA78BFA),
+  onTertiaryContainer: Color(0xFF16151D),
+  inverseSurface: Color(0xFFF4F3F8),
+  onInverseSurface: Color(0xFF1B1A22),
+  inversePrimary: Color(0xFF6D28D9),
   surfaceTint: Colors.transparent,
 );
 
@@ -91,8 +91,10 @@ DashStatusColors dashStatusColors(ColorScheme scheme, DashStatus status) {
       }
       return const DashStatusColors(Color(0xFFE6F3E9), Color(0xFF14633A));
     case DashStatus.info:
-      final bg = scheme.secondaryContainer;
-      return DashStatusColors(bg, scheme.onSecondaryContainer);
+      if (dark) {
+        return const DashStatusColors(Color(0xFF193647), Color(0xFF98D8F7));
+      }
+      return const DashStatusColors(Color(0xFFE6F4FB), Color(0xFF075B86));
     case DashStatus.warning:
       if (dark) {
         return const DashStatusColors(Color(0xFF392E17), Color(0xFFF3D37A));
@@ -109,13 +111,16 @@ ThemeData dashTheme(Brightness brightness) {
   final radius = BorderRadius.circular(12);
   final shape = RoundedRectangleBorder(borderRadius: radius);
 
-  // Blue is the focus role on neutral surfaces. On filled controls use a
-  // contrasting inner edge as well: blue alone cannot distinguish green focus.
+  // The accent is readable on neutral surfaces. Filled controls use a
+  // contrasting two-tone focus edge without changing their hit area.
+  final brandFill = brightness == Brightness.dark
+      ? const Color(0xFF7C3AED)
+      : const Color(0xFF6D28D9);
   BorderSide? focusSide(Set<WidgetState> states, {bool filled = false}) {
     if (states.contains(WidgetState.disabled)) return null;
     if (states.contains(WidgetState.focused)) {
       return BorderSide(
-        color: filled ? scheme.onPrimary : scheme.secondary,
+        color: filled ? Colors.white : scheme.primary,
         width: 2,
       );
     }
@@ -126,7 +131,7 @@ ThemeData dashTheme(Brightness brightness) {
     useMaterial3: true,
     colorScheme: scheme,
     scaffoldBackgroundColor: scheme.surfaceContainerLow,
-    focusColor: scheme.secondary,
+    focusColor: scheme.primary,
     materialTapTargetSize: MaterialTapTargetSize.padded,
     visualDensity: VisualDensity.standard,
     appBarTheme: AppBarThemeData(
@@ -140,7 +145,11 @@ ThemeData dashTheme(Brightness brightness) {
       shape: shape,
     ),
     filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(shape: shape).copyWith(
+      style: FilledButton.styleFrom(
+        shape: shape,
+        backgroundColor: brandFill,
+        foregroundColor: Colors.white,
+      ).copyWith(
         side: WidgetStateProperty.resolveWith((states) {
           return focusSide(states, filled: true);
         }),
@@ -149,8 +158,8 @@ ThemeData dashTheme(Brightness brightness) {
           if (!focused || states.contains(WidgetState.disabled)) {
             return child!;
           }
-          // The neutral Material side separates the blue inner ring from
-          // the green fill. The overlay does not change layout or hit area.
+          // A dark inner edge separates the white focus border from the
+          // label area without changing layout or hit area.
           return Stack(
             fit: StackFit.passthrough,
             children: [
@@ -161,7 +170,10 @@ ThemeData dashTheme(Brightness brightness) {
                     padding: const EdgeInsets.all(2),
                     child: DecoratedBox(
                       decoration: BoxDecoration(
-                        border: Border.all(color: scheme.secondary, width: 2),
+                        border: Border.all(
+                          color: const Color(0xFF16151D),
+                          width: 2,
+                        ),
                         borderRadius: BorderRadius.circular(10),
                       ),
                     ),
@@ -246,6 +258,40 @@ class DashNotice extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+
+/// Neutral local asset; replace this file when approved branding arrives.
+class DashBrand extends StatelessWidget {
+  const DashBrand({super.key, required this.subtitle});
+
+  final String subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Image.asset(
+          'assets/logo-placeholder.png',
+          width: 48,
+          height: 48,
+          excludeFromSemantics: true,
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('HNU DASH', style: text.titleLarge),
+              Text(subtitle, style: text.bodyMedium),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

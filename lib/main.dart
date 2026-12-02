@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'dash_theme.dart';
@@ -57,19 +58,100 @@ Future<void> main() async {
   );
 }
 
-class HnuDashMobileApp extends StatelessWidget {
+// Only this non-sensitive device preference is stored here. Authentication
+// and attendance evidence retain their existing independent storage.
+class DashAppearancePreferences {
+  const DashAppearancePreferences();
+
+  static const key = 'hnu_dash_appearance_v1';
+
+  Future<ThemeMode> read() async {
+    final preferences = await SharedPreferences.getInstance();
+    return switch (preferences.getString(key)) {
+      'light' => ThemeMode.light,
+      'dark' => ThemeMode.dark,
+      _ => ThemeMode.system,
+    };
+  }
+
+  Future<void> write(ThemeMode mode) async {
+    final preferences = await SharedPreferences.getInstance();
+    if (!await preferences.setString(key, mode.name)) {
+      throw StateError('Appearance preference could not be saved.');
+    }
+  }
+}
+
+class HnuDashMobileApp extends StatefulWidget {
   const HnuDashMobileApp({
     super.key,
     this.gateway,
     this.scanGateway,
     this.configurationError,
     this.scannerPageBuilder,
+    this.appearance = const DashAppearancePreferences(),
   });
 
   final StaffGateway? gateway;
   final StaffScanGateway? scanGateway;
   final String? configurationError;
   final Widget Function()? scannerPageBuilder;
+  final DashAppearancePreferences appearance;
+
+  @override
+  State<HnuDashMobileApp> createState() => _HnuDashMobileAppState();
+}
+
+class _HnuDashMobileAppState extends State<HnuDashMobileApp> {
+  ThemeMode _preference = ThemeMode.system;
+  bool _signedIn = false;
+  bool _appearanceBusy = false;
+  String? _appearanceError;
+
+  @override
+  void initState() {
+    super.initState();
+    _signedIn = widget.gateway?.account != null;
+    if (widget.gateway != null) _loadAppearance();
+  }
+
+  Future<void> _loadAppearance() async {
+    _appearanceBusy = true;
+    try {
+      final saved = await widget.appearance.read();
+      if (mounted) setState(() => _preference = saved);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _appearanceError = 'Saved appearance unavailable. Using system theme.';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _appearanceBusy = false);
+    }
+  }
+
+  Future<void> _saveAppearance(ThemeMode mode) async {
+    if (!_signedIn || widget.gateway?.account == null || _appearanceBusy) {
+      return;
+    }
+    setState(() {
+      _appearanceBusy = true;
+      _appearanceError = null;
+    });
+    try {
+      await widget.appearance.write(mode);
+      if (mounted) setState(() => _preference = mode);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _appearanceError = 'Appearance could not be saved. Try again.';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _appearanceBusy = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -77,13 +159,22 @@ class HnuDashMobileApp extends StatelessWidget {
       title: 'HNU DASH Mobile',
       theme: dashTheme(Brightness.light),
       darkTheme: dashTheme(Brightness.dark),
-      themeMode: ThemeMode.system,
-      home: gateway == null
-          ? ConfigurationScreen(error: configurationError)
+      themeMode: _signedIn ? _preference : ThemeMode.system,
+      home: widget.gateway == null
+          ? ConfigurationScreen(error: widget.configurationError)
           : StaffWorkspace(
-              gateway: gateway!,
-              scanGateway: scanGateway,
-              scannerPageBuilder: scannerPageBuilder,
+              gateway: widget.gateway!,
+              scanGateway: widget.scanGateway,
+              scannerPageBuilder: widget.scannerPageBuilder,
+              onSessionChanged: (signedIn) {
+                if (mounted && _signedIn != signedIn) {
+                  setState(() => _signedIn = signedIn);
+                }
+              },
+              appearance: _preference,
+              appearanceBusy: _appearanceBusy,
+              appearanceError: _appearanceError,
+              onAppearanceChanged: _saveAppearance,
             ),
     );
   }
@@ -102,6 +193,8 @@ class ConfigurationScreen extends StatelessWidget {
         child: ListView(
           padding: const EdgeInsets.all(24),
           children: [
+            const DashBrand(subtitle: 'Attendance management'),
+            const SizedBox(height: 16),
             Text(
               'Configuration unavailable',
               style: Theme.of(context).textTheme.headlineSmall,

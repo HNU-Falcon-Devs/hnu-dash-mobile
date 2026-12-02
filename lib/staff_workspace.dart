@@ -161,11 +161,21 @@ class StaffWorkspace extends StatefulWidget {
     required this.gateway,
     this.scanGateway,
     this.scannerPageBuilder,
+    this.onSessionChanged,
+    this.appearance = ThemeMode.system,
+    this.appearanceBusy = false,
+    this.appearanceError,
+    this.onAppearanceChanged,
   });
 
   final StaffGateway gateway;
   final StaffScanGateway? scanGateway;
   final Widget Function()? scannerPageBuilder;
+  final ValueChanged<bool>? onSessionChanged;
+  final ThemeMode appearance;
+  final bool appearanceBusy;
+  final String? appearanceError;
+  final ValueChanged<ThemeMode>? onAppearanceChanged;
 
   @override
   State<StaffWorkspace> createState() => _StaffWorkspaceState();
@@ -175,6 +185,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     with WidgetsBindingObserver {
   StreamSubscription<String?>? _auth;
   String? _account;
+  bool _settingsOpen = false;
   List<StaffEvent> _events = [];
   StaffEvent? _selected;
   List<Checkpoint> _checkpoints = [];
@@ -260,6 +271,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       confirmation.navigator?.removeRoute(confirmation);
     }
     setState(() {
+      _settingsOpen = false;
       _events = [];
       _selected = null;
       _checkpoints = [];
@@ -292,6 +304,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     if (id != _account) {
       _account = id;
       _clear();
+      widget.onSessionChanged?.call(id != null);
       if (id != null) {
         _refresh();
         _bindScanAccount(id);
@@ -300,6 +313,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       }
     } else if (id == null) {
       _clear();
+      widget.onSessionChanged?.call(false);
       unawaited(widget.scanGateway?.close());
     }
   }
@@ -1226,6 +1240,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   Future<void> _signOut() async {
     _account = null;
     _clear();
+    widget.onSessionChanged?.call(false);
     try {
       await widget.scanGateway?.close();
     } catch (_) {
@@ -1292,9 +1307,67 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     super.dispose();
   }
 
+  Widget _appearanceSettings(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          tooltip: 'Back to Staff workspace',
+          onPressed: () => setState(() => _settingsOpen = false),
+          icon: const Icon(Icons.arrow_back),
+        ),
+        title: const Text('Settings'),
+      ),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            Text(
+              'Appearance',
+              style: Theme.of(context).textTheme.headlineSmall,
+            ),
+            const Text('Saved on this device only. Sign-in uses system theme.'),
+            const SizedBox(height: 16),
+            for (final mode in ThemeMode.values)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Semantics(
+                  selected: widget.appearance == mode,
+                  child: OutlinedButton.icon(
+                    onPressed: widget.appearanceBusy
+                        ? null
+                        : () => widget.onAppearanceChanged?.call(mode),
+                    icon: Icon(
+                      widget.appearance == mode
+                          ? Icons.check_circle
+                          : Icons.circle_outlined,
+                    ),
+                    label: Text(switch (mode) {
+                      ThemeMode.system => 'System',
+                      ThemeMode.light => 'Light',
+                      ThemeMode.dark => 'Dark',
+                    }),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                  ),
+                ),
+              ),
+            if (widget.appearanceBusy) const LinearProgressIndicator(),
+            if (widget.appearanceError != null)
+              Semantics(
+                liveRegion: true,
+                child: Text(widget.appearanceError!),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final signedIn = _account != null;
+    if (signedIn && _settingsOpen) return _appearanceSettings(context);
     final eventIsOpen = _selected?.state == 'OPEN';
     final canScan =
         signedIn &&
@@ -1320,6 +1393,14 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
               onPressed: _busy || _scanBusy || _offlineMode ? null : _refresh,
               icon: const Icon(Icons.refresh),
             ),
+          if (signedIn && widget.onAppearanceChanged != null)
+            IconButton(
+              tooltip: 'Settings',
+              onPressed: _busy || _scanBusy || _offlineMode
+                  ? null
+                  : () => setState(() => _settingsOpen = true),
+              icon: const Icon(Icons.settings_outlined),
+            ),
           if (signedIn)
             TextButton(
               onPressed: _busy ? null : _signOut,
@@ -1333,6 +1414,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           padding: signedIn ? const EdgeInsets.all(20) : signInPadding,
           children: [
             if (!signedIn) ...[
+              const DashBrand(subtitle: 'Attendance management'),
+              const SizedBox(height: 16),
               Text(
                 'Staff sign-in',
                 style: Theme.of(context).textTheme.headlineSmall,
@@ -1367,13 +1450,14 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                 child: ListTile(
                   leading: Icon(Icons.science_outlined),
                   title: Text('DEVELOPMENT ONLY'),
-                  subtitle: Text(
-                    'Synthetic Student IDs only. Real attendance collection is not authorized.',
-                  ),
+                  subtitle: Text(developmentOnlyMessage),
                 ),
               ),
               if (!_offlineMode) ...[
-                const Text('Assigned events', style: TextStyle(fontSize: 24)),
+                Text(
+                  'Assigned events',
+                  style: Theme.of(context).textTheme.headlineSmall,
+                ),
                 const Text('Read-only • Asia/Manila'),
                 if (widget.gateway is SupabaseStaffGateway &&
                     widget.scanGateway is SupabaseStaffScanGateway)
