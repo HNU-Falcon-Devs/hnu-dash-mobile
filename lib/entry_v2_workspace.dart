@@ -224,16 +224,15 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     }
   }
 
-  Future<void> _open(V2AssignedEvent event) => _run('Event detail', (
-    epoch,
-  ) async {
-    controller.clearSelection();
-    setState(() => _detail = null);
-    final detail = await _readDetail(event, epoch);
-    if (!_current(epoch)) return;
-    controller.selectRegistered(detail);
-    setState(() => _detail = detail);
-  });
+  Future<void> _open(V2AssignedEvent event) =>
+      _run('Event detail', (epoch) async {
+        controller.clearSelection();
+        setState(() => _detail = null);
+        final detail = await _readDetail(event, epoch);
+        if (!_current(epoch)) return;
+        controller.selectRegistered(detail);
+        setState(() => _detail = detail);
+      });
 
   Future<void> _prepare() => _run('Preparation', (epoch) async {
     final event = _detail;
@@ -528,7 +527,8 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                 FilledButton(
                   onPressed: _busy || !controller.canResume
                       ? null
-                      : () => _run('Local recovery', (_) => controller.resume()),
+                      : () =>
+                            _run('Local recovery', (_) => controller.resume()),
                   child: const Text('Resume local collection'),
                 ),
                 OutlinedButton(

@@ -1577,11 +1577,7 @@ void main() {
           staffUserId: staffA,
           accessToken: 'owner-token',
         ),
-        rpc: (_, _, _) async => {
-          'policy_version': 2,
-          'items': [],
-          'total': 0,
-        },
+        rpc: (_, _, _) async => {'policy_version': 2, 'items': [], 'total': 0},
       );
       tester.view.physicalSize = const Size(1000, 1600);
       tester.view.devicePixelRatio = 1;
@@ -1673,11 +1669,7 @@ void main() {
           staffUserId: staffA,
           accessToken: 'owner-token',
         ),
-        rpc: (_, _, _) async => {
-          'policy_version': 2,
-          'items': [],
-          'total': 0,
-        },
+        rpc: (_, _, _) async => {'policy_version': 2, 'items': [], 'total': 0},
       );
       tester.view.physicalSize = const Size(1000, 1600);
       tester.view.devicePixelRatio = 1;
@@ -1796,6 +1788,155 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.counts!.submitted, 1);
       expect(backend.sent, List.filled(3, claim.parameters));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets(
+      'completion confirmation interruption retains original intent',
+      (tester) async {
+        await prepare();
+        start();
+        await capture();
+        controller.stop();
+        backend.state = 'SYNCING';
+        await controller.sync();
+        final discovery = V2Discovery(
+          owner: staffA,
+          available: () => controller.accountAvailable,
+          session: () async => const StaffScanSession(
+            staffUserId: staffA,
+            accessToken: 'owner-token',
+          ),
+          rpc: (_, _, _) async => {
+            'policy_version': 2,
+            'items': [],
+            'total': 0,
+          },
+        );
+        tester.view.physicalSize = const Size(1000, 1600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: EntryV2Workspace(
+              controller: controller,
+              discovery: discovery,
+              accountChanges: const Stream<String?>.empty(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Synthetic assembly'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Complete preparation'));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('Complete preparation?'), findsOneWidget);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pumpAndSettle();
+        expect(find.text('Complete preparation?'), findsNothing);
+        expect(backend.completions, isEmpty);
+        expect(controller.selected!.intent, isNull);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        backend.loseComplete = true;
+        await tester.tap(find.text('Complete preparation'));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.text('Declare 1'));
+        await tester.pumpAndSettle();
+        expect(backend.completions, [1]);
+        expect(controller.selected!.intent, 1);
+        expect(controller.selected!.completionReceipt, isNull);
+        expect(
+          find.textContaining('server outcome may be unknown'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('Original completion receipt is not saved'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('synthetic lost response'), findsNothing);
+
+        await tester.tap(find.text('Complete preparation'));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.text('Declare 1'));
+        await tester.pumpAndSettle();
+        expect(backend.completions, [1, 1]);
+        expect(controller.selected!.completionReceipt!['replayed'], isTrue);
+        expect(controller.selected!.disposition, 'completed');
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets('feedback belongs only to its saved preparation', (
+      tester,
+    ) async {
+      await prepare();
+      controller.stop();
+      backend.statusFailure = '42501';
+      const otherEvent = '92000000-0000-4000-8000-000000000002';
+      const otherAssignment = '93000000-0000-4000-8000-000000000002';
+      const otherPreparation = '94000000-0000-4000-8000-000000000002';
+      final otherScope = V2Scope(
+        eventId: otherEvent,
+        assignmentId: otherAssignment,
+        organizationId: organization,
+        checkpoints: scope.checkpoints,
+      );
+      final otherRequest = store.reserveV2Request(
+        otherScope,
+        observation(1000),
+      );
+      final otherReceipt = {
+        ...prepResponse(otherRequest.id),
+        'event_id': otherEvent,
+        'assignment_id': otherAssignment,
+        'preparation_id': otherPreparation,
+        'event_title': 'Other synthetic assembly',
+      };
+      store.saveV2Preparation(
+        otherRequest,
+        V2Preparation.parse(otherReceipt, otherScope, staffA, otherRequest.id),
+        V2Anchor(observation(1000), observation(1200), 'original'),
+      );
+      final discovery = V2Discovery(
+        owner: staffA,
+        available: () => controller.accountAvailable,
+        session: () async => const StaffScanSession(
+          staffUserId: staffA,
+          accessToken: 'owner-token',
+        ),
+        rpc: (_, _, _) async => {'policy_version': 2, 'items': [], 'total': 0},
+      );
+      tester.view.physicalSize = const Size(1000, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: EntryV2Workspace(
+            controller: controller,
+            discovery: discovery,
+            accountChanges: const Stream<String?>.empty(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Synthetic assembly').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Check server status'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('server denied access'), findsOneWidget);
+      await tester.tap(find.text('Other synthetic assembly').first);
+      await tester.pumpAndSettle();
+      expect(controller.selected!.preparation.id, otherPreparation);
+      expect(find.textContaining('server denied access'), findsNothing);
+      expect(
+        store.readV2Preparation(preparationV2).preparation.id,
+        preparationV2,
+      );
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
