@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'entry_v2.dart';
 import 'offline_v2.dart';
 import 'offline_v2_gateway.dart';
+import 'secure_attendance_store.dart';
 import 'student_qr_scanner.dart';
 
 /// Ordinary assigned-event navigation and original encrypted recovery.
@@ -81,6 +82,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
             _discoveryError = 'Discovery interrupted. Refresh explicitly.';
           }
           _loading = false;
+          _message = null;
         });
       }
     }
@@ -95,23 +97,68 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     super.dispose();
   }
 
-  Future<void> _run(FutureOr<void> Function() action) async {
+  Future<void> _run(
+    String operation,
+    FutureOr<void> Function(int epoch) action,
+  ) async {
     if (_busy || !_foreground || !controller.accountAvailable) return;
+    final epoch = ++_epoch;
     setState(() {
       _busy = true;
+      _loading = false;
       _message = null;
     });
     try {
-      await action();
-    } catch (_) {
-      if (mounted && controller.accountAvailable) {
-        setState(
-          () => _message = 'Operation not confirmed. Evidence retained; retry or contact support.',
-        );
+      await action(epoch);
+    } catch (error) {
+      if (_current(epoch)) {
+        setState(() => _message = _failure(operation, error));
       }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  String _failure(String operation, Object error) {
+    const support = 'Contact the owning event Head or support.';
+    if (error is PostgrestException) {
+      switch (error.code) {
+        case '42501':
+          return '$operation: server denied access to the original scope. '
+              '$support Recheck status after access is restored.';
+        case '55000':
+          return '$operation: server lifecycle restriction. '
+              'Check server status before retrying. $support';
+        case '23505':
+        case '22023':
+          return '$operation: server rejected the original request or payload. '
+              'Do not create replacement evidence. $support';
+      }
+    }
+    if (error is V2StatusContradiction || error is FormatException) {
+      return '$operation: response or retained context could not be validated. '
+          'Do not assume success. Check the original saved scope. $support';
+    }
+    if (error is V2RecoveryRestriction) {
+      return switch (error.reason) {
+        V2RecoveryReason.uploadPaused =>
+          '$operation: upload paused by saved evidence or server status. '
+              'Check status or contact support; do not replace evidence.',
+        V2RecoveryReason.countMismatch =>
+          '$operation: local and server counts do not agree. '
+              'Check status and resolve the original queue. $support',
+        V2RecoveryReason.completionClosed =>
+          '$operation: current lifecycle does not permit completion. '
+              'Check server status. $support',
+      };
+    }
+    if (error is StateError) {
+      return '$operation not confirmed. Check the original saved scope. '
+          '$support';
+    }
+    return '$operation not confirmed; the server outcome may be unknown. '
+        'Check connectivity and retry only the original request or evidence. '
+        '$support';
   }
 
   bool _current(int epoch) =>
@@ -132,6 +179,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       _loading = true;
       _discoveryError = null;
       _detail = null;
+      _message = null;
     });
     try {
       controller.clearSelection();
@@ -144,11 +192,12 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         _events = events;
         _discovered = true;
       });
-    } catch (_) {
+    } catch (error) {
       if (_current(epoch)) {
         setState(
           () => _discoveryError =
-              'Assigned events unavailable. Saved recovery remains separate.',
+              '${_failure('Assignment discovery', error)} '
+              'Saved recovery remains separate.',
         );
       }
     } finally {
@@ -171,8 +220,9 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     }
   }
 
-  Future<void> _open(V2AssignedEvent event) => _run(() async {
-    final epoch = ++_epoch;
+  Future<void> _open(V2AssignedEvent event) => _run('Event detail', (
+    epoch,
+  ) async {
     controller.clearSelection();
     setState(() => _detail = null);
     final detail = await _readDetail(event, epoch);
@@ -181,10 +231,9 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     setState(() => _detail = detail);
   });
 
-  Future<void> _prepare() => _run(() async {
+  Future<void> _prepare() => _run('Preparation', (epoch) async {
     final event = _detail;
     if (event == null) return;
-    final epoch = ++_epoch;
     controller.clearSelection();
     setState(() => _detail = null);
     final fresh = await _readDetail(event, epoch);
@@ -194,15 +243,16 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     if (!controller.canPrepare) return;
     await controller.prepare();
     if (!_current(epoch)) return;
+    final saved = controller.selected;
+    if (saved == null) return;
     setState(
-      () => _message = fresh.terminal
-          ? 'Original receipt recovered. Capture is closed; evidence retained.'
-          : 'Original preparation saved. Start explicitly.',
+      () => _message = saved.canCapture
+          ? 'Original preparation saved. Start explicitly.'
+          : 'Original preparation saved. Capture is closed.',
     );
   });
 
-  Future<void> _recover(String id) => _run(() {
-    _epoch++;
+  Future<void> _recover(String id) => _run('Saved recovery', (_) {
     setState(() {
       _detail = null;
       _loading = false;
@@ -212,6 +262,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
 
   Future<bool> _confirm(String title, String content, String action) async {
     if (!mounted || !_foreground || !controller.accountAvailable) return false;
+    final epoch = _epoch;
     final route = DialogRoute<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -235,16 +286,13 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         context,
         rootNavigator: true,
       ).push(route);
-      return confirmed == true &&
-          mounted &&
-          _foreground &&
-          controller.accountAvailable;
+      return confirmed == true && _current(epoch);
     } finally {
       if (identical(_activeRoute, route)) _activeRoute = null;
     }
   }
 
-  Future<void> _scan() async {
+  Future<void> _scan(int epoch) async {
     V2PendingQr? observation;
     try {
       final route = MaterialPageRoute<String>(
@@ -262,9 +310,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       ).push(route);
       if (identical(_activeRoute, route)) _activeRoute = null;
       final pending = observation;
-      if (!mounted ||
-          !_foreground ||
-          !controller.accountAvailable ||
+      if (!_current(epoch) ||
           result == null ||
           pending == null ||
           result != pending.studentId) {
@@ -301,7 +347,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       }
       final claim = await controller.confirm(pending);
       final clock = claim.parameters['p_clock'] as Map;
-      if (mounted && controller.accountAvailable) {
+      if (_current(epoch)) {
         setState(
           () => _message = clock['anomaly'] == 'none'
               ? 'Saved locally. No upload or attendance decision.'
@@ -417,6 +463,17 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                 'submitted: ${counts.submitted}; blocked: ${counts.blocked}',
               ),
               Text('Accounting: ${saved.disposition ?? 'not declared'}'),
+              if (!saved.canCapture)
+                const Text(
+                  'Capture is closed for this saved preparation. '
+                  'Check server status; contact the owning event Head or '
+                  'support if recovery is restricted.',
+                ),
+              if (counts.unresolved > 0)
+                const Text(
+                  'Original unresolved evidence remains saved. '
+                  'Do not create replacement scans.',
+                ),
               if (saved.intent != null)
                 Text('Retained completion count: ${saved.intent}'),
               if (collecting) ...[
@@ -441,26 +498,31 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                 FilledButton(
                   onPressed: _busy || controller.selectedCheckpoint == null
                       ? null
-                      : () => _run(_scan),
+                      : () => _run('Local capture', _scan),
                   child: const Text('Scan QR'),
                 ),
                 OutlinedButton(
-                  onPressed: _busy ? null : () => setState(controller.stop),
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() {
+                          controller.stop();
+                          _message = null;
+                        }),
                   child: const Text('Stop collecting'),
                 ),
               ] else ...[
                 FilledButton(
                   onPressed: _busy || !controller.canResume
                       ? null
-                      : () => _run(controller.resume),
+                      : () => _run('Local recovery', (_) => controller.resume()),
                   child: const Text('Resume local collection'),
                 ),
                 OutlinedButton(
                   onPressed: _busy
                       ? null
-                      : () => _run(() async {
+                      : () => _run('Status check', (epoch) async {
                           final status = await controller.checkStatus();
-                          if (mounted) {
+                          if (_current(epoch)) {
                             setState(
                               () => _message =
                                   'Server: ${status.state}; submitted: ${status.count}.',
@@ -472,7 +534,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                 FilledButton(
                   onPressed: _busy || counts.unresolved == 0
                       ? null
-                      : () => _run(controller.sync),
+                      : () => _run('Synchronization', (_) => controller.sync()),
                   child: const Text('Synchronize selected preparation'),
                 ),
                 FilledButton(
@@ -482,13 +544,14 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                           (saved.disposition != null &&
                               saved.disposition != 'completed')
                       ? null
-                      : () => _run(() async {
+                      : () => _run('Completion', (epoch) async {
                           final count = counts.submitted;
                           if (await _confirm(
                             'Complete preparation?',
                             'Declare $count distinct acknowledged claims. This stops collection permanently, not attendance acceptance.',
                             'Declare $count',
                           )) {
+                            if (!_current(epoch)) return;
                             await controller.complete(count);
                           }
                         }),

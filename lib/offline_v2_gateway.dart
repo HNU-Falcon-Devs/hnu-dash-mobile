@@ -33,6 +33,14 @@ Future<dynamic> pinnedV2Rpc(
     .rpc(operation.nameOnServer, params: parameters)
     .setHeader('Authorization', 'Bearer $bearer');
 
+enum V2RecoveryReason { uploadPaused, countMismatch, completionClosed }
+
+class V2RecoveryRestriction extends StateError {
+  V2RecoveryRestriction(this.reason) : super('Original recovery restricted.');
+
+  final V2RecoveryReason reason;
+}
+
 class V2PendingQr {
   const V2PendingQr._(
     this.studentId,
@@ -568,7 +576,7 @@ class OfflineV2Controller {
       _ensureNetwork(epoch);
       if (claim.state == V2ClaimState.blocked ||
           (claim.state == V2ClaimState.queued && !status.permitsNewUpload)) {
-        throw StateError('Upload is paused; original evidence retained.');
+        throw V2RecoveryRestriction(V2RecoveryReason.uploadPaused);
       }
       final session = await _session(epoch);
       _store.markV2Attempted(claim);
@@ -600,7 +608,7 @@ class OfflineV2Controller {
         counts.submitted != confirmedCount ||
         status.count != confirmedCount ||
         (saved.intent != null && saved.intent != confirmedCount)) {
-      throw StateError('The local and authoritative counts do not agree.');
+      throw V2RecoveryRestriction(V2RecoveryReason.countMismatch);
     }
     if (status.disposition == 'completed' &&
         (saved.intent == null || saved.completionReceipt != null)) {
@@ -608,7 +616,7 @@ class OfflineV2Controller {
     }
     if (status.disposition != null && status.disposition != 'completed' ||
         (status.disposition == null && status.state != 'SYNCING')) {
-      throw StateError('Preparation cannot be completed.');
+      throw V2RecoveryRestriction(V2RecoveryReason.completionClosed);
     }
     _store.persistV2CompletionIntent(id, confirmedCount);
     final session = await _session(epoch);

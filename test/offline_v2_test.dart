@@ -145,6 +145,8 @@ class FakeV2Backend {
   bool malformedAck = false;
   String? denySubmit;
   bool denyStatus = false;
+  String? statusFailure;
+  bool malformedStatus = false;
   Completer<void>? submitStarted;
   Completer<void>? releaseSubmit;
   final calls = <V2Rpc>[];
@@ -192,7 +194,13 @@ class FakeV2Backend {
         if (denyStatus) {
           throw const PostgrestException(message: 'denied', code: '42501');
         }
-        return status();
+        if (statusFailure != null) {
+          throw PostgrestException(
+            message: 'synthetic private detail',
+            code: statusFailure,
+          );
+        }
+        return malformedStatus ? {...status(), 'policy_version': 1} : status();
       case V2Rpc.submit:
         sent.add(Map<String, dynamic>.from(params));
         final id = params['p_capture_id'] as String;
@@ -1548,10 +1556,186 @@ void main() {
           claim.payload,
         );
         expect(find.text('Capture closed — evidence retained'), findsOneWidget);
+        expect(find.textContaining('server denied access'), findsOneWidget);
         expect(backend.sent, isEmpty);
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
+
+    testWidgets('recovery feedback distinguishes denied and ambiguous upload', (
+      tester,
+    ) async {
+      await prepare();
+      start();
+      final claim = await capture();
+      controller.stop();
+      backend.state = 'SYNCING';
+      final discovery = V2Discovery(
+        owner: staffA,
+        available: () => controller.accountAvailable,
+        session: () async => const StaffScanSession(
+          staffUserId: staffA,
+          accessToken: 'owner-token',
+        ),
+        rpc: (_, _, _) async => {
+          'policy_version': 2,
+          'items': [],
+          'total': 0,
+        },
+      );
+      tester.view.physicalSize = const Size(1000, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: EntryV2Workspace(
+            controller: controller,
+            discovery: discovery,
+            accountChanges: const Stream<String?>.empty(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Synthetic assembly'));
+      await tester.pumpAndSettle();
+
+      Future<void> sync() async {
+        await tester.tap(find.text('Synchronize selected preparation'));
+        await tester.pumpAndSettle();
+      }
+
+      backend.denyStatus = true;
+      await sync();
+      expect(find.textContaining('server denied access'), findsOneWidget);
+      expect(controller.selected!.captureClosed, isTrue);
+      expect(backend.sent, isEmpty);
+      backend.denyStatus = false;
+      backend.denySubmit = '55000';
+      await sync();
+      expect(
+        find.textContaining('server lifecycle restriction'),
+        findsOneWidget,
+      );
+      expect(controller.counts!.queued, 1);
+      backend.denySubmit = '42501';
+      await sync();
+      expect(find.textContaining('server denied access'), findsOneWidget);
+      expect(controller.counts!.queued, 1);
+      backend.denySubmit = null;
+      backend.loseSubmit = true;
+      await sync();
+      expect(
+        find.textContaining('server outcome may be unknown'),
+        findsOneWidget,
+      );
+      expect(controller.counts!.attempted, 1);
+      expect(
+        store.unresolvedV2Claims(preparationV2).single.payload,
+        claim.payload,
+      );
+      expect(find.textContaining('synthetic denial'), findsNothing);
+      await sync();
+      expect(controller.counts!.submitted, 1);
+      expect(backend.sent, List.filled(4, claim.parameters));
+      expect(
+        find.textContaining('server outcome may be unknown'),
+        findsNothing,
+      );
+      expect(controller.canResume, isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('unsafe status and delayed failure do not imply success', (
+      tester,
+    ) async {
+      backend.state = 'OPEN';
+      await prepare();
+      start();
+      final claim = await capture();
+      controller.stop();
+      final discovery = V2Discovery(
+        owner: staffA,
+        available: () => controller.accountAvailable,
+        session: () async => const StaffScanSession(
+          staffUserId: staffA,
+          accessToken: 'owner-token',
+        ),
+        rpc: (_, _, _) async => {
+          'policy_version': 2,
+          'items': [],
+          'total': 0,
+        },
+      );
+      tester.view.physicalSize = const Size(1000, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: EntryV2Workspace(
+            controller: controller,
+            discovery: discovery,
+            accountChanges: const Stream<String?>.empty(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Synthetic assembly'));
+      await tester.pumpAndSettle();
+
+      Future<void> status() async {
+        await tester.tap(find.text('Check server status'));
+        await tester.pumpAndSettle();
+      }
+
+      backend.statusFailure = '55000';
+      await status();
+      expect(
+        find.textContaining('server lifecycle restriction'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('synthetic private detail'), findsNothing);
+      backend.statusFailure = null;
+      backend.malformedStatus = true;
+      await status();
+      expect(find.textContaining('could not be validated'), findsOneWidget);
+      expect(find.textContaining('Server:'), findsNothing);
+      backend.malformedStatus = false;
+      backend.state = 'DRAFT';
+      await status();
+      expect(find.textContaining('could not be validated'), findsOneWidget);
+      expect(controller.selected!.captureClosed, isTrue);
+      backend.state = 'SYNCING';
+      backend.submitStarted = Completer<void>();
+      backend.releaseSubmit = Completer<void>();
+      backend.loseSubmit = true;
+      await tester.tap(find.text('Synchronize selected preparation'));
+      await tester.pump();
+      expect(backend.submitStarted!.isCompleted, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      backend.releaseSubmit!.complete();
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('server outcome may be unknown'),
+        findsNothing,
+      );
+      expect(find.textContaining('not confirmed'), findsNothing);
+      expect(controller.counts!.attempted, 1);
+      expect(
+        store.unresolvedV2Claims(preparationV2).single.payload,
+        claim.payload,
+      );
+      backend.submitStarted = null;
+      backend.releaseSubmit = null;
+      await tester.tap(find.text('Synchronize selected preparation'));
+      await tester.pumpAndSettle();
+      expect(controller.counts!.submitted, 1);
+      expect(backend.sent, [claim.parameters, claim.parameters]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
 
     testWidgets(
       'fixture UI warns, confirms, masks and never uploads from capture',
