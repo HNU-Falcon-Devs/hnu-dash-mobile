@@ -135,7 +135,11 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
               'Do not create replacement evidence. $support';
       }
     }
-    if (error is V2StatusContradiction || error is FormatException) {
+    if (error is V2StatusContradiction) {
+      return '$operation: server status contradicts retained evidence. '
+          'Do not assume success. Check the original saved scope. $support';
+    }
+    if (error is FormatException) {
       return '$operation: response or retained context could not be validated. '
           'Do not assume success. Check the original saved scope. $support';
     }
@@ -474,8 +478,18 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                   'Original unresolved evidence remains saved. '
                   'Do not create replacement scans.',
                 ),
+              if (counts.attempted > 0)
+                const Text(
+                  'Original upload acknowledgement is unconfirmed. '
+                  'Check status or retry the same saved evidence.',
+                ),
               if (saved.intent != null)
                 Text('Retained completion count: ${saved.intent}'),
+              if (saved.intent != null && saved.completionReceipt == null)
+                const Text(
+                  'Original completion receipt is not saved. '
+                  'Check status or retry the original count.',
+                ),
               if (collecting) ...[
                 DropdownButton<String>(
                   hint: const Text('Select checkpoint'),

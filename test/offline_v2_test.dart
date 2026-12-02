@@ -1635,9 +1635,19 @@ void main() {
         claim.payload,
       );
       expect(find.textContaining('synthetic denial'), findsNothing);
+      backend.denySubmit = '42501';
+      await sync();
+      expect(find.textContaining('server denied access'), findsOneWidget);
+      expect(controller.counts!.attempted, 1);
+      backend.denySubmit = null;
+      backend.malformedAck = true;
+      await sync();
+      expect(find.textContaining('could not be validated'), findsOneWidget);
+      expect(controller.counts!.attempted, 1);
+      backend.malformedAck = false;
       await sync();
       expect(controller.counts!.submitted, 1);
-      expect(backend.sent, List.filled(4, claim.parameters));
+      expect(backend.sent, List.filled(6, claim.parameters));
       expect(
         find.textContaining('server outcome may be unknown'),
         findsNothing,
@@ -1654,6 +1664,8 @@ void main() {
       start();
       final claim = await capture();
       controller.stop();
+      final changes = StreamController<String?>.broadcast(sync: true);
+      addTearDown(changes.close);
       final discovery = V2Discovery(
         owner: staffA,
         available: () => controller.accountAvailable,
@@ -1676,7 +1688,7 @@ void main() {
           home: EntryV2Workspace(
             controller: controller,
             discovery: discovery,
-            accountChanges: const Stream<String?>.empty(),
+            accountChanges: changes.stream,
           ),
         ),
       );
@@ -1704,7 +1716,10 @@ void main() {
       backend.malformedStatus = false;
       backend.state = 'DRAFT';
       await status();
-      expect(find.textContaining('could not be validated'), findsOneWidget);
+      expect(
+        find.textContaining('server status contradicts retained evidence'),
+        findsOneWidget,
+      );
       expect(controller.selected!.captureClosed, isTrue);
       backend.state = 'SYNCING';
       backend.submitStarted = Completer<void>();
@@ -1728,12 +1743,59 @@ void main() {
         store.unresolvedV2Claims(preparationV2).single.payload,
         claim.payload,
       );
+      expect(
+        find.textContaining('Original upload acknowledgement is unconfirmed'),
+        findsOneWidget,
+      );
+
+      backend.submitStarted = Completer<void>();
+      backend.releaseSubmit = Completer<void>();
+      backend.loseSubmit = true;
+      await tester.tap(find.text('Synchronize selected preparation'));
+      await tester.pump();
+      expect(backend.submitStarted!.isCompleted, isTrue);
+      owner = staffB;
+      epoch++;
+      changes.add(staffB);
+      await tester.pump();
+      expect(find.text('Original Staff session unavailable.'), findsOneWidget);
+      expect(find.textContaining('Synthetic assembly'), findsNothing);
+      owner = staffA;
+      epoch++;
+      changes.add(staffA);
+      backend.releaseSubmit!.complete();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('not confirmed'), findsNothing);
+      expect(find.text('Original Staff session unavailable.'), findsOneWidget);
+      expect(
+        store.unresolvedV2Claims(preparationV2).single.payload,
+        claim.payload,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      controller = bind();
       backend.submitStarted = null;
       backend.releaseSubmit = null;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: EntryV2Workspace(
+            controller: controller,
+            discovery: discovery,
+            accountChanges: changes.stream,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Synthetic assembly'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Original upload acknowledgement is unconfirmed'),
+        findsOneWidget,
+      );
       await tester.tap(find.text('Synchronize selected preparation'));
       await tester.pumpAndSettle();
       expect(controller.counts!.submitted, 1);
-      expect(backend.sent, [claim.parameters, claim.parameters]);
+      expect(backend.sent, List.filled(3, claim.parameters));
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
