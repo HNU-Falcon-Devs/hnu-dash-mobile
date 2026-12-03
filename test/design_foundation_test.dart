@@ -136,11 +136,11 @@ void main() {
     ThemeMode mode() =>
         tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode!;
     expect(mode(), ThemeMode.system);
-    expect(find.byTooltip('Settings'), findsNothing);
+    expect(find.byKey(const Key('root-settings')), findsNothing);
     gateway.setAccount('synthetic-staff');
     await tester.pumpAndSettle();
     expect(mode(), ThemeMode.dark);
-    await tester.tap(find.byTooltip('Settings'));
+    await tester.tap(find.byKey(const Key('root-settings')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Light'));
     await tester.pumpAndSettle();
@@ -166,7 +166,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(mode(), ThemeMode.system);
     expect(find.text('Appearance'), findsNothing);
-    expect(find.byTooltip('Settings'), findsNothing);
+    expect(find.byKey(const Key('root-settings')), findsNothing);
     expect(
       (await SharedPreferences.getInstance()).getString('unrelated'),
       'keep',
@@ -174,16 +174,18 @@ void main() {
     gateway.setAccount('synthetic-staff-b');
     await tester.pumpAndSettle();
     expect(mode(), ThemeMode.light);
-    await tester.tap(find.byTooltip('Settings'));
+    await tester.tap(find.byKey(const Key('root-settings')));
     await tester.pumpAndSettle();
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Appearance'), findsNothing);
     expect(find.text('Assigned events'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('root-settings')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Sign out'));
     await tester.pumpAndSettle();
     expect(mode(), ThemeMode.system);
-    expect(find.byTooltip('Settings'), findsNothing);
+    expect(find.byKey(const Key('root-settings')), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     gateway.setAccount('synthetic-staff');
     await tester.pumpWidget(HnuDashMobileApp(gateway: gateway));
@@ -225,7 +227,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Assigned events'), findsOneWidget);
-    await tester.tap(find.byTooltip('Settings'));
+    await tester.tap(find.byKey(const Key('root-settings')));
     await tester.pumpAndSettle();
     expect(find.textContaining('Saved appearance unavailable'), findsOneWidget);
     await tester.tap(find.text('Dark'));
@@ -238,7 +240,7 @@ void main() {
       tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
       ThemeMode.system,
     );
-    await tester.tap(find.byTooltip('Back to Staff workspace'));
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Assigned events'), findsOneWidget);
   });
@@ -282,15 +284,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('HNU DASH Staff'), findsOneWidget);
     expect(
-      tester.getSize(find.byTooltip('Sign out')).height,
+      tester.getSize(find.byKey(const Key('root-settings'))).height,
       greaterThanOrEqualTo(48),
     );
-    expect(
-      tester.getSize(find.byTooltip('Settings')).height,
-      greaterThanOrEqualTo(48),
-    );
-    await tester.tap(find.byTooltip('Settings'));
+    await tester.tap(find.byKey(const Key('root-settings')));
     await tester.pumpAndSettle();
+    final signOut = find.widgetWithText(OutlinedButton, 'Sign out');
+    await tester.scrollUntilVisible(signOut, 100);
+    expect(tester.getSize(signOut).height, greaterThanOrEqualTo(48));
     final action = find.widgetWithText(OutlinedButton, 'Dark');
     await tester.scrollUntilVisible(action, 100);
     await tester.pumpAndSettle();

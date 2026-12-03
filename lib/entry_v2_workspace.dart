@@ -43,6 +43,10 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
   bool _busy = false;
   String? _message;
   Route<dynamic>? _activeRoute;
+  V2Status? _verifiedStatus;
+  String? _verifiedPreparationId;
+  bool _leaving = false;
+  bool _leavePromptOpen = false;
 
   void _dismissActiveRoute() {
     final route = _activeRoute;
@@ -62,7 +66,11 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         _epoch++;
         if (mounted) {
           _dismissActiveRoute();
-          setState(() => _message = null);
+          setState(() {
+            _message = null;
+            _verifiedStatus = null;
+            _verifiedPreparationId = null;
+          });
         }
       }
     });
@@ -83,6 +91,8 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
           }
           _loading = false;
           _message = null;
+          _verifiedStatus = null;
+          _verifiedPreparationId = null;
         });
       }
     }
@@ -101,12 +111,16 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     String operation,
     FutureOr<void> Function(int epoch) action,
   ) async {
-    if (_busy || !_foreground || !controller.accountAvailable) return;
+    if (_busy || _leaving || !_foreground || !controller.accountAvailable) {
+      return;
+    }
     final epoch = ++_epoch;
     setState(() {
       _busy = true;
       _loading = false;
       _message = null;
+      _verifiedStatus = null;
+      _verifiedPreparationId = null;
     });
     try {
       await action(epoch);
@@ -184,6 +198,8 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       _discoveryError = null;
       _detail = null;
       _message = null;
+      _verifiedStatus = null;
+      _verifiedPreparationId = null;
     });
     try {
       controller.clearSelection();
@@ -259,9 +275,52 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     setState(() {
       _detail = null;
       _loading = false;
+      _verifiedStatus = null;
+      _verifiedPreparationId = null;
     });
     controller.selectSaved(id);
   });
+
+  Future<void> _leavePending() async {
+    if (_leaving || _leavePromptOpen || !mounted || controller.collecting) {
+      return;
+    }
+    _leavePromptOpen = true;
+    bool? confirmed;
+    try {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Leave pending operation?'),
+          content: const Text(
+            'The server outcome may be unknown. Original evidence and request '
+            'identifiers are retained. Check status or retry only the original '
+            'saved evidence when you return.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Stay'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Leave and retain evidence'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      _leavePromptOpen = false;
+    }
+    if (confirmed != true || !mounted || controller.collecting) return;
+    // The controller fences every network continuation after await and every
+    // local clock continuation before writing to the owner-bound store.
+    _epoch++;
+    controller.detach();
+    _dismissActiveRoute();
+    setState(() => _leaving = true);
+    Navigator.of(context).pop(true);
+  }
 
   Future<bool> _confirm(String title, String content, String action) async {
     if (!mounted || !_foreground || !controller.accountAvailable) return false;
@@ -373,210 +432,258 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       final saved = controller.selected;
       final counts = controller.counts;
       final collecting = controller.collecting;
-      return Scaffold(
-        appBar: AppBar(title: const Text('Policy 2 assigned events')),
-        body: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            const Text('Synthetic IDs only. Not official attendance.'),
-            if (!collecting) ...[
-              OutlinedButton(
-                onPressed: _busy || _loading ? null : _refresh,
-                child: const Text('Refresh policy 2 assignments'),
+      final currentStatus =
+          saved != null && _verifiedPreparationId == saved.preparation.id
+          ? _verifiedStatus
+          : null;
+      final newUploadEligible =
+          counts != null &&
+          counts.queued > 0 &&
+          currentStatus?.permitsNewUpload == true;
+      final hasAttempted = counts != null && counts.attempted > 0;
+      return PopScope<bool>(
+        canPop: _leaving || (!collecting && !_busy),
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop || !mounted) return;
+          if (controller.collecting) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Stop collecting before leaving this workspace.'),
               ),
-              if (_loading) const LinearProgressIndicator(),
-              if (_discoveryError != null) Text(_discoveryError!),
-              if (!_loading && !_discovered && _discoveryError == null)
-                const Text(
-                  'Online assignments not loaded. Refresh explicitly.',
+            );
+          } else if (_busy) {
+            unawaited(_leavePending());
+          }
+        },
+        child: Scaffold(
+          appBar: AppBar(title: const Text('Policy 2 assigned events')),
+          body: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              const Text('Synthetic IDs only. Not official attendance.'),
+              if (!collecting) ...[
+                OutlinedButton(
+                  onPressed: _busy || _loading ? null : _refresh,
+                  child: const Text('Refresh policy 2 assignments'),
                 ),
-              if (_discovered && _events.isEmpty)
-                const Text('No registered policy 2 assignments.'),
-              for (final event in _events)
-                Card(
-                  child: ListTile(
-                    title: Text(event.title),
-                    subtitle: Text('Server state: ${event.state}'),
-                    onTap: _busy ? null : () => _open(event),
+                if (_loading) const LinearProgressIndicator(),
+                if (_discoveryError != null) Text(_discoveryError!),
+                if (!_loading && !_discovered && _discoveryError == null)
+                  const Text(
+                    'Online assignments not loaded. Refresh explicitly.',
                   ),
-                ),
-              const Text('Saved encrypted preparations — this account only'),
-              for (final preparation in controller.savedPreparations)
-                Card(
-                  child: ListTile(
-                    title: Text(
-                      preparation.preparation.receipt['event_title'] as String,
+                if (_discovered && _events.isEmpty)
+                  const Text('No registered policy 2 assignments.'),
+                for (final event in _events)
+                  Card(
+                    child: ListTile(
+                      title: Text(event.title),
+                      subtitle: Text('Server state: ${event.state}'),
+                      onTap: _busy ? null : () => _open(event),
                     ),
-                    subtitle: Text(
-                      preparation.canCapture
-                          ? 'Original saved scope — local recovery'
-                          : 'Capture closed — evidence retained',
-                    ),
-                    onTap: _busy
-                        ? null
-                        : () => _recover(preparation.preparation.id),
                   ),
-                ),
-            ],
-            if (_detail != null) ...[
-              Text(_detail!.title),
-              Text('Observed server state: ${_detail!.state}'),
-              if (_detail!.state == 'DRAFT')
-                const Text(
-                  'DRAFT is not an open event. Local evidence does not open '
-                  'attendance; Backend validates actual opening and timing.',
-                ),
-              for (final checkpoint in _detail!.checkpoints ?? [])
-                Text('${checkpoint.label} (${checkpoint.direction})'),
-            ],
-            Text(
-              'Installation unresolved: ${controller.installationUnresolved} / 2400',
-            ),
-            if (saved == null || counts == null) ...[
-              if (_detail != null && controller.canPrepare)
-                FilledButton(
-                  onPressed: _busy ? null : _prepare,
-                  child: Text(
-                    _detail!.preparationExists
-                        ? 'Recover original preparation receipt'
-                        : 'Prepare online',
-                  ),
-                )
-              else if (_detail?.preparationExists == true)
-                const Text(
-                  'Original local preparation unavailable. Contact support; '
-                  'do not prepare a replacement.',
-                )
-              else if (_detail != null)
-                const Text('Preparation is not currently available.'),
-            ] else ...[
-              Text(saved.preparation.receipt['event_title'] as String),
-              Text('Preparation: ${saved.preparation.id}'),
-              Text(
-                'State at issuance: '
-                '${saved.preparation.receipt['prepared_event_state']} '
-                '(historical, not current authority).',
-              ),
-              const Text(
-                'Local collection is unverified; the device cannot open an '
-                'event or determine official attendance.',
-              ),
-              Text(
-                'Queued: ${counts.queued}; attempted: ${counts.attempted}; '
-                'submitted: ${counts.submitted}; blocked: ${counts.blocked}',
-              ),
-              Text('Accounting: ${saved.disposition ?? 'not declared'}'),
-              if (!saved.canCapture)
-                const Text(
-                  'Capture is closed for this saved preparation. '
-                  'Check server status; contact the owning event Head or '
-                  'support if recovery is restricted.',
-                ),
-              if (counts.unresolved > 0)
-                const Text(
-                  'Original unresolved evidence remains saved. '
-                  'Do not create replacement scans.',
-                ),
-              if (counts.attempted > 0)
-                const Text(
-                  'Original upload acknowledgement is unconfirmed. '
-                  'Check status or retry the same saved evidence.',
-                ),
-              if (saved.intent != null)
-                Text('Retained completion count: ${saved.intent}'),
-              if (saved.intent != null && saved.completionReceipt == null)
-                const Text(
-                  'Original completion receipt is not saved. '
-                  'Check status or retry the original count.',
-                ),
-              if (collecting) ...[
-                DropdownButton<String>(
-                  hint: const Text('Select checkpoint'),
-                  value: controller.selectedCheckpoint,
-                  items: [
-                    for (final c in saved.preparation.checkpoints)
-                      DropdownMenuItem(
-                        value: c.id,
-                        child: Text('${c.label} (${c.direction})'),
+                const Text('Saved encrypted preparations — this account only'),
+                for (final preparation in controller.savedPreparations)
+                  Card(
+                    child: ListTile(
+                      title: Text(
+                        preparation.preparation.receipt['event_title']
+                            as String,
                       ),
-                  ],
-                  onChanged: _busy
-                      ? null
-                      : (id) {
-                          if (id != null) {
-                            setState(() => controller.selectCheckpoint(id));
-                          }
-                        },
-                ),
-                FilledButton(
-                  onPressed: _busy || controller.selectedCheckpoint == null
-                      ? null
-                      : () => _run('Local capture', _scan),
-                  child: const Text('Scan QR'),
-                ),
-                OutlinedButton(
-                  onPressed: _busy
-                      ? null
-                      : () => setState(() {
-                          controller.stop();
-                          _message = null;
-                        }),
-                  child: const Text('Stop collecting'),
-                ),
-              ] else ...[
-                FilledButton(
-                  onPressed: _busy || !controller.canResume
-                      ? null
-                      : () =>
-                            _run('Local recovery', (_) => controller.resume()),
-                  child: const Text('Resume local collection'),
-                ),
-                OutlinedButton(
-                  onPressed: _busy
-                      ? null
-                      : () => _run('Status check', (epoch) async {
-                          final status = await controller.checkStatus();
-                          if (_current(epoch)) {
-                            setState(
-                              () => _message =
-                                  'Server: ${status.state}; submitted: ${status.count}.',
-                            );
-                          }
-                        }),
-                  child: const Text('Check server status'),
-                ),
-                FilledButton(
-                  onPressed: _busy || counts.unresolved == 0
-                      ? null
-                      : () => _run('Synchronization', (_) => controller.sync()),
-                  child: const Text('Synchronize selected preparation'),
-                ),
-                FilledButton(
-                  onPressed:
-                      _busy ||
-                          counts.unresolved != 0 ||
-                          (saved.disposition != null &&
-                              saved.disposition != 'completed')
-                      ? null
-                      : () => _run('Completion', (epoch) async {
-                          final count = counts.submitted;
-                          if (await _confirm(
-                            'Complete preparation?',
-                            'Declare $count distinct acknowledged claims. This stops collection permanently, not attendance acceptance.',
-                            'Declare $count',
-                          )) {
-                            if (!_current(epoch)) return;
-                            await controller.complete(count);
-                          }
-                        }),
-                  child: const Text('Complete preparation'),
-                ),
+                      subtitle: Text(
+                        preparation.canCapture
+                            ? 'Original saved scope — local recovery'
+                            : 'Capture closed — evidence retained',
+                      ),
+                      onTap: _busy
+                          ? null
+                          : () => _recover(preparation.preparation.id),
+                    ),
+                  ),
               ],
+              if (_detail != null) ...[
+                Text(_detail!.title),
+                Text('Observed server state: ${_detail!.state}'),
+                if (_detail!.state == 'DRAFT')
+                  const Text(
+                    'DRAFT is not an open event. Local evidence does not open '
+                    'attendance; Backend validates actual opening and timing.',
+                  ),
+                for (final checkpoint in _detail!.checkpoints ?? [])
+                  Text('${checkpoint.label} (${checkpoint.direction})'),
+              ],
+              Text(
+                'Installation unresolved: ${controller.installationUnresolved} / 2400',
+              ),
+              if (saved == null || counts == null) ...[
+                if (_detail != null && controller.canPrepare)
+                  FilledButton(
+                    onPressed: _busy ? null : _prepare,
+                    child: Text(
+                      _detail!.preparationExists
+                          ? 'Recover original preparation receipt'
+                          : 'Prepare online',
+                    ),
+                  )
+                else if (_detail?.preparationExists == true)
+                  const Text(
+                    'Original local preparation unavailable. Contact support; '
+                    'do not prepare a replacement.',
+                  )
+                else if (_detail != null)
+                  const Text('Preparation is not currently available.'),
+              ] else ...[
+                Text(saved.preparation.receipt['event_title'] as String),
+                Text('Preparation: ${saved.preparation.id}'),
+                Text(
+                  'State at issuance: '
+                  '${saved.preparation.receipt['prepared_event_state']} '
+                  '(historical, not current authority).',
+                ),
+                const Text(
+                  'Local collection is unverified; the device cannot open an '
+                  'event or determine official attendance.',
+                ),
+                Text(
+                  'Queued: ${counts.queued}; attempted: ${counts.attempted}; '
+                  'submitted: ${counts.submitted}; blocked: ${counts.blocked}',
+                ),
+                Text('Accounting: ${saved.disposition ?? 'not declared'}'),
+                if (!saved.canCapture)
+                  const Text(
+                    'Capture is closed for this saved preparation. '
+                    'Check server status; contact the owning event Head or '
+                    'support if recovery is restricted.',
+                  ),
+                if (counts.unresolved > 0)
+                  const Text(
+                    'Original unresolved evidence remains saved. '
+                    'Do not create replacement scans.',
+                  ),
+                if (counts.attempted > 0)
+                  const Text(
+                    'Original upload acknowledgement is unconfirmed. '
+                    'Check status or retry the same saved evidence.',
+                  ),
+                if (counts.queued > 0 && !newUploadEligible)
+                  const Text(
+                    'New uploads paused. Check current server status: only an '
+                    'eligible SYNCING preparation permits new queued uploads.',
+                  ),
+                if (newUploadEligible)
+                  const Text(
+                    'Server reported eligible SYNCING status for this '
+                    'preparation. Eligibility is rechecked before dispatch.',
+                  ),
+                if (hasAttempted && !newUploadEligible)
+                  const Text(
+                    'Original attempted uploads may be recovered using their '
+                    'saved immutable payloads; queued uploads remain paused.',
+                  ),
+                if (saved.intent != null)
+                  Text('Retained completion count: ${saved.intent}'),
+                if (saved.intent != null && saved.completionReceipt == null)
+                  const Text(
+                    'Original completion receipt is not saved. '
+                    'Check status or retry the original count.',
+                  ),
+                if (collecting) ...[
+                  DropdownButton<String>(
+                    hint: const Text('Select checkpoint'),
+                    value: controller.selectedCheckpoint,
+                    items: [
+                      for (final c in saved.preparation.checkpoints)
+                        DropdownMenuItem(
+                          value: c.id,
+                          child: Text('${c.label} (${c.direction})'),
+                        ),
+                    ],
+                    onChanged: _busy
+                        ? null
+                        : (id) {
+                            if (id != null) {
+                              setState(() => controller.selectCheckpoint(id));
+                            }
+                          },
+                  ),
+                  FilledButton(
+                    onPressed: _busy || controller.selectedCheckpoint == null
+                        ? null
+                        : () => _run('Local capture', _scan),
+                    child: const Text('Scan QR'),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => setState(() {
+                      controller.stop();
+                      _message = null;
+                    }),
+                    child: const Text('Stop collecting'),
+                  ),
+                ] else ...[
+                  FilledButton(
+                    onPressed: _busy || !controller.canResume
+                        ? null
+                        : () => _run(
+                            'Local recovery',
+                            (_) => controller.resume(),
+                          ),
+                    child: const Text('Resume local collection'),
+                  ),
+                  OutlinedButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _run('Status check', (epoch) async {
+                            final status = await controller.checkStatus();
+                            if (_current(epoch)) {
+                              setState(() {
+                                _verifiedStatus = status;
+                                _verifiedPreparationId =
+                                    controller.selected?.preparation.id;
+                                _message =
+                                    'Server: ${status.state}; submitted: ${status.count}.';
+                              });
+                            }
+                          }),
+                    child: const Text('Check server status'),
+                  ),
+                  FilledButton(
+                    onPressed: _busy || (!newUploadEligible && !hasAttempted)
+                        ? null
+                        : () =>
+                              _run('Synchronization', (_) => controller.sync()),
+                    child: Text(
+                      hasAttempted && !newUploadEligible
+                          ? 'Recover original attempted uploads'
+                          : 'Synchronize selected preparation',
+                    ),
+                  ),
+                  FilledButton(
+                    onPressed:
+                        _busy ||
+                            counts.unresolved != 0 ||
+                            (saved.disposition != null &&
+                                saved.disposition != 'completed')
+                        ? null
+                        : () => _run('Completion', (epoch) async {
+                            final count = counts.submitted;
+                            if (await _confirm(
+                              'Complete preparation?',
+                              'Declare $count distinct acknowledged claims. This stops collection permanently, not attendance acceptance.',
+                              'Declare $count',
+                            )) {
+                              if (!_current(epoch)) return;
+                              await controller.complete(count);
+                            }
+                          }),
+                    child: const Text('Complete preparation'),
+                  ),
+                ],
+              ],
+              if (_busy) const LinearProgressIndicator(),
+              if (_message != null)
+                Semantics(liveRegion: true, child: Text(_message!)),
             ],
-            if (_busy) const LinearProgressIndicator(),
-            if (_message != null)
-              Semantics(liveRegion: true, child: Text(_message!)),
-          ],
+          ),
         ),
       );
     } catch (_) {

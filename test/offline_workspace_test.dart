@@ -190,8 +190,21 @@ void main() {
       await tester.pumpWidget(buildApp(gateway, scanGateway: scans));
       await tester.pumpAndSettle();
       Future<void> tap(String label) async {
-        final target = find.text(label);
+        final target = switch (label) {
+          'Select preparation for status' => find.byKey(
+            const Key('offline-status-preparation'),
+          ),
+          'Select preparation to sync' => find.byKey(
+            const Key('offline-sync-preparation'),
+          ),
+          _ => find.text(label),
+        };
         await tester.scrollUntilVisible(target, 150);
+        await tester.ensureVisible(target);
+        if (tester.getCenter(target).dy > 540) {
+          await tester.drag(find.byType(ListView).last, const Offset(0, -250));
+          await tester.pump(const Duration(milliseconds: 500));
+        }
         await tester.tap(target);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 500));
@@ -199,6 +212,8 @@ void main() {
 
       await tap('Synthetic Assembly');
       await tap('Prepare offline (online)');
+      await tester.tap(find.byKey(const Key('root-activity')));
+      await tester.pumpAndSettle();
       await tap('Select preparation for status');
       await tester.tap(find.text('Synthetic Assembly\n$preparationA').last);
       await tester.pumpAndSettle();
@@ -256,8 +271,21 @@ void main() {
     await tester.pumpAndSettle();
 
     Future<void> tap(String label) async {
-      final target = find.text(label);
+      final target = switch (label) {
+        'Select preparation for status' => find.byKey(
+          const Key('offline-status-preparation'),
+        ),
+        'Select preparation to sync' => find.byKey(
+          const Key('offline-sync-preparation'),
+        ),
+        _ => find.text(label),
+      };
       await tester.scrollUntilVisible(target, 150);
+      await tester.ensureVisible(target);
+      if (tester.getCenter(target).dy > 540) {
+        await tester.drag(find.byType(ListView).last, const Offset(0, -250));
+        await tester.pump(const Duration(milliseconds: 500));
+      }
       await tester.tap(target);
       // Offline capture keeps an indeterminate progress indicator active
       // behind the scanner and confirmation dialog.
@@ -270,7 +298,17 @@ void main() {
     await tap('Prepare offline (online)');
     expect(scans.preparationCalls, 1);
     expect(scans.saved, 0);
+    await tester.tap(find.byKey(const Key('root-activity')));
+    await tester.pumpAndSettle();
     await tap('Enter offline capture mode');
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.textContaining('OFFLINE MODE'), findsOneWidget);
+    expect(
+      find.text('Exit offline capture mode before leaving.'),
+      findsOneWidget,
+    );
+    expect(scans.saved, 0);
     await tap('Entrance');
     await tap('Scan synthetic ID offline');
     await tester.tap(find.text('Use synthetic QR'));
@@ -294,6 +332,11 @@ void main() {
     expect(scans.captures, isEmpty);
     expect(scans.syncCalls, 0);
     expect(find.textContaining('Locally queued: 1'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Sync queued claims (online)'),
+      150,
+    );
+    await tester.ensureVisible(find.text('Sync queued claims (online)'));
     expect(
       tester
           .widget<OutlinedButton>(
@@ -346,8 +389,21 @@ void main() {
     await tester.pumpAndSettle();
 
     Future<void> tap(String label) async {
-      final target = find.text(label);
+      final target = switch (label) {
+        'Select preparation for status' => find.byKey(
+          const Key('offline-status-preparation'),
+        ),
+        'Select preparation to sync' => find.byKey(
+          const Key('offline-sync-preparation'),
+        ),
+        _ => find.text(label),
+      };
       await tester.scrollUntilVisible(target, 150);
+      await tester.ensureVisible(target);
+      if (tester.getCenter(target).dy > 540) {
+        await tester.drag(find.byType(ListView).last, const Offset(0, -250));
+        await tester.pump(const Duration(milliseconds: 500));
+      }
       await tester.tap(target);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
@@ -355,6 +411,8 @@ void main() {
 
     await tap('Synthetic Assembly');
     await tap('Prepare offline (online)');
+    await tester.tap(find.byKey(const Key('root-activity')));
+    await tester.pumpAndSettle();
     await tap('Enter offline capture mode');
     await tap('Entrance');
     await tap('Scan synthetic ID offline');

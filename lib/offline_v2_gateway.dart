@@ -572,10 +572,21 @@ class OfflineV2Controller {
     final id = _selectedId();
     final status = await _status(id, epoch);
     final claims = _store.unresolvedV2Claims(id);
-    for (final claim in claims) {
+    // Recover the exact attempted payloads first. A closed preparation may
+    // permit those replays but must never admit a new queued upload.
+    final ordered = [
+      ...claims.where((claim) => claim.state == V2ClaimState.attempted),
+      ...claims.where((claim) => claim.state != V2ClaimState.attempted),
+    ];
+    var recoveredAttempt = false;
+    for (final claim in ordered) {
       _ensureNetwork(epoch);
-      if (claim.state == V2ClaimState.blocked ||
-          (claim.state == V2ClaimState.queued && !status.permitsNewUpload)) {
+      if (claim.state == V2ClaimState.blocked) {
+        if (recoveredAttempt) return;
+        throw V2RecoveryRestriction(V2RecoveryReason.uploadPaused);
+      }
+      if (claim.state == V2ClaimState.queued && !status.permitsNewUpload) {
+        if (recoveredAttempt) return;
         throw V2RecoveryRestriction(V2RecoveryReason.uploadPaused);
       }
       final session = await _session(epoch);
@@ -583,6 +594,7 @@ class OfflineV2Controller {
       try {
         final raw = await _call(V2Rpc.submit, claim.parameters, session, epoch);
         _store.acknowledgeV2(claim, raw);
+        if (claim.state == V2ClaimState.attempted) recoveredAttempt = true;
       } on PostgrestException catch (error) {
         _ensureNetwork(epoch);
         if (error.code == '23505' || error.code == '22023') {
