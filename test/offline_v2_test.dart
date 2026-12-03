@@ -1173,6 +1173,35 @@ void main() {
     );
 
     test(
+      'recovery-only replays attempted claim without admitting queued claim',
+      () async {
+        await prepare();
+        start();
+        final attempted = await capture();
+        final queued = await capture(id: 'SYNTHETIC-SECOND', qr: 3604200);
+        controller.stop();
+        backend.state = 'SYNCING';
+        backend.loseSubmit = true;
+        await expectLater(controller.sync(), throwsA(isA<TimeoutException>()));
+        expect(controller.counts!.attempted, 1);
+        expect(controller.counts!.queued, 1);
+
+        await controller.sync(recoveryOnly: true);
+        expect(backend.sent, [attempted.parameters, attempted.parameters]);
+        expect(controller.counts!.submitted, 1);
+        expect(controller.counts!.queued, 1);
+        expect(
+          store.unresolvedV2Claims(preparationV2).single.payload,
+          queued.payload,
+        );
+
+        await controller.sync();
+        expect(backend.sent.last, queued.parameters);
+        expect(controller.counts!.submitted, 2);
+      },
+    );
+
+    test(
       'lost acknowledgement retries exact payload after seal, not unsent claim',
       () async {
         await prepare();

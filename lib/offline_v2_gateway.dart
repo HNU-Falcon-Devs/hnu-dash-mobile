@@ -568,7 +568,7 @@ class OfflineV2Controller {
   /// Sequential foreground dispatch for exactly one selected preparation.
   /// The server alone decides the current deadline. A closed status permits
   /// only previously attempted immutable payloads to be replayed.
-  Future<void> sync() => _exclusive((epoch) async {
+  Future<void> sync({bool recoveryOnly = false}) => _exclusive((epoch) async {
     final id = _selectedId();
     final status = await _status(id, epoch);
     final claims = _store.unresolvedV2Claims(id);
@@ -576,7 +576,8 @@ class OfflineV2Controller {
     // permit those replays but must never admit a new queued upload.
     final ordered = [
       ...claims.where((claim) => claim.state == V2ClaimState.attempted),
-      ...claims.where((claim) => claim.state != V2ClaimState.attempted),
+      if (!recoveryOnly)
+        ...claims.where((claim) => claim.state != V2ClaimState.attempted),
     ];
     var recoveredAttempt = false;
     for (final claim in ordered) {

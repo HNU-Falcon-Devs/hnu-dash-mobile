@@ -649,8 +649,12 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                   FilledButton(
                     onPressed: _busy || (!newUploadEligible && !hasAttempted)
                         ? null
-                        : () =>
-                              _run('Synchronization', (_) => controller.sync()),
+                        : () => _run(
+                            'Synchronization',
+                            (_) => controller.sync(
+                              recoveryOnly: !newUploadEligible,
+                            ),
+                          ),
                     child: Text(
                       hasAttempted && !newUploadEligible
                           ? 'Recover original attempted uploads'
