@@ -1667,7 +1667,6 @@ void main() {
           headers: {'content-type': 'application/json'},
           request: request,
         );
-
       });
       // The injected bearer/session does not use GoTrue refresh. Keep the
       // SDK's real JSON-isolate lifecycle outside the fake widget clock.
@@ -1694,11 +1693,8 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       try {
-        await tester.pumpWidget(
-          MaterialApp(
-            home: StaffWorkspace(gateway: gateway, scanGateway: scanner),
-          ),
-        );
+        final home = StaffWorkspace(gateway: gateway, scanGateway: scanner);
+        await tester.pumpWidget(MaterialApp(home: home));
         await tester.pumpAndSettle();
         expect(requests, ['my_account_identity']);
         expect(find.text('officer@hnu.edu.ph'), findsOneWidget);
@@ -1715,10 +1711,8 @@ void main() {
         denyDiscovery = true;
         await tester.tap(find.byKey(const Key('root-activity')));
         await tester.pumpAndSettle();
-        final discoveries = requests.where(
-          (r) => r == 'list_assigned_events_v2',
-        );
-        expect(discoveries.length, 1);
+        final lists = requests.where((r) => r == 'list_assigned_events_v2');
+        expect(lists.length, 1);
         gateway.pendingLegacy = Completer<List<StaffEvent>>();
         final binding = tester.binding;
         binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
