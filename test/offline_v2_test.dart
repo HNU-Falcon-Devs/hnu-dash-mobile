@@ -1628,6 +1628,47 @@ void main() {
         'organization_id': '91000000-0000-4000-8000-000000000099',
         'title': 'Registered assembly',
       };
+      final transport = MockClient((request) async {
+        final name = request.url.path.split('/').last;
+        requests.add(name);
+        expect(request.headers['authorization'], 'Bearer owner-token');
+        if (name == 'list_assigned_events_v2' && denyDiscovery) {
+          return http.Response(
+            '{"code":"42501","message":"Denied","details":null,"hint":null}',
+            403,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        }
+        final Object response = switch (name) {
+          'my_account_identity' => {
+            'user_id': staffA,
+            'verified_email': 'officer@hnu.edu.ph',
+            'student': null,
+            'organization_roles': [
+              {'organization_id': organization, 'role': 'staff'},
+            ],
+            'platform_admin': false,
+          },
+          'list_assigned_events_v2' => {
+            'policy_version': 2,
+            'items': [item],
+            'total': 1,
+          },
+          'get_assigned_event_v2' => {
+            ...item,
+            'checkpoints': scope.checkpoints.map((c) => c.toJson()).toList(),
+          },
+          _ => throw StateError('Unexpected RPC'),
+        };
+        return http.Response(
+          jsonEncode(response),
+          200,
+          headers: {'content-type': 'application/json'},
+          request: request,
+        );
+
+      });
       // The injected bearer/session does not use GoTrue refresh. Keep the
       // SDK's real JSON-isolate lifecycle outside the fake widget clock.
       late final SupabaseClient client;
@@ -1637,46 +1678,7 @@ void main() {
           'sb_publishable_synthetic_test',
           authOptions: const AuthClientOptions(autoRefreshToken: false),
           accessToken: () async => 'other-token',
-          httpClient: MockClient((request) async {
-            final name = request.url.path.split('/').last;
-            requests.add(name);
-            expect(request.headers['authorization'], 'Bearer owner-token');
-            if (name == 'list_assigned_events_v2' && denyDiscovery) {
-              return http.Response(
-                '{"code":"42501","message":"Denied","details":null,"hint":null}',
-                403,
-                headers: {'content-type': 'application/json'},
-                request: request,
-              );
-            }
-            final Object response = switch (name) {
-              'my_account_identity' => {
-                'user_id': staffA,
-                'verified_email': 'officer@hnu.edu.ph',
-                'student': null,
-                'organization_roles': [
-                  {'organization_id': organization, 'role': 'staff'},
-                ],
-                'platform_admin': false,
-              },
-              'list_assigned_events_v2' => {
-                'policy_version': 2,
-                'items': [item],
-                'total': 1,
-              },
-              'get_assigned_event_v2' => {
-                ...item,
-                'checkpoints': scope.checkpoints.map((c) => c.toJson()).toList(),
-              },
-              _ => throw StateError('Unexpected RPC'),
-            };
-            return http.Response(
-              jsonEncode(response),
-              200,
-              headers: {'content-type': 'application/json'},
-              request: request,
-            );
-          }),
+          httpClient: transport,
         );
       });
       final gateway = EntryStaffGateway(client);
@@ -1713,10 +1715,14 @@ void main() {
         denyDiscovery = true;
         await tester.tap(find.byKey(const Key('root-activity')));
         await tester.pumpAndSettle();
-        expect(requests.where((r) => r == 'list_assigned_events_v2').length, 1);
+        final discoveries = requests.where(
+          (r) => r == 'list_assigned_events_v2',
+        );
+        expect(discoveries.length, 1);
         gateway.pendingLegacy = Completer<List<StaffEvent>>();
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        final binding = tester.binding;
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         await tester.pump();
         await tester.tap(find.text('Policy 2 assigned events and recovery'));
         await tester.pumpAndSettle();
@@ -1743,6 +1749,7 @@ void main() {
         await tester.pump();
         await scanner.close();
         await tester.runAsync(client.dispose);
+        transport.close();
       }
     });
 
