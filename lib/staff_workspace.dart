@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'account_identity.dart';
 import 'dash_theme.dart';
 import 'development_scan_policy.dart';
 import 'entry_v2.dart';
@@ -71,7 +72,7 @@ class Checkpoint {
   );
 }
 
-class SupabaseStaffGateway implements StaffGateway {
+class SupabaseStaffGateway implements StaffGateway, AccountIdentityGateway {
   SupabaseStaffGateway(this.client);
 
   final SupabaseClient client;
@@ -96,6 +97,26 @@ class SupabaseStaffGateway implements StaffGateway {
 
   @override
   Future<void> signOut() => client.auth.signOut();
+
+  Future<StaffScanSession?> currentStaffSession() async {
+    final session = await client.auth.getSession();
+    if (session == null) return null;
+    return StaffScanSession(
+      staffUserId: session.user.id,
+      accessToken: session.accessToken,
+    );
+  }
+
+  @override
+  Future<AccountIdentity> accountIdentity(
+    String owner,
+    bool Function() current,
+  ) => readAccountIdentity(
+    client: client,
+    owner: owner,
+    current: () => account == owner && current(),
+    session: currentStaffSession,
+  );
 
   @override
   Future<List<StaffEvent>> events() async {
@@ -196,6 +217,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   bool _busy = false;
   int _epoch = 0;
   int _accountEpoch = 0;
+  int _identityEpoch = 0;
+  AccountIdentity? _identity;
+  bool _identityLoading = false;
+  bool _identityUnavailable = false;
 
   OfflinePreparation? _offlinePreparation;
   OfflineCheckpoint? _offlineCheckpoint;
@@ -246,6 +271,12 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
+      _identityEpoch++;
+      setState(() {
+        _identity = null;
+        _identityLoading = false;
+        _identityUnavailable = true;
+      });
       _syncEpoch++;
       // A known foreground interruption requires an explicit status check
       // before capture resumes, without replacing the original time anchor.
@@ -265,6 +296,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     _epoch++;
     _scanEpoch++;
     _accountEpoch++;
+    _identityEpoch++;
     _syncEpoch++;
     _offlineTimer?.cancel();
     final confirmation = _offlineConfirmationRoute;
@@ -274,6 +306,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     }
     setState(() {
       _root = StaffRoot.events;
+      _identity = null;
+      _identityLoading = false;
+      _identityUnavailable = false;
       _events = [];
       _selected = null;
       _checkpoints = [];
@@ -317,6 +352,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _clear();
       widget.onSessionChanged?.call(false);
       unawaited(widget.scanGateway?.close());
+    } else {
+      unawaited(_refreshIdentity());
     }
   }
 
@@ -449,9 +486,43 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     }
   }
 
+  Future<void> _refreshIdentity() async {
+    final owner = _account;
+    final Object gateway = widget.gateway;
+    if (owner == null || gateway is! AccountIdentityGateway) return;
+    final epoch = ++_identityEpoch;
+    final generation = _accountEpoch;
+    bool current() =>
+        _foreground &&
+        epoch == _identityEpoch &&
+        _validScanAccount(owner, generation);
+    final available = current() && !_offlineMode && !_scanBusy;
+    setState(() {
+      _identity = null;
+      _identityLoading = available;
+      _identityUnavailable = !available;
+    });
+    if (!available) return;
+    try {
+      final identity = await gateway.accountIdentity(owner, current);
+      if (!current()) return;
+      setState(() {
+        _identity = identity;
+        _identityLoading = false;
+      });
+    } catch (_) {
+      if (!current()) return;
+      setState(() {
+        _identityLoading = false;
+        _identityUnavailable = true;
+      });
+    }
+  }
+
   Future<void> _refresh() async {
     final id = _account;
     if (id == null || _offlineMode || _scanBusy) return;
+    unawaited(_refreshIdentity());
     final version = ++_epoch;
     setState(() {
       _events = [];
@@ -1170,7 +1241,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         !_scanStoreReady ||
         _scanBusy ||
         _offlineMode ||
-        !_foreground) {
+        !_foreground ||
+        gateway.account != account) {
       return;
     }
     setState(() {
@@ -1185,14 +1257,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         final discovery = V2Discovery(
           owner: account,
           available: () => controller.accountAvailable && _foreground,
-          session: () async {
-            final session = await gateway.client.auth.getSession();
-            if (session == null) return null;
-            return StaffScanSession(
-              staffUserId: session.user.id,
-              accessToken: session.accessToken,
-            );
-          },
+          session: gateway.currentStaffSession,
           rpc: (name, parameters, token) =>
               pinnedV2DiscoveryRpc(gateway.client, name, parameters, token),
         );
@@ -1314,10 +1379,44 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     WidgetsBinding.instance.removeObserver(this);
     _epoch++;
     _scanEpoch++;
+    _identityEpoch++;
     _auth?.cancel();
     _offlineTimer?.cancel();
     unawaited(widget.scanGateway?.close());
     super.dispose();
+  }
+
+  List<Widget> _identityChildren(BuildContext context) {
+    if (widget.gateway is! AccountIdentityGateway ||
+        widget.gateway.account != _account) {
+      return [];
+    }
+    final identity = _identity;
+    return [
+      Text('Account', style: Theme.of(context).textTheme.headlineSmall),
+      if (_identityLoading) const Text('Checking verified account…'),
+      if (_identityUnavailable)
+        const Text(
+          'Online account context unavailable. Refresh when connected. '
+          'Original evidence and recovery remain separate.',
+        ),
+      if (identity != null) ...[
+        if (identity.studentName != null) Text(identity.studentName!),
+        Text(identity.email),
+        if (identity.affiliations.isEmpty)
+          const Text('No active organization affiliations reported.'),
+        for (final affiliation in identity.affiliations)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                'Organization ${affiliation.organizationId}\n'
+                '${affiliation.role == 'leader' ? 'Head' : 'Officer'}',
+              ),
+            ),
+          ),
+      ],
+    ];
   }
 
   List<Widget> _settingsChildren(BuildContext context) {
@@ -1546,6 +1645,21 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                           ),
                         ),
                       if (!_offlineMode) ...[
+                        ..._identityChildren(context),
+                        if (widget.gateway is SupabaseStaffGateway &&
+                            widget.scanGateway is SupabaseStaffScanGateway) ...[
+                          FilledButton(
+                            onPressed: _scanStoreReady && !_scanBusy
+                                ? _openV2Assignments
+                                : null,
+                            child: const Text(
+                              'Open offline-first assigned events',
+                            ),
+                          ),
+                          const Text(
+                            'Legacy collection remains available below.',
+                          ),
+                        ],
                         Text(
                           'Assigned events',
                           style: Theme.of(context).textTheme.headlineSmall,
@@ -1607,7 +1721,11 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                         !_busy &&
                         _error == null &&
                         _events.isEmpty)
-                      const Text('No assigned events are currently available.'),
+                      Text(
+                        widget.gateway is SupabaseStaffGateway
+                            ? 'No legacy assigned events are currently available.'
+                            : 'No assigned events are currently available.',
+                      ),
                     if (signedIn && root == StaffRoot.events && !_offlineMode)
                       for (final event in _events)
                         Card(

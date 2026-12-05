@@ -474,14 +474,21 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                   ),
                 if (_discovered && _events.isEmpty)
                   const Text('No registered policy 2 assignments.'),
-                for (final event in _events)
-                  Card(
-                    child: ListTile(
-                      title: Text(event.title),
-                      subtitle: Text('Server state: ${event.state}'),
-                      onTap: _busy ? null : () => _open(event),
+                for (final organization in _events
+                    .map((event) => event.organizationId)
+                    .toSet()) ...[
+                  Text('Organization $organization'),
+                  for (final event in _events.where(
+                    (event) => event.organizationId == organization,
+                  ))
+                    Card(
+                      child: ListTile(
+                        title: Text(event.title),
+                        subtitle: Text('Server state: ${event.state}'),
+                        onTap: _busy ? null : () => _open(event),
+                      ),
                     ),
-                  ),
+                ],
                 const Text('Saved encrypted preparations — this account only'),
                 for (final preparation in controller.savedPreparations)
                   Card(
