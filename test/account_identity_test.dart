@@ -33,7 +33,10 @@ class IdentityGateway extends FakeGateway implements AccountIdentityGateway {
   final requests = <Completer<AccountIdentity>>[];
 
   @override
-  Future<AccountIdentity> accountIdentity(String owner, bool Function() current) {
+  Future<AccountIdentity> accountIdentity(
+    String owner,
+    bool Function() current,
+  ) {
     final request = Completer<AccountIdentity>();
     requests.add(request);
     return request.future;
@@ -41,30 +44,27 @@ class IdentityGateway extends FakeGateway implements AccountIdentityGateway {
 }
 
 void main() {
-  test('own verified identity includes affiliations without student link', () {
+  test('unlinked verified account retains affiliations', () {
     final value = AccountIdentity.parse(
       projection(ownerA, 'officer@hnu.edu.ph'),
       ownerA,
     );
     expect(value.studentName, isNull);
-    expect(value.affiliations.map((item) => item.organizationId), [orgA, orgB]);
-    expect(value.affiliations.map((item) => item.role), ['staff', 'leader']);
-    final foreign = projection(ownerB, 'other@hnu.edu.ph');
-    expect(() => AccountIdentity.parse(foreign, ownerA), throwsFormatException);
-    final unverified = projection(ownerA, 'officer@hnu.edu.ph');
-    unverified['verified_email'] = null;
-    expect(
-      () => AccountIdentity.parse(unverified, ownerA),
-      throwsFormatException,
-    );
-    final invalid = projection(ownerA, 'officer@hnu.edu.ph');
-    invalid['organization_roles'] = [
+    expect(value.affiliations.map((r) => r.organizationId), [orgA, orgB]);
+    expect(value.affiliations.map((r) => r.role), ['staff', 'leader']);
+    final other = projection(ownerB, 'other@hnu.edu.ph');
+    expect(() => AccountIdentity.parse(other, ownerA), throwsFormatException);
+    final denied = projection(ownerA, 'officer@hnu.edu.ph');
+    denied['verified_email'] = null;
+    expect(() => AccountIdentity.parse(denied, ownerA), throwsFormatException);
+    final bad = projection(ownerA, 'officer@hnu.edu.ph');
+    bad['organization_roles'] = [
       {'organization_id': orgA, 'role': 'admin'},
     ];
-    expect(() => AccountIdentity.parse(invalid, ownerA), throwsFormatException);
+    expect(() => AccountIdentity.parse(bad, ownerA), throwsFormatException);
   });
 
-  test('account projection pins bearer and discards late response', () async {
+  test('projection pins bearer and rejects late response', () async {
     final dispatched = Completer<void>();
     final release = Completer<void>();
     var current = true;
