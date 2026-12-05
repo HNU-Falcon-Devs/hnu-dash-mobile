@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'account_identity.dart';
+import 'dash_theme.dart';
 import 'development_scan_policy.dart';
 import 'entry_v2.dart';
 import 'entry_v2_workspace.dart';
@@ -70,7 +72,7 @@ class Checkpoint {
   );
 }
 
-class SupabaseStaffGateway implements StaffGateway {
+class SupabaseStaffGateway implements StaffGateway, AccountIdentityGateway {
   SupabaseStaffGateway(this.client);
 
   final SupabaseClient client;
@@ -95,6 +97,26 @@ class SupabaseStaffGateway implements StaffGateway {
 
   @override
   Future<void> signOut() => client.auth.signOut();
+
+  Future<StaffScanSession?> currentStaffSession() async {
+    final session = await client.auth.getSession();
+    if (session == null) return null;
+    return StaffScanSession(
+      staffUserId: session.user.id,
+      accessToken: session.accessToken,
+    );
+  }
+
+  @override
+  Future<AccountIdentity> accountIdentity(
+    String owner,
+    bool Function() current,
+  ) => readAccountIdentity(
+    client: client,
+    owner: owner,
+    current: () => account == owner && current(),
+    session: currentStaffSession,
+  );
 
   @override
   Future<List<StaffEvent>> events() async {
@@ -160,20 +182,33 @@ class StaffWorkspace extends StatefulWidget {
     required this.gateway,
     this.scanGateway,
     this.scannerPageBuilder,
+    this.onSessionChanged,
+    this.appearance = ThemeMode.system,
+    this.appearanceBusy = false,
+    this.appearanceError,
+    this.onAppearanceChanged,
   });
 
   final StaffGateway gateway;
   final StaffScanGateway? scanGateway;
   final Widget Function()? scannerPageBuilder;
+  final ValueChanged<bool>? onSessionChanged;
+  final ThemeMode appearance;
+  final bool appearanceBusy;
+  final String? appearanceError;
+  final ValueChanged<ThemeMode>? onAppearanceChanged;
 
   @override
   State<StaffWorkspace> createState() => _StaffWorkspaceState();
 }
 
+enum StaffRoot { events, activity, settings }
+
 class _StaffWorkspaceState extends State<StaffWorkspace>
     with WidgetsBindingObserver {
   StreamSubscription<String?>? _auth;
   String? _account;
+  StaffRoot _root = StaffRoot.events;
   List<StaffEvent> _events = [];
   StaffEvent? _selected;
   List<Checkpoint> _checkpoints = [];
@@ -182,6 +217,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   bool _busy = false;
   int _epoch = 0;
   int _accountEpoch = 0;
+  int _identityEpoch = 0;
+  AccountIdentity? _identity;
+  bool _identityLoading = false;
+  bool _identityUnavailable = false;
 
   OfflinePreparation? _offlinePreparation;
   OfflineCheckpoint? _offlineCheckpoint;
@@ -232,6 +271,12 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
+      _identityEpoch++;
+      setState(() {
+        _identity = null;
+        _identityLoading = false;
+        _identityUnavailable = true;
+      });
       _syncEpoch++;
       // A known foreground interruption requires an explicit status check
       // before capture resumes, without replacing the original time anchor.
@@ -251,6 +296,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     _epoch++;
     _scanEpoch++;
     _accountEpoch++;
+    _identityEpoch++;
     _syncEpoch++;
     _offlineTimer?.cancel();
     final confirmation = _offlineConfirmationRoute;
@@ -259,6 +305,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       confirmation.navigator?.removeRoute(confirmation);
     }
     setState(() {
+      _root = StaffRoot.events;
+      _identity = null;
+      _identityLoading = false;
+      _identityUnavailable = false;
       _events = [];
       _selected = null;
       _checkpoints = [];
@@ -291,6 +341,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     if (id != _account) {
       _account = id;
       _clear();
+      widget.onSessionChanged?.call(id != null);
       if (id != null) {
         _refresh();
         _bindScanAccount(id);
@@ -299,7 +350,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       }
     } else if (id == null) {
       _clear();
+      widget.onSessionChanged?.call(false);
       unawaited(widget.scanGateway?.close());
+    } else {
+      unawaited(_refreshIdentity());
     }
   }
 
@@ -432,9 +486,43 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     }
   }
 
+  Future<void> _refreshIdentity() async {
+    final owner = _account;
+    final Object gateway = widget.gateway;
+    if (owner == null || gateway is! AccountIdentityGateway) return;
+    final epoch = ++_identityEpoch;
+    final generation = _accountEpoch;
+    bool current() =>
+        _foreground &&
+        epoch == _identityEpoch &&
+        _validScanAccount(owner, generation);
+    final available = current() && !_offlineMode && !_scanBusy;
+    setState(() {
+      _identity = null;
+      _identityLoading = available;
+      _identityUnavailable = !available;
+    });
+    if (!available) return;
+    try {
+      final identity = await gateway.accountIdentity(owner, current);
+      if (!current()) return;
+      setState(() {
+        _identity = identity;
+        _identityLoading = false;
+      });
+    } catch (_) {
+      if (!current()) return;
+      setState(() {
+        _identityLoading = false;
+        _identityUnavailable = true;
+      });
+    }
+  }
+
   Future<void> _refresh() async {
     final id = _account;
     if (id == null || _offlineMode || _scanBusy) return;
+    unawaited(_refreshIdentity());
     final version = ++_epoch;
     setState(() {
       _events = [];
@@ -1153,13 +1241,19 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         !_scanStoreReady ||
         _scanBusy ||
         _offlineMode ||
-        !_foreground) {
+        !_foreground ||
+        gateway.account != account) {
       return;
     }
+    // A pending legacy list/detail read must not delay successor recovery.
+    // Fence its presentation continuation before acquiring the route lease.
+    _epoch++;
     setState(() {
+      _busy = false;
       _scanBusy = true;
       _scanMessage = null;
     });
+    var uncertainExit = false;
     try {
       bool foreground() => mounted && _foreground;
       final controller = scanGateway.openV2Workspace(foreground);
@@ -1167,26 +1261,21 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         final discovery = V2Discovery(
           owner: account,
           available: () => controller.accountAvailable && _foreground,
-          session: () async {
-            final session = await gateway.client.auth.getSession();
-            if (session == null) return null;
-            return StaffScanSession(
-              staffUserId: session.user.id,
-              accessToken: session.accessToken,
-            );
-          },
+          session: gateway.currentStaffSession,
           rpc: (name, parameters, token) =>
               pinnedV2DiscoveryRpc(gateway.client, name, parameters, token),
         );
-        await Navigator.of(context).push<void>(
-          MaterialPageRoute(
-            builder: (_) => EntryV2Workspace(
-              controller: controller,
-              discovery: discovery,
-              accountChanges: gateway.authChanges,
-            ),
-          ),
-        );
+        uncertainExit =
+            await Navigator.of(context).push<bool>(
+              MaterialPageRoute(
+                builder: (_) => EntryV2Workspace(
+                  controller: controller,
+                  discovery: discovery,
+                  accountChanges: gateway.authChanges,
+                ),
+              ),
+            ) ==
+            true;
       } finally {
         scanGateway.releaseV2Workspace(controller);
       }
@@ -1200,6 +1289,14 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       if (_validScanAccount(account, generation)) {
         setState(() => _scanBusy = false);
         await _refreshScanRecords(account);
+        if (uncertainExit && _validScanAccount(account, generation)) {
+          setState(() {
+            _scanMessage =
+                'Policy 2 operation outcome may be unknown. Original '
+                'evidence is retained; reenter Activity to check status or '
+                'retry only the original saved request.';
+          });
+        }
       }
     }
   }
@@ -1225,6 +1322,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   Future<void> _signOut() async {
     _account = null;
     _clear();
+    widget.onSessionChanged?.call(false);
     try {
       await widget.scanGateway?.close();
     } catch (_) {
@@ -1285,15 +1383,111 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     WidgetsBinding.instance.removeObserver(this);
     _epoch++;
     _scanEpoch++;
+    _identityEpoch++;
     _auth?.cancel();
     _offlineTimer?.cancel();
     unawaited(widget.scanGateway?.close());
     super.dispose();
   }
 
+  List<Widget> _identityChildren(BuildContext context) {
+    if (widget.gateway is! AccountIdentityGateway ||
+        widget.gateway.account != _account) {
+      return [];
+    }
+    final identity = _identity;
+    return [
+      Text('Account', style: Theme.of(context).textTheme.headlineSmall),
+      if (_identityLoading) const Text('Checking verified account…'),
+      if (_identityUnavailable)
+        const Text(
+          'Online account context unavailable. Refresh when connected. '
+          'Original evidence and recovery remain separate.',
+        ),
+      if (identity != null) ...[
+        if (identity.studentName != null) Text(identity.studentName!),
+        Text(identity.email),
+        if (identity.affiliations.isEmpty)
+          const Text('No active organization affiliations reported.'),
+        for (final affiliation in identity.affiliations)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                'Organization ${affiliation.organizationId}\n'
+                '${affiliation.role == 'leader' ? 'Head' : 'Officer'}',
+              ),
+            ),
+          ),
+      ],
+    ];
+  }
+
+  List<Widget> _settingsChildren(BuildContext context) {
+    return [
+      Text('Appearance', style: Theme.of(context).textTheme.headlineSmall),
+      const Text('Saved on this device only. Sign-in uses system theme.'),
+      const SizedBox(height: 16),
+      for (final mode in ThemeMode.values)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Semantics(
+            selected: widget.appearance == mode,
+            child: OutlinedButton.icon(
+              onPressed:
+                  widget.appearanceBusy || widget.onAppearanceChanged == null
+                  ? null
+                  : () => widget.onAppearanceChanged?.call(mode),
+              icon: Icon(
+                widget.appearance == mode
+                    ? Icons.check_circle
+                    : Icons.circle_outlined,
+              ),
+              label: Text(switch (mode) {
+                ThemeMode.system => 'System',
+                ThemeMode.light => 'Light',
+                ThemeMode.dark => 'Dark',
+              }),
+              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+            ),
+          ),
+        ),
+      if (widget.appearanceBusy) const LinearProgressIndicator(),
+      if (widget.onAppearanceChanged == null)
+        const Text('Appearance controls are unavailable.'),
+      if (widget.appearanceError != null)
+        Semantics(liveRegion: true, child: Text(widget.appearanceError!)),
+      const SizedBox(height: 24),
+      OutlinedButton.icon(
+        onPressed:
+            _busy ||
+                _scanBusy ||
+                _offlineMode ||
+                widget.gateway.account != _account
+            ? null
+            : _signOut,
+        icon: const Icon(Icons.logout),
+        label: const Text('Sign out'),
+        style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final signedIn = _account != null;
+    final root = signedIn ? _root : StaffRoot.events;
+    final canChangeRoot =
+        signedIn &&
+        !_busy &&
+        !_scanBusy &&
+        !_offlineMode &&
+        widget.gateway.account == _account;
+    final useRail =
+        signedIn &&
+        MediaQuery.sizeOf(context).width >= 700 &&
+        MediaQuery.textScalerOf(context).scale(14) <= 21;
+    final extendedRail = useRail && MediaQuery.sizeOf(context).width >= 900;
     final eventIsOpen = _selected?.state == 'OPEN';
     final canScan =
         signedIn &&
@@ -1305,362 +1499,592 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         !_hasUnresolvedScans &&
         widget.scanGateway != null;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('HNU DASH Staff'),
-        actions: [
-          if (signedIn)
-            IconButton(
-              tooltip: 'Refresh assignments',
-              onPressed: _busy || _scanBusy || _offlineMode ? null : _refresh,
-              icon: const Icon(Icons.refresh),
+    final bottomPadding = MediaQuery.paddingOf(context).bottom;
+    final signInPadding = EdgeInsets.fromLTRB(20, 20, 20, 20 + bottomPadding);
+    final errorColor = Theme.of(context).colorScheme.error;
+    return PopScope<Object?>(
+      canPop:
+          !signedIn ||
+          (!_offlineMode && (root == StaffRoot.events || !canChangeRoot)),
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop || !mounted) return;
+        if (_offlineMode) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Exit offline capture mode before leaving.'),
             ),
-          if (signedIn)
-            TextButton(
-              onPressed: _busy ? null : _signOut,
-              child: const Text('Sign out'),
-            ),
-        ],
-      ),
-      body: RefreshIndicator(
-        onRefresh: signedIn ? _refresh : () async {},
-        child: ListView(
-          padding: const EdgeInsets.all(20),
-          children: [
-            if (!signedIn) ...[
-              const Text('Staff sign-in', style: TextStyle(fontSize: 24)),
-              const Text(
-                'Use your verified HNU Google account. Staff access is assigned by HNU DASH.',
+          );
+        } else if (canChangeRoot) {
+          setState(() => _root = StaffRoot.events);
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(
+            signedIn
+                ? switch (root) {
+                    StaffRoot.events => 'HNU DASH Staff',
+                    StaffRoot.activity => 'Activity',
+                    StaffRoot.settings => 'Settings',
+                  }
+                : 'HNU DASH',
+          ),
+          actions: [
+            if (signedIn && root == StaffRoot.events)
+              IconButton(
+                tooltip: 'Refresh assignments',
+                onPressed: _busy || _scanBusy || _offlineMode ? null : _refresh,
+                icon: const Icon(Icons.refresh),
               ),
-              FilledButton(
-                onPressed: _busy ? null : _signIn,
-                child: const Text('Continue with Google'),
-              ),
-            ] else ...[
-              const Card(
-                child: ListTile(
-                  leading: Icon(Icons.science_outlined),
-                  title: Text('DEVELOPMENT ONLY'),
-                  subtitle: Text(
-                    'Synthetic Student IDs only. Real attendance collection is not authorized.',
+          ],
+        ),
+        bottomNavigationBar: signedIn && !useRail
+            ? NavigationBar(
+                selectedIndex: root.index,
+                onDestinationSelected: canChangeRoot
+                    ? (index) => setState(() => _root = StaffRoot.values[index])
+                    : null,
+                destinations: const [
+                  NavigationDestination(
+                    key: Key('root-events'),
+                    icon: Icon(Icons.event_outlined),
+                    label: 'Events',
                   ),
-                ),
-              ),
-              if (!_offlineMode) ...[
-                const Text('Assigned events', style: TextStyle(fontSize: 24)),
-                const Text('Read-only • Asia/Manila'),
-                if (widget.gateway is SupabaseStaffGateway &&
-                    widget.scanGateway is SupabaseStaffScanGateway)
-                  OutlinedButton(
-                    onPressed: _scanStoreReady && !_scanBusy
-                        ? _openV2Assignments
-                        : null,
-                    child: const Text('Policy 2 assigned events and recovery'),
+                  NavigationDestination(
+                    key: Key('root-activity'),
+                    icon: Icon(Icons.history_outlined),
+                    label: 'Activity',
                   ),
-              ],
-            ],
-            if (_busy) const Center(child: CircularProgressIndicator()),
-            if (_error != null) ...[
-              Text(_error!, key: const Key('workspace-error')),
-              if (signedIn)
-                TextButton(onPressed: _refresh, child: const Text('Retry')),
-            ],
-            if (signedIn && !_busy && _error == null && _events.isEmpty)
-              const Text('No assigned events are currently available.'),
-            if (signedIn && !_offlineMode)
-              for (final event in _events)
-                Card(
-                  child: ListTile(
-                    title: Text(event.title),
-                    subtitle: Text(
-                      '${manilaTime(event.start)} – ${manilaTime(event.end)}\nState: ${event.state}',
-                    ),
-                    isThreeLine: true,
-                    selected: _selected?.id == event.id,
-                    onTap: _scanBusy ? null : () => _open(event),
-                  ),
-                ),
-            if (signedIn && !_offlineMode && _selected != null && !_busy) ...[
-              Text(
-                'Checkpoints — ${_selected!.title}',
-                style: const TextStyle(fontSize: 20),
-              ),
-              Text('Event state: ${_selected!.state}'),
-              if (!eventIsOpen)
-                const Text(
-                  'Scanning is available only while the event is OPEN.',
-                ),
-              if (_checkpoints.isEmpty) const Text('No checkpoints available.'),
-              for (final checkpoint in _checkpoints)
-                Card(
-                  child: ListTile(
-                    title: Text(checkpoint.label),
-                    subtitle: Text(
-                      '${checkpoint.direction} • ${manilaTime(checkpoint.start)} – ${manilaTime(checkpoint.end)}',
-                    ),
-                    selected: _selectedCheckpoint?.id == checkpoint.id,
-                    trailing: _selectedCheckpoint?.id == checkpoint.id
-                        ? const Icon(Icons.check_circle)
-                        : const Icon(Icons.circle_outlined),
-                    onTap: _scanBusy
-                        ? null
-                        : () => setState(() {
-                            _selectedCheckpoint = checkpoint;
-                            _scanMessage = null;
-                          }),
-                  ),
-                ),
-              if (_offlineGateway != null &&
-                  eventIsOpen &&
-                  _selected!.offlineEnabled &&
-                  _selected!.assignmentId != null &&
-                  _selected!.uploadCutoff != null &&
-                  _checkpoints.isNotEmpty)
-                OutlinedButton(
-                  onPressed:
-                      _scanStoreReady && !_scanBusy && !_hasUnresolvedScans
-                      ? _prepareOffline
-                      : null,
-                  child: const Text('Prepare offline (online)'),
-                ),
-              if (canScan)
-                FilledButton.icon(
-                  onPressed: _startScan,
-                  icon: const Icon(Icons.qr_code_scanner),
-                  label: const Text('Scan Student ID'),
-                ),
-            ],
-            if (signedIn && _scanBusy) const LinearProgressIndicator(),
-            if (signedIn && _scanMessage != null)
-              Semantics(
-                liveRegion: true,
-                child: Text(
-                  _scanMessage!,
-                  key: const Key('scan-result-message'),
-                ),
-              ),
-            if (signedIn && _scanStoreReady && _offlineGateway != null) ...[
-              const SizedBox(height: 16),
-              const Text(
-                'Offline evidence — synthetic only',
-                style: TextStyle(fontSize: 20),
-              ),
-              Semantics(
-                liveRegion: true,
-                child: Text(
-                  'Locally queued: ${_offlineCounts.queued} • '
-                  'Submitted for review: ${_offlineCounts.submitted} • '
-                  'Blocked: ${_offlineCounts.blocked}',
-                  key: const Key('offline-queue-counts'),
-                ),
-              ),
-              const Text(
-                'These are local account counts, not official attendance or completion.',
-              ),
-              if (_offlinePreparation != null && !_offlineMode)
-                OutlinedButton(
-                  onPressed: _scanBusy || _busy || _hasUnresolvedScans
-                      ? null
-                      : _enterOffline,
-                  child: const Text('Enter offline capture mode'),
-                ),
-              if (_offlineMode && _offlinePreparation != null) ...[
-                Text('OFFLINE MODE — ${_offlinePreparation!.title}'),
-                Text(
-                  'Preparation expires: ${manilaTime(_offlinePreparation!.expires)}',
-                ),
-                const Text('Saved claims are unverified until manager review.'),
-                for (final checkpoint in _offlinePreparation!.checkpoints)
-                  ListTile(
-                    title: Text(checkpoint.label),
-                    subtitle: Text(
-                      '${checkpoint.direction} • ${manilaTime(checkpoint.opens)} – ${manilaTime(checkpoint.closes)}',
-                    ),
-                    selected: _offlineCheckpoint?.id == checkpoint.id,
-                    trailing: _offlineCheckpoint?.id == checkpoint.id
-                        ? const Icon(Icons.check_circle)
-                        : const Icon(Icons.circle_outlined),
-                    onTap: _scanBusy
-                        ? null
-                        : () => setState(() => _offlineCheckpoint = checkpoint),
-                  ),
-                if (_offlineCheckpoint != null && !_canCaptureOffline)
-                  const Text(
-                    'Capture is unavailable until the checkpoint and lease bounds are safely established.',
-                  ),
-                FilledButton.icon(
-                  onPressed: _canCaptureOffline ? _startOfflineCapture : null,
-                  icon: const Icon(Icons.qr_code_scanner),
-                  label: const Text('Scan synthetic ID offline'),
-                ),
-                TextButton(
-                  onPressed: _scanBusy ? null : _exitOffline,
-                  child: const Text('Exit offline capture mode'),
-                ),
-              ],
-              if (_offlineSyncGroups.isNotEmpty) ...[
-                const Text('Select a preparation to upload its queued claims.'),
-                DropdownButton<String>(
-                  key: const Key('offline-sync-preparation'),
-                  isExpanded: true,
-                  value: _syncPreparationId,
-                  hint: const Text('Select preparation to sync'),
-                  items: [
-                    for (final group in _offlineSyncGroups)
-                      DropdownMenuItem(
-                        value: group.id,
-                        child: Text(
-                          '${group.title} • ${group.queued} queued\n${group.id}',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                  ],
-                  onChanged: _scanBusy
-                      ? null
-                      : (id) => setState(() => _syncPreparationId = id),
-                ),
-              ],
-              OutlinedButton(
-                onPressed: _scanBusy || _syncPreparationId == null
-                    ? null
-                    : _syncOffline,
-                child: const Text('Sync queued claims (online)'),
-              ),
-              TextButton(
-                onPressed: _scanBusy
-                    ? null
-                    : () => _refreshScanRecords(_account!),
-                child: const Text('Reload local evidence'),
-              ),
-              if (_preparations.isNotEmpty) ...[
-                const Text('Preparation accounting — local and server'),
-                DropdownButton<String>(
-                  isExpanded: true,
-                  value: _statusPreparationId,
-                  hint: const Text('Select preparation for status'),
-                  items: [
-                    for (final item in _preparations)
-                      DropdownMenuItem(
-                        value: item.preparation.id,
-                        child: Text(
-                          '${item.preparation.title}\n${item.preparation.id}',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                  ],
-                  onChanged: _scanBusy
-                      ? null
-                      : (id) => setState(() {
-                          _statusPreparationId = id;
-                          _preparationStatus = null;
-                        }),
-                ),
-                Wrap(
-                  children: [
-                    TextButton(
-                      onPressed: _scanBusy || _preparationOffset == 0
-                          ? null
-                          : () => _pagePreparations(_preparationOffset - 10),
-                      child: const Text('Previous preparations'),
-                    ),
-                    TextButton(
-                      onPressed: _scanBusy || _preparations.length < 10
-                          ? null
-                          : () => _pagePreparations(_preparationOffset + 10),
-                      child: const Text('Next preparations'),
-                    ),
-                  ],
-                ),
-                if (_selectedPreparation case final item?) ...[
-                  Text(
-                    'Local: ${item.counts.queued} queued, '
-                    '${item.counts.blocked} blocked, ${item.counts.submitted} submitted',
-                  ),
-                  if (item.intent != null)
-                    Text(
-                      'Saved declaration: ${item.intent} acknowledged claims',
-                    ),
-                  if (item.intent != null && item.accounting == null)
-                    const Text('Completion unconfirmed — capture stopped.'),
-                  if (item.accounting != null)
-                    Text(
-                      'Retained server accounting: ${item.accounting!.disposition}; '
-                      '${item.accounting!.uploaded} uploaded',
-                    ),
-                  if (item.accounting != null &&
-                      item.accounting!.declared != item.counts.submitted)
-                    const Text(
-                      'Accounting differs from local evidence. Contact support.',
-                    ),
-                  if (_preparationStatus case final status?)
-                    Text(
-                      'Server: ${status.eventState}; ${status.uploaded} durable claims; '
-                      '${status.accounting?.disposition ?? "unaccounted"}'
-                      '${status.sealedAt != null ? " — sealed" : ""}',
-                    ),
-                  OutlinedButton(
-                    onPressed: _scanBusy ? null : _checkPreparationStatus,
-                    child: const Text('Check server status (online)'),
-                  ),
-                  OutlinedButton(
-                    onPressed: _scanBusy || !_mayComplete
-                        ? null
-                        : _completeSelectedPreparation,
-                    child: Text(
-                      item.intent == null
-                          ? 'Complete preparation (online)'
-                          : 'Retry saved declaration (online)',
-                    ),
+                  NavigationDestination(
+                    key: Key('root-settings'),
+                    icon: Icon(Icons.settings_outlined),
+                    label: 'Settings',
                   ),
                 ],
-              ],
-              if (_offlineRecords.isNotEmpty) ...[
-                Text(
-                  'Offline claims ${_offlineOffset + 1}–'
-                  '${_offlineOffset + _offlineRecords.length} of $_offlineTotal '
-                  '(blocked first)',
-                ),
-                for (final claim in _offlineRecords) _offlineRecordCard(claim),
-                Row(
+              )
+            : null,
+        body: Row(
+          children: [
+            if (useRail)
+              NavigationRail(
+                selectedIndex: root.index,
+                extended: extendedRail,
+                onDestinationSelected: canChangeRoot
+                    ? (index) => setState(() => _root = StaffRoot.values[index])
+                    : null,
+                labelType: extendedRail
+                    ? NavigationRailLabelType.none
+                    : NavigationRailLabelType.all,
+                destinations: const [
+                  NavigationRailDestination(
+                    icon: Icon(Icons.event_outlined),
+                    label: Text('Events', key: Key('root-events')),
+                  ),
+                  NavigationRailDestination(
+                    icon: Icon(Icons.history_outlined),
+                    label: Text('Activity', key: Key('root-activity')),
+                  ),
+                  NavigationRailDestination(
+                    icon: Icon(Icons.settings_outlined),
+                    label: Text('Settings', key: Key('root-settings')),
+                  ),
+                ],
+              ),
+            Expanded(
+              child: RefreshIndicator(
+                onRefresh: signedIn && root == StaffRoot.events
+                    ? _refresh
+                    : () async {},
+                child: ListView(
+                  padding: signedIn ? const EdgeInsets.all(20) : signInPadding,
                   children: [
-                    TextButton(
-                      onPressed: _scanBusy || _offlineOffset == 0
-                          ? null
-                          : () => _pageOfflineRecords(_offlineOffset - 10),
-                      child: const Text('Previous claims'),
-                    ),
-                    TextButton(
-                      onPressed:
-                          _scanBusy || _offlineOffset + 10 >= _offlineTotal
-                          ? null
-                          : () => _pageOfflineRecords(_offlineOffset + 10),
-                      child: const Text('Next claims'),
-                    ),
+                    if (!signedIn) ...[
+                      const DashBrand(subtitle: 'Attendance management'),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Staff sign-in',
+                        style: Theme.of(context).textTheme.headlineSmall,
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Use your verified HNU Google account. Staff access is assigned by HNU DASH.',
+                      ),
+                      const SizedBox(height: 24),
+                      const DashNotice(
+                        status: DashStatus.warning,
+                        icon: Icons.science_outlined,
+                        title: 'DEVELOPMENT ONLY',
+                        message: developmentOnlyMessage,
+                      ),
+                      const SizedBox(height: 24),
+                      FilledButton(
+                        onPressed: _busy ? null : _signIn,
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                        ),
+                        child: const Text('Continue with Google'),
+                      ),
+                      if (_busy)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Semantics(
+                            liveRegion: true,
+                            child: const Text('Starting Google sign-in…'),
+                          ),
+                        ),
+                    ] else if (root == StaffRoot.events) ...[
+                      if (_selected == null && !_offlineMode)
+                        const DashNotice(
+                          status: DashStatus.warning,
+                          icon: Icons.science_outlined,
+                          title: 'DEVELOPMENT ONLY',
+                          message: developmentOnlyMessage,
+                        )
+                      else
+                        const Card(
+                          child: ListTile(
+                            leading: Icon(Icons.science_outlined),
+                            title: Text('DEVELOPMENT ONLY'),
+                            subtitle: Text(developmentOnlyMessage),
+                          ),
+                        ),
+                      if (!_offlineMode) ...[
+                        if (widget.gateway is SupabaseStaffGateway &&
+                            widget.scanGateway is SupabaseStaffScanGateway)
+                          FilledButton(
+                            onPressed:
+                                _scanStoreReady && !_scanBusy && _foreground
+                                ? _openV2Assignments
+                                : null,
+                            child: const Text(
+                              'Open offline-first assigned events',
+                            ),
+                          ),
+                        ..._identityChildren(context),
+                        if (widget.gateway is SupabaseStaffGateway)
+                          const Text(
+                            'Legacy collection remains available below.',
+                          ),
+                        Text(
+                          'Assigned events',
+                          style: Theme.of(context).textTheme.headlineSmall,
+                        ),
+                        const Text('Read-only • Asia/Manila'),
+                      ],
+                    ] else if (root == StaffRoot.activity) ...[
+                      const DashNotice(
+                        status: DashStatus.warning,
+                        icon: Icons.science_outlined,
+                        title: 'DEVELOPMENT ONLY',
+                        message: developmentOnlyMessage,
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Activity',
+                        style: Theme.of(context).textTheme.headlineSmall,
+                      ),
+                      const Text('Recent attempts and account-scoped recovery'),
+                      if (widget.scanGateway == null)
+                        const Text(
+                          'Secure activity is unavailable in this configuration.',
+                        ),
+                      if (widget.gateway is SupabaseStaffGateway &&
+                          widget.scanGateway is SupabaseStaffScanGateway)
+                        OutlinedButton(
+                          onPressed:
+                              _scanStoreReady && !_scanBusy && _foreground
+                              ? _openV2Assignments
+                              : null,
+                          child: const Text(
+                            'Policy 2 assigned events and recovery',
+                          ),
+                        ),
+                    ] else if (root == StaffRoot.settings) ...[
+                      ..._settingsChildren(context),
+                    ],
+                    if (_busy && root == StaffRoot.events)
+                      const Center(child: CircularProgressIndicator()),
+                    if (_error != null && root == StaffRoot.events) ...[
+                      if (signedIn)
+                        Text(_error!, key: const Key('workspace-error'))
+                      else
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            _error!,
+                            key: const Key('workspace-error'),
+                            style: TextStyle(color: errorColor),
+                          ),
+                        ),
+                      if (signedIn)
+                        TextButton(
+                          onPressed: _refresh,
+                          child: const Text('Retry'),
+                        ),
+                    ],
+                    if (signedIn &&
+                        root == StaffRoot.events &&
+                        !_busy &&
+                        _error == null &&
+                        _events.isEmpty)
+                      Text(
+                        widget.gateway is SupabaseStaffGateway
+                            ? 'No legacy assigned events are currently available.'
+                            : 'No assigned events are currently available.',
+                      ),
+                    if (signedIn && root == StaffRoot.events && !_offlineMode)
+                      for (final event in _events)
+                        Card(
+                          child: ListTile(
+                            title: Text(event.title),
+                            subtitle: Text(
+                              '${manilaTime(event.start)} – ${manilaTime(event.end)}\nState: ${event.state}',
+                            ),
+                            isThreeLine: true,
+                            selected: _selected?.id == event.id,
+                            onTap: _scanBusy ? null : () => _open(event),
+                          ),
+                        ),
+                    if (signedIn &&
+                        root == StaffRoot.events &&
+                        !_offlineMode &&
+                        _selected != null &&
+                        !_busy) ...[
+                      Text(
+                        'Checkpoints — ${_selected!.title}',
+                        style: const TextStyle(fontSize: 20),
+                      ),
+                      Text('Event state: ${_selected!.state}'),
+                      if (!eventIsOpen)
+                        const Text(
+                          'Scanning is available only while the event is OPEN.',
+                        ),
+                      if (_checkpoints.isEmpty)
+                        const Text('No checkpoints available.'),
+                      for (final checkpoint in _checkpoints)
+                        Card(
+                          child: ListTile(
+                            title: Text(checkpoint.label),
+                            subtitle: Text(
+                              '${checkpoint.direction} • ${manilaTime(checkpoint.start)} – ${manilaTime(checkpoint.end)}',
+                            ),
+                            selected: _selectedCheckpoint?.id == checkpoint.id,
+                            trailing: _selectedCheckpoint?.id == checkpoint.id
+                                ? const Icon(Icons.check_circle)
+                                : const Icon(Icons.circle_outlined),
+                            onTap: _scanBusy
+                                ? null
+                                : () => setState(() {
+                                    _selectedCheckpoint = checkpoint;
+                                    _scanMessage = null;
+                                  }),
+                          ),
+                        ),
+                      if (_offlineGateway != null &&
+                          eventIsOpen &&
+                          _selected!.offlineEnabled &&
+                          _selected!.assignmentId != null &&
+                          _selected!.uploadCutoff != null &&
+                          _checkpoints.isNotEmpty)
+                        OutlinedButton(
+                          onPressed:
+                              _scanStoreReady &&
+                                  !_scanBusy &&
+                                  !_hasUnresolvedScans
+                              ? _prepareOffline
+                              : null,
+                          child: const Text('Prepare offline (online)'),
+                        ),
+                      if (canScan)
+                        FilledButton.icon(
+                          onPressed: _startScan,
+                          icon: const Icon(Icons.qr_code_scanner),
+                          label: const Text('Scan Student ID'),
+                        ),
+                    ],
+                    if (signedIn && root != StaffRoot.settings && _scanBusy)
+                      const LinearProgressIndicator(),
+                    if (signedIn &&
+                        root != StaffRoot.settings &&
+                        _scanMessage != null)
+                      Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          _scanMessage!,
+                          key: const Key('scan-result-message'),
+                        ),
+                      ),
+                    if (signedIn &&
+                        root == StaffRoot.activity &&
+                        _scanStoreReady &&
+                        _offlineGateway != null) ...[
+                      const SizedBox(height: 16),
+                      const Text(
+                        'Offline evidence — synthetic only',
+                        style: TextStyle(fontSize: 20),
+                      ),
+                      Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          'Locally queued: ${_offlineCounts.queued} • '
+                          'Submitted for review: ${_offlineCounts.submitted} • '
+                          'Blocked: ${_offlineCounts.blocked}',
+                          key: const Key('offline-queue-counts'),
+                        ),
+                      ),
+                      const Text(
+                        'These are local account counts, not official attendance or completion.',
+                      ),
+                      if (_offlinePreparation != null && !_offlineMode)
+                        OutlinedButton(
+                          onPressed: _scanBusy || _busy || _hasUnresolvedScans
+                              ? null
+                              : _enterOffline,
+                          child: const Text('Enter offline capture mode'),
+                        ),
+                      if (_offlineMode && _offlinePreparation != null) ...[
+                        Text('OFFLINE MODE — ${_offlinePreparation!.title}'),
+                        Text(
+                          'Preparation expires: ${manilaTime(_offlinePreparation!.expires)}',
+                        ),
+                        const Text(
+                          'Saved claims are unverified until manager review.',
+                        ),
+                        for (final checkpoint
+                            in _offlinePreparation!.checkpoints)
+                          ListTile(
+                            title: Text(checkpoint.label),
+                            subtitle: Text(
+                              '${checkpoint.direction} • ${manilaTime(checkpoint.opens)} – ${manilaTime(checkpoint.closes)}',
+                            ),
+                            selected: _offlineCheckpoint?.id == checkpoint.id,
+                            trailing: _offlineCheckpoint?.id == checkpoint.id
+                                ? const Icon(Icons.check_circle)
+                                : const Icon(Icons.circle_outlined),
+                            onTap: _scanBusy
+                                ? null
+                                : () => setState(
+                                    () => _offlineCheckpoint = checkpoint,
+                                  ),
+                          ),
+                        if (_offlineCheckpoint != null && !_canCaptureOffline)
+                          const Text(
+                            'Capture is unavailable until the checkpoint and lease bounds are safely established.',
+                          ),
+                        FilledButton.icon(
+                          onPressed: _canCaptureOffline
+                              ? _startOfflineCapture
+                              : null,
+                          icon: const Icon(Icons.qr_code_scanner),
+                          label: const Text('Scan synthetic ID offline'),
+                        ),
+                        TextButton(
+                          onPressed: _exitOffline,
+                          child: const Text('Exit offline capture mode'),
+                        ),
+                      ],
+                      if (_offlineSyncGroups.isNotEmpty) ...[
+                        const Text(
+                          'Select a preparation to upload its queued claims.',
+                        ),
+                        DropdownButton<String>(
+                          key: const Key('offline-sync-preparation'),
+                          isExpanded: true,
+                          value: _syncPreparationId,
+                          hint: const Text('Select preparation to sync'),
+                          items: [
+                            for (final group in _offlineSyncGroups)
+                              DropdownMenuItem(
+                                value: group.id,
+                                child: Text(
+                                  '${group.title} • ${group.queued} queued\n${group.id}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                          onChanged: _scanBusy
+                              ? null
+                              : (id) => setState(() => _syncPreparationId = id),
+                        ),
+                      ],
+                      OutlinedButton(
+                        onPressed: _scanBusy || _syncPreparationId == null
+                            ? null
+                            : _syncOffline,
+                        child: const Text('Sync queued claims (online)'),
+                      ),
+                      TextButton(
+                        onPressed: _scanBusy
+                            ? null
+                            : () => _refreshScanRecords(_account!),
+                        child: const Text('Reload local evidence'),
+                      ),
+                      if (_preparations.isNotEmpty) ...[
+                        const Text('Preparation accounting — local and server'),
+                        DropdownButton<String>(
+                          key: const Key('offline-status-preparation'),
+                          isExpanded: true,
+                          value: _statusPreparationId,
+                          hint: const Text('Select preparation for status'),
+                          items: [
+                            for (final item in _preparations)
+                              DropdownMenuItem(
+                                value: item.preparation.id,
+                                child: Text(
+                                  '${item.preparation.title}\n${item.preparation.id}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                          onChanged: _scanBusy
+                              ? null
+                              : (id) => setState(() {
+                                  _statusPreparationId = id;
+                                  _preparationStatus = null;
+                                }),
+                        ),
+                        Wrap(
+                          children: [
+                            TextButton(
+                              onPressed: _scanBusy || _preparationOffset == 0
+                                  ? null
+                                  : () => _pagePreparations(
+                                      _preparationOffset - 10,
+                                    ),
+                              child: const Text('Previous preparations'),
+                            ),
+                            TextButton(
+                              onPressed: _scanBusy || _preparations.length < 10
+                                  ? null
+                                  : () => _pagePreparations(
+                                      _preparationOffset + 10,
+                                    ),
+                              child: const Text('Next preparations'),
+                            ),
+                          ],
+                        ),
+                        if (_selectedPreparation case final item?) ...[
+                          Text(
+                            'Local: ${item.counts.queued} queued, '
+                            '${item.counts.blocked} blocked, ${item.counts.submitted} submitted',
+                          ),
+                          if (item.intent != null)
+                            Text(
+                              'Saved declaration: ${item.intent} acknowledged claims',
+                            ),
+                          if (item.intent != null && item.accounting == null)
+                            const Text(
+                              'Completion unconfirmed — capture stopped.',
+                            ),
+                          if (item.accounting != null)
+                            Text(
+                              'Retained server accounting: ${item.accounting!.disposition}; '
+                              '${item.accounting!.uploaded} uploaded',
+                            ),
+                          if (item.accounting != null &&
+                              item.accounting!.declared !=
+                                  item.counts.submitted)
+                            const Text(
+                              'Accounting differs from local evidence. Contact support.',
+                            ),
+                          if (_preparationStatus case final status?)
+                            Text(
+                              'Server: ${status.eventState}; ${status.uploaded} durable claims; '
+                              '${status.accounting?.disposition ?? "unaccounted"}'
+                              '${status.sealedAt != null ? " — sealed" : ""}',
+                            ),
+                          OutlinedButton(
+                            onPressed: _scanBusy
+                                ? null
+                                : _checkPreparationStatus,
+                            child: const Text('Check server status (online)'),
+                          ),
+                          OutlinedButton(
+                            onPressed: _scanBusy || !_mayComplete
+                                ? null
+                                : _completeSelectedPreparation,
+                            child: Text(
+                              item.intent == null
+                                  ? 'Complete preparation (online)'
+                                  : 'Retry saved declaration (online)',
+                            ),
+                          ),
+                        ],
+                      ],
+                      if (_offlineRecords.isNotEmpty) ...[
+                        Text(
+                          'Offline claims ${_offlineOffset + 1}–'
+                          '${_offlineOffset + _offlineRecords.length} of $_offlineTotal '
+                          '(blocked first)',
+                        ),
+                        for (final claim in _offlineRecords)
+                          _offlineRecordCard(claim),
+                        Row(
+                          children: [
+                            TextButton(
+                              onPressed: _scanBusy || _offlineOffset == 0
+                                  ? null
+                                  : () => _pageOfflineRecords(
+                                      _offlineOffset - 10,
+                                    ),
+                              child: const Text('Previous claims'),
+                            ),
+                            TextButton(
+                              onPressed:
+                                  _scanBusy ||
+                                      _offlineOffset + 10 >= _offlineTotal
+                                  ? null
+                                  : () => _pageOfflineRecords(
+                                      _offlineOffset + 10,
+                                    ),
+                              child: const Text('Next claims'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                    if (signedIn &&
+                        root != StaffRoot.settings &&
+                        _scanStoreError != null)
+                      Text(
+                        _scanStoreError!,
+                        key: const Key('scan-store-error'),
+                      ),
+                    if (signedIn &&
+                        root != StaffRoot.settings &&
+                        widget.scanGateway != null &&
+                        !_scanStoreReady &&
+                        _scanStoreError == null)
+                      const Text('Opening encrypted attendance storage…'),
+                    if (signedIn &&
+                        root == StaffRoot.activity &&
+                        _hasUnresolvedScans)
+                      const Text(
+                        'Retry the pending attempt before scanning another ID. Blocked conflicts remain saved for support; only unrelated captures may continue.',
+                      ),
+                    if (signedIn &&
+                        root == StaffRoot.activity &&
+                        _scanStoreReady &&
+                        _scanRecords.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      const Text(
+                        'Recent scan attempts',
+                        style: TextStyle(fontSize: 20),
+                      ),
+                      for (final record in _scanRecords)
+                        _scanRecordCard(record),
+                    ],
+                    if (signedIn &&
+                        root == StaffRoot.activity &&
+                        _scanStoreReady &&
+                        _scanRecords.isEmpty)
+                      const Text('No recent scan attempts for this account.'),
                   ],
                 ),
-              ],
-            ],
-            if (signedIn && _scanStoreError != null)
-              Text(_scanStoreError!, key: const Key('scan-store-error')),
-            if (signedIn &&
-                widget.scanGateway != null &&
-                !_scanStoreReady &&
-                _scanStoreError == null)
-              const Text('Opening encrypted attendance storage…'),
-            if (signedIn && _hasUnresolvedScans)
-              const Text(
-                'Retry the pending attempt before scanning another ID. Blocked conflicts remain saved for support; only unrelated captures may continue.',
               ),
-            if (signedIn && _scanStoreReady && _scanRecords.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              const Text(
-                'Recent scan attempts',
-                style: TextStyle(fontSize: 20),
-              ),
-              for (final record in _scanRecords) _scanRecordCard(record),
-            ],
+            ),
           ],
         ),
       ),

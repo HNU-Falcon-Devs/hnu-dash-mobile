@@ -11,6 +11,7 @@ import 'package:hnu_dash_mobile/offline_v2.dart';
 import 'package:hnu_dash_mobile/offline_v2_gateway.dart';
 import 'package:hnu_dash_mobile/scan_ingestion.dart';
 import 'package:hnu_dash_mobile/secure_attendance_store.dart';
+import 'package:hnu_dash_mobile/staff_workspace.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as path;
@@ -117,6 +118,30 @@ V2AssignedEvent assignedDetail({String state = 'DRAFT', bool exists = false}) {
     staffA,
     expected: V2AssignedEvent.parse(item, staffA),
   );
+}
+
+class EntryStaffGateway extends SupabaseStaffGateway {
+  EntryStaffGateway(super.client);
+
+  Completer<List<StaffEvent>>? pendingLegacy;
+
+  @override
+  String? get account => staffA;
+
+  @override
+  Stream<String?> get authChanges => const Stream<String?>.empty();
+
+  @override
+  Future<StaffScanSession?> currentStaffSession() async =>
+      const StaffScanSession(staffUserId: staffA, accessToken: 'owner-token');
+
+  @override
+  Future<List<StaffEvent>> events() async {
+    if (pendingLegacy != null) return pendingLegacy!.future;
+    return [
+      StaffEvent('legacy-event', 'Legacy assembly', issued, issued, 'DRAFT'),
+    ];
+  }
 }
 
 class FakeClock {
@@ -940,6 +965,101 @@ void main() {
       expect(opens, 3);
     });
 
+    test(
+      'detached held upload retains attempt and permits exact reentry',
+      () async {
+        await prepare();
+        start();
+        final claim = await capture();
+        controller.stop();
+        await store.close();
+        final gateway = SupabaseStaffScanGateway.test(
+          currentStaffId: () => owner,
+          currentSession: () async =>
+              StaffScanSession(staffUserId: owner, accessToken: 'owner-token'),
+          ingest: (_, _) async => throw StateError('unexpected legacy RPC'),
+          v2Rpc: backend.call,
+          openStore: (staff) => open(staff: staff),
+        );
+        addTearDown(gateway.close);
+        await gateway.openForAccount(staffA);
+        final first = gateway.openV2Workspace(() => foreground);
+        first.selectSaved(preparationV2);
+        backend.state = 'SYNCING';
+        backend.submitStarted = Completer<void>();
+        backend.releaseSubmit = Completer<void>();
+        final pending = first.sync();
+        final pendingFailure = expectLater(pending, throwsStateError);
+        await backend.submitStarted!.future;
+        expect(first.counts!.attempted, 1);
+        await expectLater(
+          gateway.capture(
+            eventId: eventId,
+            checkpointId: checkpointId,
+            studentId: 'SYNTHETIC-LEASE',
+          ),
+          throwsStateError,
+        );
+        gateway.releaseV2Workspace(first);
+        expect(first.accountAvailable, isFalse);
+        final recovery = gateway.openV2Workspace(() => foreground);
+        recovery.selectSaved(preparationV2);
+        expect(recovery.counts!.attempted, 1);
+        gateway.releaseV2Workspace(first); // Stale release cannot clear it.
+        backend.releaseSubmit!.complete();
+        await pendingFailure;
+        expect(recovery.counts!.attempted, 1);
+        backend.submitStarted = null;
+        await recovery.sync();
+        expect(recovery.counts!.submitted, 1);
+        expect(backend.sent, [claim.parameters, claim.parameters]);
+        gateway.releaseV2Workspace(recovery);
+      },
+    );
+
+    test('account switch fences a late policy 2 upload response', () async {
+      await prepare();
+      start();
+      final claim = await capture();
+      controller.stop();
+      await store.close();
+      final gateway = SupabaseStaffScanGateway.test(
+        currentStaffId: () => owner,
+        currentSession: () async =>
+            StaffScanSession(staffUserId: owner, accessToken: 'owner-token'),
+        ingest: (_, _) async => throw StateError('unexpected legacy RPC'),
+        v2Rpc: backend.call,
+        openStore: (staff) => open(staff: staff),
+      );
+      addTearDown(gateway.close);
+      await gateway.openForAccount(staffA);
+      final first = gateway.openV2Workspace(() => foreground);
+      first.selectSaved(preparationV2);
+      backend.state = 'SYNCING';
+      backend.submitStarted = Completer<void>();
+      backend.releaseSubmit = Completer<void>();
+      final pendingFailure = expectLater(first.sync(), throwsStateError);
+      await backend.submitStarted!.future;
+      owner = staffB;
+      await gateway.openForAccount(staffB);
+      expect(first.accountAvailable, isFalse);
+      final other = gateway.openV2Workspace(() => foreground);
+      expect(other.savedPreparations, isEmpty);
+      gateway.releaseV2Workspace(other);
+      backend.releaseSubmit!.complete();
+      await pendingFailure;
+      owner = staffA;
+      await gateway.openForAccount(staffA);
+      final recovered = gateway.openV2Workspace(() => foreground);
+      recovered.selectSaved(preparationV2);
+      expect(recovered.counts!.attempted, 1);
+      backend.submitStarted = null;
+      await recovered.sync();
+      expect(recovered.counts!.submitted, 1);
+      expect(backend.sent, [claim.parameters, claim.parameters]);
+      gateway.releaseV2Workspace(recovered);
+    });
+
     test('original request is durable before dispatch; capture is local even online', () async {
       backend.beforePrepare = (params) {
         final request = store.reserveV2Request(scope, observation(9000));
@@ -1078,6 +1198,35 @@ void main() {
     );
 
     test(
+      'recovery-only replays attempted claim without admitting queued claim',
+      () async {
+        await prepare();
+        start();
+        final attempted = await capture();
+        final queued = await capture(id: 'SYNTHETIC-SECOND', qr: 3604200);
+        controller.stop();
+        backend.state = 'SYNCING';
+        backend.loseSubmit = true;
+        await expectLater(controller.sync(), throwsA(isA<TimeoutException>()));
+        expect(controller.counts!.attempted, 1);
+        expect(controller.counts!.queued, 1);
+
+        await controller.sync(recoveryOnly: true);
+        expect(backend.sent, [attempted.parameters, attempted.parameters]);
+        expect(controller.counts!.submitted, 1);
+        expect(controller.counts!.queued, 1);
+        expect(
+          store.unresolvedV2Claims(preparationV2).single.payload,
+          queued.payload,
+        );
+
+        await controller.sync();
+        expect(backend.sent.last, queued.parameters);
+        expect(controller.counts!.submitted, 2);
+      },
+    );
+
+    test(
       'lost acknowledgement retries exact payload after seal, not unsent claim',
       () async {
         await prepare();
@@ -1093,7 +1242,7 @@ void main() {
         expect(controller.counts!.attempted, 1);
         expect(controller.counts!.queued, 1);
         backend.sealed = true;
-        await expectLater(controller.sync(), throwsStateError);
+        await controller.sync();
         expect(backend.sent, [first.parameters, first.parameters]);
         expect(controller.counts!.submitted, 1);
         expect(
@@ -1462,6 +1611,273 @@ void main() {
       },
     );
 
+    testWidgets('Events discovers assignments; Activity retains recovery', (
+      tester,
+    ) async {
+      await prepare();
+      start();
+      final original = await capture();
+      controller.stop();
+      final requests = <String>[];
+      var denyDiscovery = false;
+      final item = {
+        ...assignedItem(
+          event: '92000000-0000-4000-8000-000000000099',
+          assignment: '93000000-0000-4000-8000-000000000099',
+        ),
+        'organization_id': '91000000-0000-4000-8000-000000000099',
+        'title': 'Registered assembly',
+      };
+      final transport = MockClient((request) async {
+        final name = request.url.path.split('/').last;
+        requests.add(name);
+        expect(request.headers['authorization'], 'Bearer owner-token');
+        if (name == 'list_assigned_events_v2' && denyDiscovery) {
+          return http.Response(
+            '{"code":"42501","message":"Denied","details":null,"hint":null}',
+            403,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        }
+        final Object response = switch (name) {
+          'my_account_identity' => {
+            'user_id': staffA,
+            'verified_email': 'officer@hnu.edu.ph',
+            'student': null,
+            'organization_roles': [
+              {'organization_id': organization, 'role': 'staff'},
+            ],
+            'platform_admin': false,
+          },
+          'list_assigned_events_v2' => {
+            'policy_version': 2,
+            'items': [item],
+            'total': 1,
+          },
+          'get_assigned_event_v2' => {
+            ...item,
+            'checkpoints': scope.checkpoints.map((c) => c.toJson()).toList(),
+          },
+          _ => throw StateError('Unexpected RPC'),
+        };
+        return http.Response(
+          jsonEncode(response),
+          200,
+          headers: {'content-type': 'application/json'},
+          request: request,
+        );
+      });
+      // The injected bearer/session does not use GoTrue refresh. Keep the
+      // SDK's real JSON-isolate lifecycle outside the fake widget clock.
+      late final SupabaseClient client;
+      await tester.runAsync(() async {
+        client = SupabaseClient(
+          'https://project.example',
+          'sb_publishable_synthetic_test',
+          authOptions: const AuthClientOptions(autoRefreshToken: false),
+          accessToken: () async => 'other-token',
+          httpClient: transport,
+        );
+      });
+      final gateway = EntryStaffGateway(client);
+      final scanner = SupabaseStaffScanGateway.test(
+        currentStaffId: () => staffA,
+        currentSession: gateway.currentStaffSession,
+        ingest: (_, _) async => throw StateError('Unexpected legacy RPC'),
+        v2Rpc: backend.call,
+        openStore: (_) async => store,
+      );
+      tester.view.physicalSize = const Size(1000, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      try {
+        final home = StaffWorkspace(gateway: gateway, scanGateway: scanner);
+        await tester.pumpWidget(MaterialApp(home: home));
+        await tester.pumpAndSettle();
+        expect(requests, ['my_account_identity']);
+        expect(find.text('officer@hnu.edu.ph'), findsOneWidget);
+        expect(find.text('Legacy assembly'), findsOneWidget);
+        await tester.tap(find.text('Open offline-first assigned events'));
+        await tester.pumpAndSettle();
+        expect(find.text('Registered assembly'), findsOneWidget);
+        await tester.tap(find.text('Registered assembly'));
+        await tester.pumpAndSettle();
+        expect(find.text('Prepare online'), findsOneWidget);
+        expect(backend.calls, [V2Rpc.prepare]);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        denyDiscovery = true;
+        await tester.tap(find.byKey(const Key('root-activity')));
+        await tester.pumpAndSettle();
+        final lists = requests.where((r) => r == 'list_assigned_events_v2');
+        expect(lists.length, 1);
+        gateway.pendingLegacy = Completer<List<StaffEvent>>();
+        final binding = tester.binding;
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pump();
+        await tester.tap(find.text('Policy 2 assigned events and recovery'));
+        await tester.pumpAndSettle();
+        gateway.pendingLegacy!.completeError(StateError('Legacy unavailable'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('server denied access'), findsOneWidget);
+        await tester.tap(find.text('Synthetic assembly'));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Original unresolved evidence'),
+          findsOneWidget,
+        );
+        expect(backend.calls, [V2Rpc.prepare]);
+        expect(
+          store.unresolvedV2Claims(preparationV2).single.payload,
+          original.payload,
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        final pending = gateway.pendingLegacy;
+        if (pending != null && !pending.isCompleted) {
+          pending.complete([]);
+        }
+        await tester.pump();
+        await scanner.close();
+        await tester.runAsync(client.dispose);
+        transport.close();
+      }
+    });
+
+    testWidgets('collecting requires explicit stop before voluntary Back', (
+      tester,
+    ) async {
+      await prepare();
+      start();
+      final discovery = V2Discovery(
+        owner: staffA,
+        available: () => controller.accountAvailable,
+        session: () async => const StaffScanSession(
+          staffUserId: staffA,
+          accessToken: 'owner-token',
+        ),
+        rpc: (_, _, _) async => {'policy_version': 2, 'items': [], 'total': 0},
+      );
+      tester.view.physicalSize = const Size(1000, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.of(context).push<bool>(
+                  MaterialPageRoute(
+                    builder: (_) => EntryV2Workspace(
+                      controller: controller,
+                      discovery: discovery,
+                      accountChanges: const Stream<String?>.empty(),
+                    ),
+                  ),
+                ),
+                child: const Text('Open policy 2'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open policy 2'));
+      await tester.pumpAndSettle();
+      expect(find.text('Stop collecting'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Stop collecting'), findsOneWidget);
+      expect(
+        find.textContaining('Stop collecting before leaving'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Stop collecting'));
+      await tester.pumpAndSettle();
+      expect(controller.collecting, isFalse);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Open policy 2'), findsOneWidget);
+      expect(backend.sent, isEmpty);
+    });
+
+    testWidgets('pending operation permits explicit bounded leave', (
+      tester,
+    ) async {
+      await prepare();
+      start();
+      final claim = await capture();
+      controller.stop();
+      backend.state = 'SYNCING';
+      backend.submitStarted = Completer<void>();
+      backend.releaseSubmit = Completer<void>(); // Held transport.
+      final discovery = V2Discovery(
+        owner: staffA,
+        available: () => controller.accountAvailable,
+        session: () async => const StaffScanSession(
+          staffUserId: staffA,
+          accessToken: 'owner-token',
+        ),
+        rpc: (_, _, _) async => {'policy_version': 2, 'items': [], 'total': 0},
+      );
+      tester.view.physicalSize = const Size(1000, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.of(context).push<bool>(
+                  MaterialPageRoute(
+                    builder: (_) => EntryV2Workspace(
+                      controller: controller,
+                      discovery: discovery,
+                      accountChanges: const Stream<String?>.empty(),
+                    ),
+                  ),
+                ),
+                child: const Text('Open policy 2'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open policy 2'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Synthetic assembly'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Check server status'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Synchronize selected preparation'));
+      await tester.pump();
+      expect(backend.submitStarted!.isCompleted, isTrue);
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Leave pending operation?'), findsOneWidget);
+      await tester.tap(find.text('Leave and retain evidence'));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Open policy 2'), findsOneWidget);
+      expect(controller.accountAvailable, isFalse);
+      expect(
+        store.unresolvedV2Claims(preparationV2).single.payload,
+        claim.payload,
+      );
+      expect(store.v2Counts(preparationV2).attempted, 1);
+      // The response is still held. No timeout or settlement was inferred.
+      controller = bind();
+      controller.selectSaved(preparationV2);
+      expect(controller.counts!.attempted, 1);
+      backend.releaseSubmit!.complete();
+      await tester.pumpAndSettle();
+      expect(controller.counts!.attempted, 1);
+      expect(backend.sent, [claim.parameters]);
+    });
+
     testWidgets(
       'ordinary saved recovery does not wait for unavailable discovery',
       (tester) async {
@@ -1562,6 +1978,80 @@ void main() {
       },
     );
 
+    testWidgets(
+      'new uploads wait for verified SYNCING and recheck at dispatch',
+      (tester) async {
+        await prepare();
+        start();
+        final claim = await capture();
+        controller.stop();
+        final discovery = V2Discovery(
+          owner: staffA,
+          available: () => controller.accountAvailable,
+          session: () async => const StaffScanSession(
+            staffUserId: staffA,
+            accessToken: 'owner-token',
+          ),
+          rpc: (_, _, _) async => {
+            'policy_version': 2,
+            'items': [],
+            'total': 0,
+          },
+        );
+        tester.view.physicalSize = const Size(1000, 1600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: EntryV2Workspace(
+              controller: controller,
+              discovery: discovery,
+              accountChanges: const Stream<String?>.empty(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Synthetic assembly'));
+        await tester.pumpAndSettle();
+        Finder syncButton() => find.widgetWithText(
+          FilledButton,
+          'Synchronize selected preparation',
+        );
+        expect(tester.widget<FilledButton>(syncButton()).onPressed, isNull);
+        expect(find.textContaining('New uploads paused'), findsOneWidget);
+        expect(backend.sent, isEmpty);
+
+        Future<void> status() async {
+          await tester.tap(find.text('Check server status'));
+          await tester.pumpAndSettle();
+        }
+
+        await status(); // DRAFT
+        expect(tester.widget<FilledButton>(syncButton()).onPressed, isNull);
+        backend.state = 'OPEN';
+        await status();
+        expect(tester.widget<FilledButton>(syncButton()).onPressed, isNull);
+        backend.state = 'SYNCING';
+        await status();
+        expect(tester.widget<FilledButton>(syncButton()).onPressed, isNotNull);
+        expect(backend.sent, isEmpty); // Status refresh never uploads.
+
+        backend.state = 'FINALIZED';
+        backend.sealed = true;
+        backend.disposition = 'completed';
+        await tester.tap(syncButton());
+        await tester.pumpAndSettle();
+        expect(backend.sent, isEmpty);
+        expect(controller.counts!.queued, 1);
+        expect(
+          store.unresolvedV2Claims(preparationV2).single.payload,
+          claim.payload,
+        );
+        expect(tester.widget<FilledButton>(syncButton()).onPressed, isNull);
+      },
+    );
+
     testWidgets('recovery feedback distinguishes denied and ambiguous upload', (
       tester,
     ) async {
@@ -1601,13 +2091,19 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      Future<void> status() async {
+        await tester.tap(find.text('Check server status'));
+        await tester.pumpAndSettle();
+      }
+
       backend.denyStatus = true;
-      await sync();
+      await status();
       expect(find.textContaining('server denied access'), findsOneWidget);
       expect(controller.selected!.captureClosed, isTrue);
       expect(backend.sent, isEmpty);
       backend.denyStatus = false;
       backend.denySubmit = '55000';
+      await status();
       await sync();
       expect(
         find.textContaining('server lifecycle restriction'),
@@ -1615,11 +2111,13 @@ void main() {
       );
       expect(controller.counts!.queued, 1);
       backend.denySubmit = '42501';
+      await status();
       await sync();
       expect(find.textContaining('server denied access'), findsOneWidget);
       expect(controller.counts!.queued, 1);
       backend.denySubmit = null;
       backend.loseSubmit = true;
+      await status();
       await sync();
       expect(
         find.textContaining('server outcome may be unknown'),
@@ -1632,16 +2130,19 @@ void main() {
       );
       expect(find.textContaining('synthetic denial'), findsNothing);
       backend.denySubmit = '42501';
-      await sync();
+      await tester.tap(find.text('Recover original attempted uploads'));
+      await tester.pumpAndSettle();
       expect(find.textContaining('server denied access'), findsOneWidget);
       expect(controller.counts!.attempted, 1);
       backend.denySubmit = null;
       backend.malformedAck = true;
-      await sync();
+      await tester.tap(find.text('Recover original attempted uploads'));
+      await tester.pumpAndSettle();
       expect(find.textContaining('could not be validated'), findsOneWidget);
       expect(controller.counts!.attempted, 1);
       backend.malformedAck = false;
-      await sync();
+      await tester.tap(find.text('Recover original attempted uploads'));
+      await tester.pumpAndSettle();
       expect(controller.counts!.submitted, 1);
       expect(backend.sent, List.filled(6, claim.parameters));
       expect(
@@ -1714,6 +2215,7 @@ void main() {
       );
       expect(controller.selected!.captureClosed, isTrue);
       backend.state = 'SYNCING';
+      await status();
       backend.submitStarted = Completer<void>();
       backend.releaseSubmit = Completer<void>();
       backend.loseSubmit = true;
@@ -1743,7 +2245,7 @@ void main() {
       backend.submitStarted = Completer<void>();
       backend.releaseSubmit = Completer<void>();
       backend.loseSubmit = true;
-      await tester.tap(find.text('Synchronize selected preparation'));
+      await tester.tap(find.text('Recover original attempted uploads'));
       await tester.pump();
       expect(backend.submitStarted!.isCompleted, isTrue);
       owner = staffB;
@@ -1784,7 +2286,7 @@ void main() {
         find.textContaining('Original upload acknowledgement is unconfirmed'),
         findsOneWidget,
       );
-      await tester.tap(find.text('Synchronize selected preparation'));
+      await tester.tap(find.text('Recover original attempted uploads'));
       await tester.pumpAndSettle();
       expect(controller.counts!.submitted, 1);
       expect(backend.sent, List.filled(3, claim.parameters));

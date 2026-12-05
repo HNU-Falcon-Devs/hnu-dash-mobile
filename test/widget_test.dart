@@ -263,6 +263,58 @@ void main() {
     expect(find.text('Scan Student ID'), findsNothing);
   });
 
+  testWidgets('idle root Back returns to Events without starting work', (
+    tester,
+  ) async {
+    final gateway = FakeGateway('staff-a')..assigned = [sampleEvent];
+    addTearDown(gateway.close);
+    await tester.pumpWidget(buildApp(gateway));
+    await tester.pumpAndSettle();
+    expect(find.text('Assigned events'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('root-activity')));
+    await tester.pumpAndSettle();
+    expect(find.text('Assigned events'), findsNothing);
+    expect(
+      find.text('No recent scan attempts for this account.'),
+      findsNothing,
+    );
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Assigned events'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('root-settings')));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Appearance'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Assigned events'), findsOneWidget);
+    expect(gateway.account, 'staff-a');
+  });
+
+  testWidgets('expanded rail keeps the same account-bound destinations', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = FakeGateway('staff-a')..assigned = [sampleEvent];
+    addTearDown(gateway.close);
+    await tester.pumpWidget(buildApp(gateway));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<NavigationRail>(find.byType(NavigationRail)).extended,
+      isTrue,
+    );
+    expect(find.byType(NavigationBar), findsNothing);
+    await tester.tap(find.byKey(const Key('root-activity')));
+    await tester.pumpAndSettle();
+    expect(find.text('Assigned events'), findsNothing);
+    await tester.tap(find.byKey(const Key('root-settings')));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Appearance'), findsOneWidget);
+    expect(gateway.account, 'staff-a');
+  });
+
   testWidgets('confirmation masks the ID and submits only after consent', (
     tester,
   ) async {
@@ -295,6 +347,8 @@ void main() {
     expect(scanGateway.captures.single['eventId'], 'event-1');
     expect(scanGateway.captures.single['checkpointId'], 'checkpoint-1');
     expect(find.textContaining('not finalized attendance'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('root-activity')));
+    await tester.pumpAndSettle();
     expect(find.textContaining('ACCEPTED'), findsOneWidget);
   });
 
@@ -344,13 +398,14 @@ void main() {
     addTearDown(gateway.close);
     await tester.pumpWidget(buildApp(gateway, scanGateway: scanGateway));
     await tester.pumpAndSettle();
-    expect(find.text('Retry'), findsOneWidget);
     await tester.tap(find.text('BSIT Assembly'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Entrance'));
     await tester.pumpAndSettle();
 
     expect(find.text('Scan Student ID'), findsNothing);
+    await tester.tap(find.byKey(const Key('root-activity')));
+    await tester.pumpAndSettle();
     expect(find.text('Retry'), findsOneWidget);
     await tester.tap(find.text('Retry'));
     await tester.pumpAndSettle();
@@ -428,11 +483,15 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('BSIT Assembly'));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('root-activity')));
+    await tester.pumpAndSettle();
     expect(find.textContaining('••••1111'), findsOneWidget);
 
     gateway.setAccount('staff-b');
     await tester.pumpAndSettle();
     expect(find.textContaining('••••1111'), findsNothing);
+    await tester.tap(find.byKey(const Key('root-activity')));
+    await tester.pumpAndSettle();
     expect(find.textContaining('••••2222'), findsOneWidget);
     expect(scanGateway.openedAccounts, ['staff-a', 'staff-b']);
   });
@@ -458,6 +517,8 @@ void main() {
     gateway.setAccount('staff-b');
     await tester.pumpAndSettle();
     expect(find.text('BSIT Assembly'), findsNothing);
+    await tester.tap(find.byKey(const Key('root-settings')));
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.text('Sign out'));
     await tester.pumpAndSettle();
     expect(find.text('Staff sign-in'), findsOneWidget);
