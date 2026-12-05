@@ -1239,14 +1239,17 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         gateway is! SupabaseStaffGateway ||
         scanGateway is! SupabaseStaffScanGateway ||
         !_scanStoreReady ||
-        _busy ||
         _scanBusy ||
         _offlineMode ||
         !_foreground ||
         gateway.account != account) {
       return;
     }
+    // A pending legacy list/detail read must not delay successor recovery.
+    // Fence its presentation continuation before acquiring the route lease.
+    _epoch++;
     setState(() {
+      _busy = false;
       _scanBusy = true;
       _scanMessage = null;
     });
@@ -1650,10 +1653,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                             widget.scanGateway is SupabaseStaffScanGateway)
                           FilledButton(
                             onPressed:
-                                _scanStoreReady &&
-                                    !_busy &&
-                                    !_scanBusy &&
-                                    _foreground
+                                _scanStoreReady && !_scanBusy && _foreground
                                 ? _openV2Assignments
                                 : null,
                             child: const Text(
@@ -1692,10 +1692,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                           widget.scanGateway is SupabaseStaffScanGateway)
                         OutlinedButton(
                           onPressed:
-                              _scanStoreReady &&
-                                  !_busy &&
-                                  !_scanBusy &&
-                                  _foreground
+                              _scanStoreReady && !_scanBusy && _foreground
                               ? _openV2Assignments
                               : null,
                           child: const Text(

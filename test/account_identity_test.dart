@@ -99,7 +99,7 @@ void main() {
     );
     final result = read();
     final assertion = expectLater(result, throwsStateError);
-    await dispatched.future;
+    await dispatched.future.timeout(const Duration(seconds: 5));
     current = false;
     release.complete();
     await assertion;

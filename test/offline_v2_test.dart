@@ -123,6 +123,8 @@ V2AssignedEvent assignedDetail({String state = 'DRAFT', bool exists = false}) {
 class EntryStaffGateway extends SupabaseStaffGateway {
   EntryStaffGateway(super.client);
 
+  Completer<List<StaffEvent>>? pendingLegacy;
+
   @override
   String? get account => staffA;
 
@@ -134,9 +136,12 @@ class EntryStaffGateway extends SupabaseStaffGateway {
       const StaffScanSession(staffUserId: staffA, accessToken: 'owner-token');
 
   @override
-  Future<List<StaffEvent>> events() async => [
-    StaffEvent('legacy-event', 'Legacy assembly', issued, issued, 'DRAFT'),
-  ];
+  Future<List<StaffEvent>> events() async {
+    if (pendingLegacy != null) return pendingLegacy!.future;
+    return [
+      StaffEvent('legacy-event', 'Legacy assembly', issued, issued, 'DRAFT'),
+    ];
+  }
 }
 
 class FakeClock {
@@ -1704,7 +1709,13 @@ void main() {
       await tester.tap(find.byKey(const Key('root-activity')));
       await tester.pumpAndSettle();
       expect(requests.where((r) => r == 'list_assigned_events_v2').length, 1);
+      gateway.pendingLegacy = Completer<List<StaffEvent>>();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
       await tester.tap(find.text('Policy 2 assigned events and recovery'));
+      await tester.pumpAndSettle();
+      gateway.pendingLegacy!.completeError(StateError('Legacy unavailable'));
       await tester.pumpAndSettle();
       expect(find.textContaining('server denied access'), findsOneWidget);
       await tester.tap(find.text('Synthetic assembly'));
