@@ -11,6 +11,7 @@ import 'package:hnu_dash_mobile/offline_v2.dart';
 import 'package:hnu_dash_mobile/offline_v2_gateway.dart';
 import 'package:hnu_dash_mobile/scan_ingestion.dart';
 import 'package:hnu_dash_mobile/secure_attendance_store.dart';
+import 'package:hnu_dash_mobile/staff_workspace.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as path;
@@ -117,6 +118,25 @@ V2AssignedEvent assignedDetail({String state = 'DRAFT', bool exists = false}) {
     staffA,
     expected: V2AssignedEvent.parse(item, staffA),
   );
+}
+
+class EntryStaffGateway extends SupabaseStaffGateway {
+  EntryStaffGateway(super.client);
+
+  @override
+  String? get account => staffA;
+
+  @override
+  Stream<String?> get authChanges => const Stream<String?>.empty();
+
+  @override
+  Future<StaffScanSession?> currentStaffSession() async =>
+      const StaffScanSession(staffUserId: staffA, accessToken: 'owner-token');
+
+  @override
+  Future<List<StaffEvent>> events() async => [
+    StaffEvent('legacy-event', 'Legacy assembly', issued, issued, 'DRAFT'),
+  ];
 }
 
 class FakeClock {
@@ -1585,6 +1605,121 @@ void main() {
         );
       },
     );
+
+    testWidgets('Events discovers assignments; Activity retains recovery', (
+      tester,
+    ) async {
+      await prepare();
+      start();
+      final original = await capture();
+      controller.stop();
+      final requests = <String>[];
+      var denyDiscovery = false;
+      final item = {
+        ...assignedItem(
+          event: '92000000-0000-4000-8000-000000000099',
+          assignment: '93000000-0000-4000-8000-000000000099',
+        ),
+        'organization_id': '91000000-0000-4000-8000-000000000099',
+        'title': 'Registered assembly',
+      };
+      final client = SupabaseClient(
+        'https://project.example',
+        'sb_publishable_synthetic_test',
+        accessToken: () async => 'other-token',
+        httpClient: MockClient((request) async {
+          final name = request.url.path.split('/').last;
+          requests.add(name);
+          expect(request.headers['authorization'], 'Bearer owner-token');
+          if (name == 'list_assigned_events_v2' && denyDiscovery) {
+            return http.Response(
+              '{"code":"42501","message":"Denied","details":null,"hint":null}',
+              403,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
+          final Object response = switch (name) {
+            'my_account_identity' => {
+              'user_id': staffA,
+              'verified_email': 'officer@hnu.edu.ph',
+              'student': null,
+              'organization_roles': [
+                {'organization_id': organization, 'role': 'staff'},
+              ],
+              'platform_admin': false,
+            },
+            'list_assigned_events_v2' => {
+              'policy_version': 2,
+              'items': [item],
+              'total': 1,
+            },
+            'get_assigned_event_v2' => {
+              ...item,
+              'checkpoints': scope.checkpoints.map((c) => c.toJson()).toList(),
+            },
+            _ => throw StateError('Unexpected RPC'),
+          };
+          return http.Response(
+            jsonEncode(response),
+            200,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        }),
+      );
+      addTearDown(client.dispose);
+      final gateway = EntryStaffGateway(client);
+      final scanner = SupabaseStaffScanGateway.test(
+        currentStaffId: () => staffA,
+        currentSession: gateway.currentStaffSession,
+        ingest: (_, _) async => throw StateError('Unexpected legacy RPC'),
+        v2Rpc: backend.call,
+        openStore: (_) async => store,
+      );
+      addTearDown(scanner.close);
+      tester.view.physicalSize = const Size(1000, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffWorkspace(gateway: gateway, scanGateway: scanner),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(requests, ['my_account_identity']);
+      expect(find.text('officer@hnu.edu.ph'), findsOneWidget);
+      expect(find.text('Legacy assembly'), findsOneWidget);
+      await tester.tap(find.text('Open offline-first assigned events'));
+      await tester.pumpAndSettle();
+      expect(find.text('Registered assembly'), findsOneWidget);
+      await tester.tap(find.text('Registered assembly'));
+      await tester.pumpAndSettle();
+      expect(find.text('Prepare online'), findsOneWidget);
+      expect(backend.calls, [V2Rpc.prepare]);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      denyDiscovery = true;
+      await tester.tap(find.byKey(const Key('root-activity')));
+      await tester.pumpAndSettle();
+      expect(requests.where((r) => r == 'list_assigned_events_v2').length, 1);
+      await tester.tap(find.text('Policy 2 assigned events and recovery'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('server denied access'), findsOneWidget);
+      await tester.tap(find.text('Synthetic assembly'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Original unresolved evidence'),
+        findsOneWidget,
+      );
+      expect(backend.calls, [V2Rpc.prepare]);
+      expect(
+        store.unresolvedV2Claims(preparationV2).single.payload,
+        original.payload,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
 
     testWidgets('collecting requires explicit stop before voluntary Back', (
       tester,

@@ -1239,6 +1239,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         gateway is! SupabaseStaffGateway ||
         scanGateway is! SupabaseStaffScanGateway ||
         !_scanStoreReady ||
+        _busy ||
         _scanBusy ||
         _offlineMode ||
         !_foreground ||
@@ -1645,21 +1646,25 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                           ),
                         ),
                       if (!_offlineMode) ...[
-                        ..._identityChildren(context),
                         if (widget.gateway is SupabaseStaffGateway &&
-                            widget.scanGateway is SupabaseStaffScanGateway) ...[
+                            widget.scanGateway is SupabaseStaffScanGateway)
                           FilledButton(
-                            onPressed: _scanStoreReady && !_scanBusy
+                            onPressed:
+                                _scanStoreReady &&
+                                    !_busy &&
+                                    !_scanBusy &&
+                                    _foreground
                                 ? _openV2Assignments
                                 : null,
                             child: const Text(
                               'Open offline-first assigned events',
                             ),
                           ),
+                        ..._identityChildren(context),
+                        if (widget.gateway is SupabaseStaffGateway)
                           const Text(
                             'Legacy collection remains available below.',
                           ),
-                        ],
                         Text(
                           'Assigned events',
                           style: Theme.of(context).textTheme.headlineSmall,
@@ -1686,7 +1691,11 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                       if (widget.gateway is SupabaseStaffGateway &&
                           widget.scanGateway is SupabaseStaffScanGateway)
                         OutlinedButton(
-                          onPressed: _scanStoreReady && !_scanBusy
+                          onPressed:
+                              _scanStoreReady &&
+                                  !_busy &&
+                                  !_scanBusy &&
+                                  _foreground
                               ? _openV2Assignments
                               : null,
                           child: const Text(

@@ -33,10 +33,7 @@ class IdentityGateway extends FakeGateway implements AccountIdentityGateway {
   final requests = <Completer<AccountIdentity>>[];
 
   @override
-  Future<AccountIdentity> accountIdentity(
-    String owner,
-    bool Function() current,
-  ) {
+  Future<AccountIdentity> accountIdentity(String owner, bool Function() current) {
     final request = Completer<AccountIdentity>();
     requests.add(request);
     return request.future;
@@ -52,29 +49,19 @@ void main() {
     expect(value.studentName, isNull);
     expect(value.affiliations.map((item) => item.organizationId), [orgA, orgB]);
     expect(value.affiliations.map((item) => item.role), ['staff', 'leader']);
+    final foreign = projection(ownerB, 'other@hnu.edu.ph');
+    expect(() => AccountIdentity.parse(foreign, ownerA), throwsFormatException);
+    final unverified = projection(ownerA, 'officer@hnu.edu.ph');
+    unverified['verified_email'] = null;
     expect(
-      () => AccountIdentity.parse(
-        projection(ownerB, 'other@hnu.edu.ph'),
-        ownerA,
-      ),
+      () => AccountIdentity.parse(unverified, ownerA),
       throwsFormatException,
     );
-    expect(
-      () => AccountIdentity.parse({
-        ...projection(ownerA, 'officer@hnu.edu.ph'),
-        'verified_email': null,
-      }, ownerA),
-      throwsFormatException,
-    );
-    expect(
-      () => AccountIdentity.parse({
-        ...projection(ownerA, 'officer@hnu.edu.ph'),
-        'organization_roles': [
-          {'organization_id': orgA, 'role': 'admin'},
-        ],
-      }, ownerA),
-      throwsFormatException,
-    );
+    final invalid = projection(ownerA, 'officer@hnu.edu.ph');
+    invalid['organization_roles'] = [
+      {'organization_id': orgA, 'role': 'admin'},
+    ];
+    expect(() => AccountIdentity.parse(invalid, ownerA), throwsFormatException);
   });
 
   test('account projection pins bearer and discards late response', () async {
@@ -159,7 +146,6 @@ void main() {
       find.textContaining('Online account context unavailable'),
       findsOneWidget,
     );
-    await tester.scrollUntilVisible(find.text('BSIT Assembly'), 100);
     expect(find.text('BSIT Assembly'), findsOneWidget);
   });
 }

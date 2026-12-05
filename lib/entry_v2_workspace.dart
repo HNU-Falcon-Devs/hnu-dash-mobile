@@ -432,6 +432,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       final saved = controller.selected;
       final counts = controller.counts;
       final collecting = controller.collecting;
+      final organizations = _events.map((e) => e.organizationId).toSet();
       final currentStatus =
           saved != null && _verifiedPreparationId == saved.preparation.id
           ? _verifiedStatus
@@ -474,20 +475,17 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                   ),
                 if (_discovered && _events.isEmpty)
                   const Text('No registered policy 2 assignments.'),
-                for (final organization in _events
-                    .map((event) => event.organizationId)
-                    .toSet()) ...[
+                for (final organization in organizations) ...[
                   Text('Organization $organization'),
-                  for (final event in _events.where(
-                    (event) => event.organizationId == organization,
-                  ))
-                    Card(
-                      child: ListTile(
-                        title: Text(event.title),
-                        subtitle: Text('Server state: ${event.state}'),
-                        onTap: _busy ? null : () => _open(event),
+                  for (final event in _events)
+                    if (event.organizationId == organization)
+                      Card(
+                        child: ListTile(
+                          title: Text(event.title),
+                          subtitle: Text('Server state: ${event.state}'),
+                          onTap: _busy ? null : () => _open(event),
+                        ),
                       ),
-                    ),
                 ],
                 const Text('Saved encrypted preparations — this account only'),
                 for (final preparation in controller.savedPreparations)
