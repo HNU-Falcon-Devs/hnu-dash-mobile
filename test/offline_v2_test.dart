@@ -1712,10 +1712,7 @@ void main() {
         expect(find.text('Engineering'), findsOneWidget);
         expect(find.text('officer@hnu.edu.ph'), findsOneWidget);
         expect(find.text('Legacy assembly'), findsOneWidget);
-        expect(
-          find.text('Open offline-first assigned events'),
-          findsOneWidget,
-        );
+        expect(find.text('Open offline-first assigned events'), findsOneWidget);
         await tester.tap(find.text('Student Council'));
         await tester.pumpAndSettle();
         expect(find.text('Registered assembly'), findsOneWidget);
@@ -2016,16 +2013,15 @@ void main() {
           staffUserId: staffA,
           accessToken: 'owner-token',
         ),
-        rpc: (name, _, _) async => name == 'list_assigned_events_v2'
-            ? {
-                'policy_version': 2,
-                'items': [item],
-                'total': 1,
-              }
-            : {
-                ...item,
-                'checkpoints': scope.checkpoints.map((c) => c.toJson()).toList(),
-              },
+        rpc: (name, _, _) async {
+          if (name == 'list_assigned_events_v2') {
+            return {'policy_version': 2, 'items': [item], 'total': 1};
+          }
+          return {
+            ...item,
+            'checkpoints': scope.checkpoints.map((c) => c.toJson()).toList(),
+          };
+        },
       );
       tester.view.physicalSize = const Size(1000, 1600);
       tester.view.devicePixelRatio = 1;

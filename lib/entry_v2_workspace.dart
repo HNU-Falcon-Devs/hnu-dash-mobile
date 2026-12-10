@@ -512,7 +512,9 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                       Card(
                         child: ListTile(
                           title: Text(event.title),
-                          subtitle: Text('Last discovery state: ${event.state}'),
+                          subtitle: Text(
+                            'Last discovery state: ${event.state}',
+                          ),
                           onTap: _busy ? null : () => _open(event),
                         ),
                       ),

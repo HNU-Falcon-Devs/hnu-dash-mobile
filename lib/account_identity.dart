@@ -72,7 +72,12 @@ class AccountIdentity {
         throw const FormatException('Invalid student context.');
       }
     }
-    return AccountIdentity._(email, name, List.unmodifiable(affiliations), const {});
+    return AccountIdentity._(
+      email,
+      name,
+      List.unmodifiable(affiliations),
+      const {},
+    );
   }
 }
 

@@ -64,76 +64,82 @@ void main() {
     expect(() => AccountIdentity.parse(bad, ownerA), throwsFormatException);
   });
 
-  test('organization labels use only requested IDs and pinned bearer', () async {
-    var calls = 0;
-    final client = SupabaseClient(
-      'https://project.example',
-      'sb_publishable_synthetic_test',
-      accessToken: () async => 'other-token',
-      httpClient: MockClient((request) async {
-        calls++;
-        expect(request.headers['authorization'], 'Bearer owner-token');
-        expect(request.url.path, '/rest/v1/organizations');
-        expect(request.url.queryParameters['select'], 'id,name');
-        expect(request.url.queryParameters['id'], contains(orgA));
-        expect(request.url.queryParameters['id'], contains(orgB));
-        return http.Response(
-          jsonEncode([
-            {'id': orgA, 'name': 'Engineering'},
-          ]),
-          200,
-          headers: {'content-type': 'application/json'},
-          request: request,
-        );
-      }),
-    );
-    addTearDown(client.dispose);
-    final names = await readOrganizationNames(
-      client: client,
-      ids: {orgA, orgB},
-      bearer: 'owner-token',
-      current: () => true,
-    );
-    expect(names, {orgA: 'Engineering'});
-    expect(organizationLabel(orgA, names), 'Engineering');
-    expect(organizationLabel(orgB, names), contains('unavailable'));
-    expect(calls, 1);
-  });
+  test(
+    'organization labels use only requested IDs and pinned bearer',
+    () async {
+      var calls = 0;
+      final client = SupabaseClient(
+        'https://project.example',
+        'sb_publishable_synthetic_test',
+        accessToken: () async => 'other-token',
+        httpClient: MockClient((request) async {
+          calls++;
+          expect(request.headers['authorization'], 'Bearer owner-token');
+          expect(request.url.path, '/rest/v1/organizations');
+          expect(request.url.queryParameters['select'], 'id,name');
+          expect(request.url.queryParameters['id'], contains(orgA));
+          expect(request.url.queryParameters['id'], contains(orgB));
+          return http.Response(
+            jsonEncode([
+              {'id': orgA, 'name': 'Engineering'},
+            ]),
+            200,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        }),
+      );
+      addTearDown(client.dispose);
+      final names = await readOrganizationNames(
+        client: client,
+        ids: {orgA, orgB},
+        bearer: 'owner-token',
+        current: () => true,
+      );
+      expect(names, {orgA: 'Engineering'});
+      expect(organizationLabel(orgA, names), 'Engineering');
+      expect(organizationLabel(orgB, names), contains('unavailable'));
+      expect(calls, 1);
+    },
+  );
 
-  test('late organization labels are rejected across account changes', () async {
-    final dispatched = Completer<void>();
-    final release = Completer<void>();
-    var current = true;
-    final client = SupabaseClient(
-      'https://project.example',
-      'sb_publishable_synthetic_test',
-      accessToken: () async => 'other-token',
-      httpClient: MockClient((request) async {
-        dispatched.complete();
-        await release.future;
-        return http.Response(
-          jsonEncode([
-            {'id': orgA, 'name': 'Old organization'},
-          ]),
-          200,
-          headers: {'content-type': 'application/json'},
-          request: request,
-        );
-      }),
-    );
-    addTearDown(client.dispose);
-    final read = readOrganizationNames(
-      client: client,
-      ids: {orgA},
-      bearer: 'owner-token',
-      current: () => current,
-    );
-    final assertion = expectLater(read, throwsStateError);
-    await dispatched.future.timeout(const Duration(seconds: 5));
-    current = false;
-    release.complete();
-    await assertion;
-  });
+  test(
+    'late organization labels are rejected across account changes',
+    () async {
+      final dispatched = Completer<void>();
+      final release = Completer<void>();
+      var current = true;
+      final client = SupabaseClient(
+        'https://project.example',
+        'sb_publishable_synthetic_test',
+        accessToken: () async => 'other-token',
+        httpClient: MockClient((request) async {
+          dispatched.complete();
+          await release.future;
+          return http.Response(
+            jsonEncode([
+              {'id': orgA, 'name': 'Old organization'},
+            ]),
+            200,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        }),
+      );
+      addTearDown(client.dispose);
+      final read = readOrganizationNames(
+        client: client,
+        ids: {orgA},
+        bearer: 'owner-token',
+        current: () => current,
+      );
+      final assertion = expectLater(read, throwsStateError);
+      await dispatched.future.timeout(const Duration(seconds: 5));
+      current = false;
+      release.complete();
+      await assertion;
+    },
+  );
 
   test('unexpected organization labels are not exposed', () async {
     final client = SupabaseClient(
