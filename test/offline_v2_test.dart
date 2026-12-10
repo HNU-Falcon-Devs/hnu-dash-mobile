@@ -2045,6 +2045,10 @@ void main() {
       await tester.tap(find.text('Last discovery state: OPEN'));
       await tester.pumpAndSettle();
       expect(find.text('Last assignment detail state: OPEN'), findsOneWidget);
+      expect(
+        find.text('Server status not checked for this selection.'),
+        findsOneWidget,
+      );
       backend.state = 'SYNCING';
       await tester.tap(find.text('Check server status'));
       await tester.pumpAndSettle();
@@ -2054,6 +2058,11 @@ void main() {
       );
       expect(find.text('Last assignment detail state: OPEN'), findsNothing);
       expect(find.text('Last discovery state: OPEN'), findsOneWidget);
+      expect(find.textContaining('Server durable claims: 0'), findsOneWidget);
+      expect(
+        find.text('Server status not checked for this selection.'),
+        findsNothing,
+      );
       final sync = find.widgetWithText(
         FilledButton,
         'Synchronize selected preparation',
@@ -2294,7 +2303,7 @@ void main() {
       backend.malformedStatus = true;
       await status();
       expect(find.textContaining('could not be validated'), findsOneWidget);
-      expect(find.textContaining('Server:'), findsNothing);
+      expect(find.textContaining('Server durable claims:'), findsNothing);
       backend.malformedStatus = false;
       backend.state = 'DRAFT';
       await status();
@@ -2322,6 +2331,10 @@ void main() {
       );
       expect(find.textContaining('not confirmed'), findsNothing);
       expect(controller.counts!.attempted, 1);
+      expect(
+        find.textContaining('Attempted, acknowledgement unconfirmed: 1'),
+        findsOneWidget,
+      );
       expect(
         store.unresolvedV2Claims(preparationV2).single.payload,
         claim.payload,
@@ -2450,8 +2463,12 @@ void main() {
         );
         expect(find.textContaining('synthetic lost response'), findsNothing);
 
-        await tester.tap(find.text('Complete preparation'));
+        await tester.tap(find.text('Retry saved declaration'));
         await tester.pump(const Duration(milliseconds: 300));
+        expect(
+          find.textContaining('Preparation: $preparationV2'),
+          findsWidgets,
+        );
         await tester.tap(find.text('Declare 1'));
         await tester.pumpAndSettle();
         expect(backend.completions, [1, 1]);

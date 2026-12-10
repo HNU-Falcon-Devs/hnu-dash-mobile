@@ -228,12 +228,12 @@ void main() {
     expect(find.text('BSIT Assembly'), findsOneWidget);
     expect(find.text('DEVELOPMENT ONLY'), findsOneWidget);
     expect(find.textContaining('2026-11-08 09:00 PHT'), findsOneWidget);
-    expect(find.textContaining('State: OPEN'), findsOneWidget);
+    expect(find.textContaining('Last observed state: OPEN'), findsOneWidget);
     await tester.tap(find.text('BSIT Assembly'));
     await tester.pumpAndSettle();
     expect(find.text('Entrance'), findsOneWidget);
     expect(find.textContaining('IN • 2026-11-08 09:30 PHT'), findsOneWidget);
-    expect(find.text('Event state: OPEN'), findsOneWidget);
+    expect(find.text('Last observed event state: OPEN'), findsOneWidget);
   });
 
   testWidgets('scanning requires an OPEN event and a selected checkpoint', (
