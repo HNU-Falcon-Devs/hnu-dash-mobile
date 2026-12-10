@@ -1712,7 +1712,8 @@ void main() {
         expect(find.text('Engineering'), findsOneWidget);
         expect(find.text('officer@hnu.edu.ph'), findsOneWidget);
         expect(find.text('Legacy assembly'), findsOneWidget);
-        expect(find.text('Open offline-first assigned events'), findsOneWidget);
+        final allAssignments = find.text('Open offline-first assigned events');
+        expect(allAssignments, findsOneWidget);
         await tester.tap(find.text('Student Council'));
         await tester.pumpAndSettle();
         expect(find.text('Registered assembly'), findsOneWidget);
@@ -2049,12 +2050,11 @@ void main() {
       );
       expect(find.text('Last assignment detail state: OPEN'), findsNothing);
       expect(find.text('Last discovery state: OPEN'), findsOneWidget);
-      expect(
-        tester.widget<FilledButton>(
-          find.widgetWithText(FilledButton, 'Synchronize selected preparation'),
-        ).onPressed,
-        isNotNull,
+      final sync = find.widgetWithText(
+        FilledButton,
+        'Synchronize selected preparation',
       );
+      expect(tester.widget<FilledButton>(sync).onPressed, isNotNull);
       expect(backend.sent, isEmpty);
       expect(
         store.unresolvedV2Claims(preparationV2).single.payload,
