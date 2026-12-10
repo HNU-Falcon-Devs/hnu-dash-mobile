@@ -297,6 +297,14 @@ void main() {
     expect(scans.preparationCalls, 0);
     await tap('Prepare offline (online)');
     expect(scans.preparationCalls, 1);
+    await tester.scrollUntilVisible(
+      find.text('Preparation saved. Open Activity to enter offline mode.'),
+      100,
+    );
+    expect(
+      find.text('Preparation saved. Open Activity to enter offline mode.'),
+      findsOneWidget,
+    );
     expect(scans.saved, 0);
     await tester.tap(find.byKey(const Key('root-activity')));
     await tester.pumpAndSettle();

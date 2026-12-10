@@ -1,5 +1,12 @@
 import 'package:flutter/material.dart';
 
+String manilaTime(DateTime time) {
+  final date = time.toUtc().add(const Duration(hours: 8));
+  String pad(int value) => value.toString().padLeft(2, '0');
+  return '${date.year}-${pad(date.month)}-${pad(date.day)} '
+      '${pad(date.hour)}:${pad(date.minute)} PHT';
+}
+
 // SYComP-inspired application tokens, not official university brand colors.
 const _lightScheme = ColorScheme(
   brightness: Brightness.light,

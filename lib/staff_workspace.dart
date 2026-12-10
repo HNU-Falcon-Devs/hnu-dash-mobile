@@ -172,13 +172,6 @@ class SupabaseStaffGateway implements StaffGateway, AccountIdentityGateway {
   }
 }
 
-String manilaTime(DateTime time) {
-  final date = time.toUtc().add(const Duration(hours: 8));
-  String pad(int value) => value.toString().padLeft(2, '0');
-  return '${date.year}-${pad(date.month)}-${pad(date.day)} '
-      '${pad(date.hour)}:${pad(date.minute)} PHT';
-}
-
 class StaffWorkspace extends StatefulWidget {
   const StaffWorkspace({
     super.key,
@@ -630,6 +623,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Confirm attendance scan'),
+        scrollable: true,
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -637,6 +631,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             Text('Event: ${event.title}'),
             Text('Checkpoint: ${checkpoint.label} (${checkpoint.direction})'),
             Text('Student ID: ${maskStudentId(studentId)}'),
+            const Text(
+              'Save and submit this scan online. Attendance is not finalized.',
+            ),
           ],
         ),
         actions: [
@@ -936,6 +933,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('Confirm offline capture'),
+          scrollable: true,
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1100,6 +1098,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('Confirm immutable completion'),
+          scrollable: true,
           content: Text(
             '${item.preparation.title}\nPreparation: $id\n'
             'Acknowledged claims: $count\n'
@@ -1214,6 +1213,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   }
 
   Widget _offlineRecordCard(OfflineClaim claim) {
+    final received = claim.receivedAt;
     final status = switch (claim.status) {
       OfflineClaimStatus.queued => 'LOCALLY QUEUED — unverified',
       OfflineClaimStatus.submitted => 'SUBMITTED — awaiting review',
@@ -1225,6 +1225,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         subtitle: Text(
           'Student ID: ${maskStudentId(claim.studentId)}\n'
           'Claimed: ${manilaTime(claim.claimedAt)} (untrusted)\n'
+          '${received == null ? '' : 'Server received: ${manilaTime(received)}\n'}'
           'Preparation UUID: ${claim.preparationId}\n'
           'Capture UUID: ${claim.id}',
         ),
@@ -1696,7 +1697,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                           'Assigned events',
                           style: Theme.of(context).textTheme.headlineSmall,
                         ),
-                        const Text('Read-only • Asia/Manila'),
+                        const Text('Last loaded assignments • Asia/Manila'),
                       ],
                     ] else if (root == StaffRoot.activity) ...[
                       const DashNotice(
@@ -1775,7 +1776,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                               child: ListTile(
                                 title: Text(event.title),
                                 subtitle: Text(
-                                  '${manilaTime(event.start)} – ${manilaTime(event.end)}\nState: ${event.state}',
+                                  '${manilaTime(event.start)} – ${manilaTime(event.end)}\nLast observed state: ${event.state}',
                                 ),
                                 isThreeLine: true,
                                 selected: _selected?.id == event.id,
@@ -1792,10 +1793,14 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                         'Checkpoints — ${_selected!.title}',
                         style: const TextStyle(fontSize: 20),
                       ),
-                      Text('Event state: ${_selected!.state}'),
+                      Text('Last observed event state: ${_selected!.state}'),
                       if (!eventIsOpen)
                         const Text(
-                          'Scanning is available only while the event is OPEN.',
+                          'Last observed event is not OPEN. Refresh assignments.',
+                        ),
+                      if (eventIsOpen)
+                        const Text(
+                          'Choose a checkpoint. The server validates each scan.',
                         ),
                       if (_checkpoints.isEmpty)
                         const Text('No checkpoints available.'),
@@ -1833,6 +1838,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                               : null,
                           child: const Text('Prepare offline (online)'),
                         ),
+                      if (_offlinePreparation?.eventId == _selected!.id)
+                        const Text(
+                          'Preparation saved. Open Activity to enter offline mode.',
+                        ),
                       if (canScan)
                         FilledButton.icon(
                           onPressed: _startScan,
@@ -1858,7 +1867,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                         _offlineGateway != null) ...[
                       const SizedBox(height: 16),
                       const Text(
-                        'Offline evidence — synthetic only',
+                        'Legacy policy 1 — offline evidence',
                         style: TextStyle(fontSize: 20),
                       ),
                       Semantics(
@@ -1871,22 +1880,26 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                         ),
                       ),
                       const Text(
-                        'These are local account counts, not official attendance or completion.',
+                        'Account-wide counts, not official attendance. '
+                        'Queued claims have no saved server acknowledgement.',
                       ),
-                      if (_offlinePreparation != null && !_offlineMode)
+                      if (_offlinePreparation != null && !_offlineMode) ...[
+                        Text('Prepared: ${_offlinePreparation!.title}'),
                         OutlinedButton(
                           onPressed: _scanBusy || _busy || _hasUnresolvedScans
                               ? null
                               : _enterOffline,
                           child: const Text('Enter offline capture mode'),
                         ),
+                        const Text('Requires an online status check.'),
+                      ],
                       if (_offlineMode && _offlinePreparation != null) ...[
                         Text('OFFLINE MODE — ${_offlinePreparation!.title}'),
                         Text(
                           'Preparation expires: ${manilaTime(_offlinePreparation!.expires)}',
                         ),
                         const Text(
-                          'Saved claims are unverified until manager review.',
+                          'Saved locally only. The server must still review evidence.',
                         ),
                         for (final checkpoint
                             in _offlinePreparation!.checkpoints)
@@ -1923,7 +1936,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                       ],
                       if (_offlineSyncGroups.isNotEmpty) ...[
                         const Text(
-                          'Select a preparation to upload its queued claims.',
+                          'Select one preparation. Sync only uploads its queued claims.',
                         ),
                         DropdownButton<String>(
                           key: const Key('offline-sync-preparation'),
@@ -1946,6 +1959,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                               : (id) => setState(() => _syncPreparationId = id),
                         ),
                       ],
+                      if (_syncPreparationId != null)
+                        Text('Selected sync preparation: $_syncPreparationId'),
                       OutlinedButton(
                         onPressed: _scanBusy || _syncPreparationId == null
                             ? null
@@ -1959,7 +1974,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                         child: const Text('Reload local evidence'),
                       ),
                       if (_preparations.isNotEmpty) ...[
-                        const Text('Preparation accounting — local and server'),
+                        const Text('Complete or recover a legacy preparation'),
                         DropdownButton<String>(
                           key: const Key('offline-status-preparation'),
                           isExpanded: true,
@@ -2004,6 +2019,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                           ],
                         ),
                         if (_selectedPreparation case final item?) ...[
+                          Text(item.preparation.title),
+                          Text('Preparation: ${item.preparation.id}'),
                           Text(
                             'Local: ${item.counts.queued} queued, '
                             '${item.counts.blocked} blocked, ${item.counts.submitted} submitted',
@@ -2029,9 +2046,14 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                             ),
                           if (_preparationStatus case final status?)
                             Text(
-                              'Server: ${status.eventState}; ${status.uploaded} durable claims; '
+                              'Last checked server status: ${status.eventState}; '
+                              '${status.uploaded} durable claims; '
                               '${status.accounting?.disposition ?? "unaccounted"}'
                               '${status.sealedAt != null ? " — sealed" : ""}',
+                            )
+                          else
+                            const Text(
+                              'Server status not checked for this selection.',
                             ),
                           OutlinedButton(
                             onPressed: _scanBusy
@@ -2059,7 +2081,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                         ),
                         for (final claim in _offlineRecords)
                           _offlineRecordCard(claim),
-                        Row(
+                        Wrap(
                           children: [
                             TextButton(
                               onPressed: _scanBusy || _offlineOffset == 0
