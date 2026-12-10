@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'account_identity.dart';
 import 'offline_capture.dart';
 import 'offline_v2.dart';
 import 'scan_ingestion.dart';
@@ -168,12 +169,35 @@ class V2Discovery {
     required this.available,
     required this.session,
     required this.rpc,
+    this.organizationClient,
   });
 
   final String owner;
   final bool Function() available;
   final CurrentStaffSession session;
   final V2DiscoveryCall rpc;
+  final SupabaseClient? organizationClient;
+
+  Future<Map<String, String>> labels(
+    Set<String> ids,
+    bool Function() current,
+  ) async {
+    final client = organizationClient;
+    if (client == null || ids.isEmpty) return const {};
+    bool valid() => available() && current();
+    if (!valid()) throw StateError('Assigned event context changed.');
+    final auth = await session();
+    if (!valid()) throw StateError('Assigned event context changed.');
+    if (auth == null || auth.staffUserId != owner || auth.accessToken.isEmpty) {
+      return const {};
+    }
+    return readOrganizationNames(
+      client: client,
+      ids: ids,
+      bearer: auth.accessToken,
+      current: valid,
+    );
+  }
 
   Future<dynamic> _call(
     String name,
