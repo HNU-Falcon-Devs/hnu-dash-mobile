@@ -1628,6 +1628,13 @@ void main() {
         'organization_id': '91000000-0000-4000-8000-000000000099',
         'title': 'Registered assembly',
       };
+      final otherItem = {
+        ...assignedItem(
+          event: '92000000-0000-4000-8000-000000000098',
+          assignment: '93000000-0000-4000-8000-000000000098',
+        ),
+        'title': 'Other registered assembly',
+      };
       final transport = MockClient((request) async {
         final name = request.url.path.split('/').last;
         requests.add(name);
@@ -1641,19 +1648,24 @@ void main() {
           );
         }
         final Object response = switch (name) {
+          'organizations' => [
+            {'id': organization, 'name': 'Engineering'},
+            {'id': item['organization_id'], 'name': 'Student Council'},
+          ],
           'my_account_identity' => {
             'user_id': staffA,
             'verified_email': 'officer@hnu.edu.ph',
             'student': null,
             'organization_roles': [
               {'organization_id': organization, 'role': 'staff'},
+              {'organization_id': item['organization_id'], 'role': 'staff'},
             ],
             'platform_admin': false,
           },
           'list_assigned_events_v2' => {
             'policy_version': 2,
-            'items': [item],
-            'total': 1,
+            'items': [otherItem, item],
+            'total': 2,
           },
           'get_assigned_event_v2' => {
             ...item,
@@ -1696,12 +1708,22 @@ void main() {
         final home = StaffWorkspace(gateway: gateway, scanGateway: scanner);
         await tester.pumpWidget(MaterialApp(home: home));
         await tester.pumpAndSettle();
-        expect(requests, ['my_account_identity']);
+        expect(requests, ['my_account_identity', 'organizations']);
+        expect(find.text('Engineering'), findsOneWidget);
         expect(find.text('officer@hnu.edu.ph'), findsOneWidget);
         expect(find.text('Legacy assembly'), findsOneWidget);
-        await tester.tap(find.text('Open offline-first assigned events'));
+        expect(
+          find.text('Open offline-first assigned events'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Student Council'));
         await tester.pumpAndSettle();
         expect(find.text('Registered assembly'), findsOneWidget);
+        expect(find.text('Student Council'), findsOneWidget);
+        expect(find.text('Other registered assembly'), findsNothing);
+        // The selected organization is only a discovery filter. Original
+        // evidence from Engineering remains available in this workspace.
+        expect(find.text('Synthetic assembly'), findsOneWidget);
         await tester.tap(find.text('Registered assembly'));
         await tester.pumpAndSettle();
         expect(find.text('Prepare online'), findsOneWidget);
@@ -1964,7 +1986,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Server state: OPEN'));
+        await tester.tap(find.text('Last discovery state: OPEN'));
         await tester.pumpAndSettle();
         expect(store.readV2Preparation(preparationV2).captureClosed, isTrue);
         expect(
@@ -1977,6 +1999,73 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
+
+    testWidgets('checked preparation status supersedes stale detail label', (
+      tester,
+    ) async {
+      backend.state = 'OPEN';
+      await prepare();
+      start();
+      final claim = await capture();
+      controller.stop();
+      final item = assignedItem(state: 'OPEN', exists: true);
+      final discovery = V2Discovery(
+        owner: staffA,
+        available: () => controller.accountAvailable,
+        session: () async => const StaffScanSession(
+          staffUserId: staffA,
+          accessToken: 'owner-token',
+        ),
+        rpc: (name, _, _) async => name == 'list_assigned_events_v2'
+            ? {
+                'policy_version': 2,
+                'items': [item],
+                'total': 1,
+              }
+            : {
+                ...item,
+                'checkpoints': scope.checkpoints.map((c) => c.toJson()).toList(),
+              },
+      );
+      tester.view.physicalSize = const Size(1000, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: EntryV2Workspace(
+            controller: controller,
+            discovery: discovery,
+            accountChanges: const Stream<String?>.empty(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Last discovery state: OPEN'));
+      await tester.pumpAndSettle();
+      expect(find.text('Last assignment detail state: OPEN'), findsOneWidget);
+      backend.state = 'SYNCING';
+      await tester.tap(find.text('Check server status'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Latest checked preparation state: SYNCING'),
+        findsOneWidget,
+      );
+      expect(find.text('Last assignment detail state: OPEN'), findsNothing);
+      expect(find.text('Last discovery state: OPEN'), findsOneWidget);
+      expect(
+        tester.widget<FilledButton>(
+          find.widgetWithText(FilledButton, 'Synchronize selected preparation'),
+        ).onPressed,
+        isNotNull,
+      );
+      expect(backend.sent, isEmpty);
+      expect(
+        store.unresolvedV2Claims(preparationV2).single.payload,
+        claim.payload,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
 
     testWidgets(
       'new uploads wait for verified SYNCING and recheck at dispatch',

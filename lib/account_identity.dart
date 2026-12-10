@@ -5,11 +5,17 @@ import 'scan_ingestion.dart';
 
 /// Presentation only. The Backend still authorizes every event operation.
 class AccountIdentity {
-  const AccountIdentity._(this.email, this.studentName, this.affiliations);
+  const AccountIdentity._(
+    this.email,
+    this.studentName,
+    this.affiliations,
+    this.organizationNames,
+  );
 
   final String email;
   final String? studentName;
   final List<({String organizationId, String role})> affiliations;
+  final Map<String, String> organizationNames;
 
   factory AccountIdentity.parse(Object? raw, String owner) {
     const fields = {
@@ -66,7 +72,7 @@ class AccountIdentity {
         throw const FormatException('Invalid student context.');
       }
     }
-    return AccountIdentity._(email, name, List.unmodifiable(affiliations));
+    return AccountIdentity._(email, name, List.unmodifiable(affiliations), const {});
   }
 }
 
@@ -97,5 +103,69 @@ Future<AccountIdentity> readAccountIdentity({
       .rpc('my_account_identity')
       .setHeader('Authorization', 'Bearer ${auth.accessToken}');
   ensureCurrent();
-  return AccountIdentity.parse(raw, owner);
+  final identity = AccountIdentity.parse(raw, owner);
+  final names = await readOrganizationNames(
+    client: client,
+    ids: identity.affiliations.map((row) => row.organizationId).toSet(),
+    bearer: auth.accessToken,
+    current: current,
+  );
+  ensureCurrent();
+  return AccountIdentity._(
+    identity.email,
+    identity.studentName,
+    identity.affiliations,
+    names,
+  );
+}
+
+/// Advisory display labels only, from the existing RLS-scoped table read.
+/// A missing/denied label never changes an assignment or grants authority.
+Future<Map<String, String>> readOrganizationNames({
+  required SupabaseClient client,
+  required Set<String> ids,
+  required String bearer,
+  required bool Function() current,
+}) async {
+  void ensureCurrent() {
+    if (!current()) throw StateError('Account context changed.');
+  }
+
+  ensureCurrent();
+  if (ids.isEmpty) return const {};
+  try {
+    final result = <String, String>{};
+    final ordered = ids.toList();
+    for (var offset = 0; offset < ordered.length; offset += 50) {
+      final batch = ordered.skip(offset).take(50).toList();
+      ensureCurrent();
+      final rows = await client
+          .from('organizations')
+          .select('id,name')
+          .inFilter('id', batch)
+          .setHeader('Authorization', 'Bearer $bearer');
+      ensureCurrent();
+      for (final row in rows) {
+        final id = row['id'];
+        final name = row['name'];
+        if (id is! String ||
+            !batch.contains(id) ||
+            result.containsKey(id) ||
+            name is! String ||
+            name.trim().isEmpty) {
+          throw const FormatException('Invalid organization label.');
+        }
+        result[id] = name;
+      }
+    }
+    return Map.unmodifiable(result);
+  } catch (_) {
+    ensureCurrent();
+    return const {};
+  }
+}
+
+String organizationLabel(String? id, Map<String, String> names) {
+  if (id == null) return 'Organization unavailable';
+  return names[id] ?? 'Organization name unavailable ($id)';
 }

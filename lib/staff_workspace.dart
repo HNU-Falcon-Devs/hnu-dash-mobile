@@ -31,12 +31,13 @@ class StaffEvent {
     this.end,
     this.state, {
     this.assignmentId,
+    this.organizationId,
     this.offlineEnabled = false,
     this.uploadCutoff,
   });
   final String id, title, state;
   final DateTime start, end;
-  final String? assignmentId;
+  final String? assignmentId, organizationId;
   final bool offlineEnabled;
   final DateTime? uploadCutoff;
 
@@ -50,6 +51,7 @@ class StaffEvent {
     DateTime.parse(json['ends_at'] as String),
     json['state'] as String,
     assignmentId: assignmentId,
+    organizationId: json['organization_id'] as String?,
     offlineEnabled: json['offline_enabled'] == true,
     uploadCutoff: json['offline_upload_cutoff'] == null
         ? null
@@ -137,9 +139,10 @@ class SupabaseStaffGateway implements StaffGateway, AccountIdentityGateway {
     final rows = await client
         .from('events')
         .select(
-          'id,title,starts_at,ends_at,state,offline_enabled,offline_upload_cutoff',
+          'id,organization_id,title,starts_at,ends_at,state,offline_enabled,offline_upload_cutoff',
         )
         .inFilter('id', ids)
+        .eq('policy_version', 1)
         .order('starts_at');
     if (account != id) throw StateError('Session changed');
     return rows
@@ -1230,7 +1233,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     );
   }
 
-  Future<void> _openV2Assignments() async {
+  Future<void> _openV2Assignments({String? organizationId}) async {
     final account = _account;
     final gateway = widget.gateway;
     final scanGateway = widget.scanGateway;
@@ -1262,6 +1265,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           owner: account,
           available: () => controller.accountAvailable && _foreground,
           session: gateway.currentStaffSession,
+          organizationClient: gateway.client,
           rpc: (name, parameters, token) =>
               pinnedV2DiscoveryRpc(gateway.client, name, parameters, token),
         );
@@ -1272,6 +1276,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                   controller: controller,
                   discovery: discovery,
                   accountChanges: gateway.authChanges,
+                  organizationId: organizationId,
                 ),
               ),
             ) ==
@@ -1396,6 +1401,11 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       return [];
     }
     final identity = _identity;
+    final supportsV2 =
+        widget.gateway is SupabaseStaffGateway &&
+        widget.scanGateway is SupabaseStaffScanGateway;
+    final canOpenV2 =
+        supportsV2 && _scanStoreReady && !_scanBusy && _foreground;
     return [
       Text('Account', style: Theme.of(context).textTheme.headlineSmall),
       if (_identityLoading) const Text('Checking verified account…'),
@@ -1407,16 +1417,32 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       if (identity != null) ...[
         if (identity.studentName != null) Text(identity.studentName!),
         Text(identity.email),
+        if (identity.studentName == null)
+          const Text(
+            'Student identity not linked. Use HNU DASH Web to recheck '
+            'your link. Assigned officer access is separate.',
+          ),
         if (identity.affiliations.isEmpty)
           const Text('No active organization affiliations reported.'),
         for (final affiliation in identity.affiliations)
           Card(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Text(
-                'Organization ${affiliation.organizationId}\n'
-                '${affiliation.role == 'leader' ? 'Head' : 'Officer'}',
+            child: ListTile(
+              title: Text(
+                organizationLabel(
+                  affiliation.organizationId,
+                  identity.organizationNames,
+                ),
               ),
+              subtitle: Text(
+                '${affiliation.role == 'leader' ? 'Head' : 'Officer'}'
+                '${supportsV2 ? ' · Policy 2 assigned events' : ''}',
+              ),
+              trailing: supportsV2 ? const Icon(Icons.chevron_right) : null,
+              onTap: canOpenV2
+                  ? () => _openV2Assignments(
+                      organizationId: affiliation.organizationId,
+                    )
+                  : null,
             ),
           ),
       ],
@@ -1488,6 +1514,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         MediaQuery.sizeOf(context).width >= 700 &&
         MediaQuery.textScalerOf(context).scale(14) <= 21;
     final extendedRail = useRail && MediaQuery.sizeOf(context).width >= 900;
+    final legacyOrganizations = _events.map((e) => e.organizationId).toSet();
     final eventIsOpen = _selected?.state == 'OPEN';
     final canScan =
         signedIn &&
@@ -1649,6 +1676,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                           ),
                         ),
                       if (!_offlineMode) ...[
+                        ..._identityChildren(context),
                         if (widget.gateway is SupabaseStaffGateway &&
                             widget.scanGateway is SupabaseStaffScanGateway)
                           FilledButton(
@@ -1660,10 +1688,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                               'Open offline-first assigned events',
                             ),
                           ),
-                        ..._identityChildren(context),
                         if (widget.gateway is SupabaseStaffGateway)
                           const Text(
-                            'Legacy collection remains available below.',
+                            'Legacy policy-1 collection remains available below.',
                           ),
                         Text(
                           'Assigned events',
@@ -1733,18 +1760,29 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                             : 'No assigned events are currently available.',
                       ),
                     if (signedIn && root == StaffRoot.events && !_offlineMode)
-                      for (final event in _events)
-                        Card(
-                          child: ListTile(
-                            title: Text(event.title),
-                            subtitle: Text(
-                              '${manilaTime(event.start)} – ${manilaTime(event.end)}\nState: ${event.state}',
+                      for (final organization in legacyOrganizations) ...[
+                        if (organization != null)
+                          Text(
+                            organizationLabel(
+                              organization,
+                              _identity?.organizationNames ?? const {},
                             ),
-                            isThreeLine: true,
-                            selected: _selected?.id == event.id,
-                            onTap: _scanBusy ? null : () => _open(event),
+                            style: Theme.of(context).textTheme.titleMedium,
                           ),
-                        ),
+                        for (final event in _events)
+                          if (event.organizationId == organization)
+                            Card(
+                              child: ListTile(
+                                title: Text(event.title),
+                                subtitle: Text(
+                                  '${manilaTime(event.start)} – ${manilaTime(event.end)}\nState: ${event.state}',
+                                ),
+                                isThreeLine: true,
+                                selected: _selected?.id == event.id,
+                                onTap: _scanBusy ? null : () => _open(event),
+                              ),
+                            ),
+                      ],
                     if (signedIn &&
                         root == StaffRoot.events &&
                         !_offlineMode &&

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'account_identity.dart';
 import 'entry_v2.dart';
 import 'offline_v2.dart';
 import 'offline_v2_gateway.dart';
@@ -18,12 +19,14 @@ class EntryV2Workspace extends StatefulWidget {
     required this.discovery,
     required this.accountChanges,
     this.scannerBuilder,
+    this.organizationId,
   });
 
   final OfflineV2Controller controller;
   final V2Discovery discovery;
   final Stream<String?> accountChanges;
   final ScannerSurfaceBuilder? scannerBuilder;
+  final String? organizationId;
 
   @override
   State<EntryV2Workspace> createState() => _EntryV2WorkspaceState();
@@ -34,6 +37,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
   OfflineV2Controller get controller => widget.controller;
   StreamSubscription<String?>? _auth;
   List<V2AssignedEvent> _events = [];
+  Map<String, String> _organizationNames = const {};
   V2AssignedEvent? _detail;
   String? _discoveryError;
   bool _discovered = false;
@@ -68,6 +72,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
           _dismissActiveRoute();
           setState(() {
             _message = null;
+            _organizationNames = const {};
             _verifiedStatus = null;
             _verifiedPreparationId = null;
           });
@@ -91,6 +96,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
           }
           _loading = false;
           _message = null;
+          _organizationNames = const {};
           _verifiedStatus = null;
           _verifiedPreparationId = null;
         });
@@ -193,6 +199,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     final epoch = ++_epoch;
     setState(() {
       _events = [];
+      _organizationNames = const {};
       _discovered = false;
       _loading = true;
       _discoveryError = null;
@@ -212,6 +219,11 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         _events = events;
         _discovered = true;
       });
+      final names = await widget.discovery.labels(
+        events.map((event) => event.organizationId).toSet(),
+        () => _current(epoch),
+      );
+      if (_current(epoch)) setState(() => _organizationNames = names);
     } catch (error) {
       if (_current(epoch)) {
         setState(
@@ -432,10 +444,24 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       final saved = controller.selected;
       final counts = controller.counts;
       final collecting = controller.collecting;
-      final organizations = _events.map((e) => e.organizationId).toSet();
+      final visibleEvents = _events.where(
+        (event) =>
+            widget.organizationId == null ||
+            event.organizationId == widget.organizationId,
+      );
+      final organizations = visibleEvents.map((e) => e.organizationId).toSet();
       final currentStatus =
           saved != null && _verifiedPreparationId == saved.preparation.id
           ? _verifiedStatus
+          : null;
+      final detail = _detail;
+      final detailStatus =
+          detail != null &&
+              saved != null &&
+              saved.scope.eventId == detail.eventId &&
+              saved.scope.assignmentId == detail.assignmentId &&
+              saved.scope.organizationId == detail.organizationId
+          ? currentStatus
           : null;
       final newUploadEligible =
           counts != null &&
@@ -473,16 +499,20 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                   const Text(
                     'Online assignments not loaded. Refresh explicitly.',
                   ),
-                if (_discovered && _events.isEmpty)
-                  const Text('No registered policy 2 assignments.'),
+                if (_discovered && visibleEvents.isEmpty)
+                  Text(
+                    widget.organizationId == null
+                        ? 'No registered policy 2 assignments.'
+                        : 'No registered policy 2 assignments in this organization.',
+                  ),
                 for (final organization in organizations) ...[
-                  Text('Organization $organization'),
-                  for (final event in _events)
+                  Text(organizationLabel(organization, _organizationNames)),
+                  for (final event in visibleEvents)
                     if (event.organizationId == organization)
                       Card(
                         child: ListTile(
                           title: Text(event.title),
-                          subtitle: Text('Server state: ${event.state}'),
+                          subtitle: Text('Last discovery state: ${event.state}'),
                           onTap: _busy ? null : () => _open(event),
                         ),
                       ),
@@ -508,8 +538,12 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
               ],
               if (_detail != null) ...[
                 Text(_detail!.title),
-                Text('Observed server state: ${_detail!.state}'),
-                if (_detail!.state == 'DRAFT')
+                Text(
+                  detailStatus == null
+                      ? 'Last assignment detail state: ${_detail!.state}'
+                      : 'Latest checked preparation state: ${detailStatus.state}',
+                ),
+                if ((detailStatus?.state ?? _detail!.state) == 'DRAFT')
                   const Text(
                     'DRAFT is not an open event. Local evidence does not open '
                     'attendance; Backend validates actual opening and timing.',
@@ -540,6 +574,10 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
               ] else ...[
                 Text(saved.preparation.receipt['event_title'] as String),
                 Text('Preparation: ${saved.preparation.id}'),
+                if (currentStatus != null && detailStatus == null)
+                  Text(
+                    'Latest checked preparation state: ${currentStatus.state}',
+                  ),
                 Text(
                   'State at issuance: '
                   '${saved.preparation.receipt['prepared_event_state']} '
