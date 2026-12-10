@@ -247,20 +247,78 @@ void main() {
     await tester.pumpWidget(buildApp(gateway, scanGateway: scanGateway));
     await tester.pumpAndSettle();
 
+    final list = find.byType(ListView);
+    final scrollable = find.descendant(
+      of: list,
+      matching: find.byType(Scrollable),
+    );
+    final scan = find.text('Scan Student ID');
+    final checkpoint = find.widgetWithText(ListTile, 'Entrance');
+
+    Future<void> scrollToTop() async {
+      final position = tester.state<ScrollableState>(scrollable).position;
+      position.jumpTo(position.minScrollExtent);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> expectNoScanAction() async {
+      await scrollToTop();
+      final position = tester.state<ScrollableState>(scrollable).position;
+      for (var step = 0; step < 12; step++) {
+        expect(scan, findsNothing);
+        if (position.extentAfter <= 0.5) break;
+        await tester.drag(list, const Offset(0, -120));
+        await tester.pumpAndSettle();
+      }
+      expect(position.extentAfter, lessThanOrEqualTo(0.5));
+      expect(scan, findsNothing);
+      expect(find.byType(FakeScannerPage), findsNothing);
+      expect(scanGateway.captures, isEmpty);
+      await scrollToTop();
+    }
+
     await tester.tap(find.text('BSIT Assembly'));
     await tester.pumpAndSettle();
-    expect(find.text('Scan Student ID'), findsNothing);
-    await tester.tap(find.text('Entrance'));
-    await tester.pumpAndSettle();
-    expect(find.text('Scan Student ID'), findsOneWidget);
+    expect(find.text('Last observed event state: OPEN'), findsOneWidget);
+    expect(tester.widget<ListTile>(checkpoint).selected, isFalse);
+    await expectNoScanAction();
 
-    await tester.tap(find.text('Closed Assembly'));
+    await tester.scrollUntilVisible(checkpoint, 120, scrollable: scrollable);
+    await tester.ensureVisible(checkpoint);
+    await tester.pumpAndSettle();
+    await tester.tap(checkpoint.hitTestable());
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListTile>(checkpoint).selected, isTrue);
+
+    await tester.scrollUntilVisible(scan, 120, scrollable: scrollable);
+    await tester.ensureVisible(scan);
+    await tester.pumpAndSettle();
+    expect(scan.hitTestable(), findsOneWidget);
+    final button = find.ancestor(
+      of: scan,
+      matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+    );
+    expect(tester.widget<FilledButton>(button).onPressed, isNotNull);
+    expect(find.byType(FakeScannerPage), findsNothing);
+    expect(scanGateway.captures, isEmpty);
+
+    await scrollToTop();
+    await tester.tap(find.text('Closed Assembly').hitTestable());
     await tester.pumpAndSettle();
     expect(
-      find.text('Scanning is available only while the event is OPEN.'),
+      find.text('Last observed event is not OPEN. Refresh assignments.'),
       findsOneWidget,
     );
-    expect(find.text('Scan Student ID'), findsNothing);
+    expect(tester.widget<ListTile>(checkpoint).selected, isFalse);
+    await expectNoScanAction();
+
+    await tester.scrollUntilVisible(checkpoint, 120, scrollable: scrollable);
+    await tester.ensureVisible(checkpoint);
+    await tester.pumpAndSettle();
+    await tester.tap(checkpoint.hitTestable());
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListTile>(checkpoint).selected, isTrue);
+    await expectNoScanAction();
   });
 
   testWidgets('idle root Back returns to Events without starting work', (
