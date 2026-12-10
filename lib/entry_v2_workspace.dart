@@ -523,7 +523,8 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                           subtitle: Text(
                             'Last discovery state: ${event.state}',
                           ),
-                          selected: detail?.eventId == event.eventId &&
+                          selected:
+                              detail?.eventId == event.eventId &&
                               detail?.assignmentId == event.assignmentId,
                           onTap: _busy ? null : () => _open(event),
                         ),
@@ -794,9 +795,9 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                             if (await _confirm(
                               'Complete preparation?',
                               '${saved.preparation.receipt['event_title']}\n'
-                              'Preparation: ${saved.preparation.id}\n'
-                              'Declare $count distinct acknowledged claims. '
-                              'This stops collection permanently, not attendance acceptance.',
+                                  'Preparation: ${saved.preparation.id}\n'
+                                  'Declare $count distinct acknowledged claims. '
+                                  'This stops collection permanently, not attendance acceptance.',
                               'Declare $count',
                             )) {
                               if (!_current(epoch)) return;
