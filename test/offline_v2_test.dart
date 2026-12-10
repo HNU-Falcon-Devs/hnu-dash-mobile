@@ -2016,7 +2016,11 @@ void main() {
         ),
         rpc: (name, _, _) async {
           if (name == 'list_assigned_events_v2') {
-            return {'policy_version': 2, 'items': [item], 'total': 1};
+            return {
+              'policy_version': 2,
+              'items': [item],
+              'total': 1,
+            };
           }
           return {
             ...item,
