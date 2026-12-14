@@ -734,7 +734,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                     'check server status before new uploads or completion.',
                   ),
                 if (counts.queued > 0 && !newUploadEligible)
-                  const Text('New uploads paused. Queued evidence is retained.'),
+                  const Text('New uploads paused. Queued evidence retained.'),
                 if (counts.unresolved == 0 &&
                     currentStatus?.state == 'SYNCING' &&
                     currentStatus?.disposition == null &&

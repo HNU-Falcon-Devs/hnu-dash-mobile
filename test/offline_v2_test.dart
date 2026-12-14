@@ -2547,7 +2547,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Synthetic assembly'));
       await tester.pumpAndSettle();
-      final complete = find.widgetWithText(FilledButton, 'Complete preparation');
+      final complete = find.widgetWithText(
+        FilledButton,
+        'Complete preparation',
+      );
       Future<void> status() async {
         await tester.tap(find.text('Check server status'));
         await tester.pumpAndSettle();
