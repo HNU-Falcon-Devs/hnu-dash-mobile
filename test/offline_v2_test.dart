@@ -2570,7 +2570,9 @@ void main() {
       expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
       expect(backend.completions, isEmpty);
       await tester.tap(complete);
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Complete preparation?'), findsOneWidget);
+      expect(backend.completions, isEmpty);
       await tester.tap(find.text('Declare 0'));
       await tester.pumpAndSettle();
       expect(backend.completions, [0]);
