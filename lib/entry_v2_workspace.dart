@@ -476,6 +476,16 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
           counts.queued > 0 &&
           currentStatus?.permitsNewUpload == true;
       final hasAttempted = counts != null && counts.attempted > 0;
+      final completionEligible =
+          saved != null &&
+          counts != null &&
+          counts.unresolved == 0 &&
+          saved.completionReceipt == null &&
+          (saved.disposition == null || saved.disposition == 'completed') &&
+          (saved.intent != null ||
+              (currentStatus?.state == 'SYNCING' &&
+                  currentStatus?.disposition == null &&
+                  currentStatus?.count == counts.submitted));
       return PopScope<bool>(
         canPop: _leaving || (!collecting && !_busy),
         onPopInvokedWithResult: (didPop, _) {
@@ -496,6 +506,10 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
             padding: const EdgeInsets.all(16),
             children: [
               const Text('Synthetic IDs only. Not official attendance.'),
+              const Text(
+                'Staff: collect → Head: close collection → Staff: sync and '
+                'complete → Head: seal, reconcile and finalize.',
+              ),
               if (!collecting) ...[
                 OutlinedButton(
                   onPressed: _busy || _loading ? null : _refresh,
@@ -681,15 +695,58 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                     'Original upload acknowledgement is unconfirmed. '
                     'Check status or retry the same saved evidence.',
                   ),
-                if (counts.queued > 0 && !newUploadEligible)
+                if (currentStatus?.state == 'FINALIZED')
                   const Text(
-                    'New uploads paused. Check current server status: only an '
-                    'eligible SYNCING preparation permits new queued uploads.',
+                    'Event finalized. No new uploads or declarations. '
+                    'Retain unresolved evidence for recovery or support.',
+                  )
+                else if (saved.disposition == 'completed')
+                  const Text(
+                    'This preparation is accounted as completed. Other '
+                    'preparations and final attendance are separate.',
+                  )
+                else if (saved.disposition != null)
+                  const Text(
+                    'This preparation has terminal accounting. Retain '
+                    'evidence and contact the owning event Head or support.',
+                  )
+                else if (currentStatus?.state == 'OPEN' ||
+                    currentStatus?.state == 'DRAFT')
+                  const Text(
+                    'Wait for the event Head to close collection. '
+                    'Reconnecting alone does not enable new uploads or '
+                    'completion. Stop collecting and check server status.',
+                  )
+                else if (currentStatus?.sealed == true)
+                  const Text(
+                    'Uploads are sealed. Completion may still be declared '
+                    'if all original claims are acknowledged and counts agree.',
+                  )
+                else if (currentStatus?.permitsNewUpload == true)
+                  const Text(
+                    'Last check: SYNCING, uploads not sealed. Sync explicitly; '
+                    'the server rechecks eligibility and deadline. '
+                    'Check status again before completing.',
+                  )
+                else
+                  const Text(
+                    'Current eligibility is unknown. Stop collecting and '
+                    'check server status before new uploads or completion.',
                   ),
-                if (newUploadEligible)
+                if (counts.queued > 0 && !newUploadEligible)
+                  const Text('New uploads paused. Queued evidence retained.'),
+                if (counts.unresolved == 0 &&
+                    currentStatus?.state == 'SYNCING' &&
+                    currentStatus?.disposition == null &&
+                    currentStatus?.count != counts.submitted)
                   const Text(
-                    'Server reported eligible SYNCING status for this '
-                    'preparation. Eligibility is rechecked before dispatch.',
+                    'Completion paused: local acknowledgements and server '
+                    'counts differ. Contact the owning event Head or support.',
+                  ),
+                if (completionEligible && saved.intent == null)
+                  const Text(
+                    'Declare completion for this preparation only. '
+                    'The Head still needs to reconcile and finalize.',
                   ),
                 if (hasAttempted && !newUploadEligible)
                   const Text(
@@ -784,11 +841,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                     ),
                   ),
                   FilledButton(
-                    onPressed:
-                        _busy ||
-                            counts.unresolved != 0 ||
-                            (saved.disposition != null &&
-                                saved.disposition != 'completed')
+                    onPressed: _busy || !completionEligible
                         ? null
                         : () => _run('Completion', (epoch) async {
                             final count = counts.submitted;

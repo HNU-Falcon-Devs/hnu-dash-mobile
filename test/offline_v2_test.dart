@@ -2118,6 +2118,10 @@ void main() {
         );
         expect(tester.widget<FilledButton>(syncButton()).onPressed, isNull);
         expect(find.textContaining('New uploads paused'), findsOneWidget);
+        expect(
+          find.textContaining('Current eligibility is unknown'),
+          findsOneWidget,
+        );
         expect(backend.sent, isEmpty);
 
         Future<void> status() async {
@@ -2130,9 +2134,22 @@ void main() {
         backend.state = 'OPEN';
         await status();
         expect(tester.widget<FilledButton>(syncButton()).onPressed, isNull);
+        expect(
+          find.textContaining('Wait for the event Head to close collection'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('Reconnecting alone does not enable new uploads'),
+          findsOneWidget,
+        );
         backend.state = 'SYNCING';
         await status();
         expect(tester.widget<FilledButton>(syncButton()).onPressed, isNotNull);
+        expect(find.textContaining('Last check: SYNCING'), findsOneWidget);
+        expect(
+          find.textContaining('Wait for the event Head to close collection'),
+          findsNothing,
+        );
         expect(backend.sent, isEmpty); // Status refresh never uploads.
 
         backend.state = 'FINALIZED';
@@ -2197,6 +2214,11 @@ void main() {
       backend.denyStatus = true;
       await status();
       expect(find.textContaining('server denied access'), findsOneWidget);
+      expect(
+        find.textContaining('Current eligibility is unknown'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Last check: SYNCING'), findsNothing);
       expect(controller.selected!.captureClosed, isTrue);
       expect(backend.sent, isEmpty);
       backend.denyStatus = false;
@@ -2434,7 +2456,15 @@ void main() {
         await tester.tap(find.text('Synthetic assembly'));
         await tester.pumpAndSettle();
 
-        await tester.tap(find.text('Complete preparation'));
+        final complete = find.widgetWithText(
+          FilledButton,
+          'Complete preparation',
+        );
+        expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+        await tester.tap(find.text('Check server status'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
+        await tester.tap(complete);
         await tester.pump(const Duration(milliseconds: 300));
         expect(find.text('Complete preparation?'), findsOneWidget);
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
@@ -2445,8 +2475,11 @@ void main() {
         tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.resumed,
         );
+        expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+        await tester.tap(find.text('Check server status'));
+        await tester.pumpAndSettle();
         backend.loseComplete = true;
-        await tester.tap(find.text('Complete preparation'));
+        await tester.tap(complete);
         await tester.pump(const Duration(milliseconds: 300));
         await tester.tap(find.text('Declare 1'));
         await tester.pumpAndSettle();
@@ -2474,9 +2507,79 @@ void main() {
         expect(backend.completions, [1, 1]);
         expect(controller.selected!.completionReceipt!['replayed'], isTrue);
         expect(controller.selected!.disposition, 'completed');
+        expect(
+          find.textContaining('This preparation is accounted as completed'),
+          findsOneWidget,
+        );
+        expect(tester.widget<FilledButton>(complete).onPressed, isNull);
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
+
+    testWidgets('zero completion waits for checked closure, even online', (
+      tester,
+    ) async {
+      await prepare();
+      controller.stop();
+      backend.state = 'OPEN';
+      final discovery = V2Discovery(
+        owner: staffA,
+        available: () => controller.accountAvailable,
+        session: () async => const StaffScanSession(
+          staffUserId: staffA,
+          accessToken: 'owner-token',
+        ),
+        rpc: (_, _, _) async => {'policy_version': 2, 'items': [], 'total': 0},
+      );
+      tester.view.physicalSize = const Size(1000, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: EntryV2Workspace(
+            controller: controller,
+            discovery: discovery,
+            accountChanges: const Stream<String?>.empty(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Synthetic assembly'));
+      await tester.pumpAndSettle();
+      final complete = find.widgetWithText(
+        FilledButton,
+        'Complete preparation',
+      );
+      Future<void> status() async {
+        await tester.tap(find.text('Check server status'));
+        await tester.pumpAndSettle();
+      }
+
+      expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+      await status();
+      expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+      expect(
+        find.textContaining('Wait for the event Head to close collection'),
+        findsOneWidget,
+      );
+      backend.state = 'SYNCING';
+      backend.sealed = true;
+      await status();
+      expect(find.textContaining('Uploads are sealed'), findsOneWidget);
+      expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
+      expect(backend.completions, isEmpty);
+      await tester.tap(complete);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Complete preparation?'), findsOneWidget);
+      expect(backend.completions, isEmpty);
+      await tester.tap(find.text('Declare 0'));
+      await tester.pumpAndSettle();
+      expect(backend.completions, [0]);
+      expect(backend.sent, isEmpty);
+      expect(controller.selected!.disposition, 'completed');
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
 
     testWidgets('feedback belongs only to its saved preparation', (
       tester,
