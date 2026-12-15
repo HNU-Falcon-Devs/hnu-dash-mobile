@@ -1729,6 +1729,14 @@ void main() {
         await tester.tap(find.text('Registered assembly'));
         await tester.pumpAndSettle();
         expect(find.text('Prepare online'), findsOneWidget);
+        expect(
+          tester.getTopLeft(find.text('Prepare online')).dy,
+          lessThan(
+            tester
+                .getTopLeft(find.text('Other organizations — retained recovery'))
+                .dy,
+          ),
+        );
         expect(backend.calls, [V2Rpc.prepare]);
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
@@ -1816,6 +1824,10 @@ void main() {
         tester.getTopLeft(find.text('Scan QR')).dy,
         lessThan(tester.getTopLeft(find.textContaining('Queued locally:')).dy),
       );
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      expect(find.text('Scan QR').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.text('Stop collecting'), findsOneWidget);
@@ -1823,6 +1835,7 @@ void main() {
         find.textContaining('Stop collecting before leaving'),
         findsOneWidget,
       );
+      await tester.ensureVisible(find.text('Stop collecting'));
       await tester.tap(find.text('Stop collecting'));
       await tester.pumpAndSettle();
       expect(controller.collecting, isFalse);
@@ -2648,6 +2661,10 @@ void main() {
       await tester.tap(find.text('Check server status'));
       await tester.pumpAndSettle();
       expect(find.textContaining('server denied access'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Other synthetic assembly').first,
+        200,
+      );
       await tester.tap(find.text('Other synthetic assembly').first);
       await tester.pumpAndSettle();
       expect(controller.selected!.preparation.id, otherPreparation);

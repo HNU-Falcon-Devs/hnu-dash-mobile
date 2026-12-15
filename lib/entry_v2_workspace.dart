@@ -471,7 +471,19 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
           widget.organizationId ??
           detail?.organizationId ??
           saved?.scope.organizationId;
-      final preparations = controller.savedPreparations;
+      final preparations = collecting
+          ? const <V2SavedPreparation>[]
+          : controller.savedPreparations;
+      final localPreparations = preparations.where(
+        (p) =>
+            focusOrganization == null ||
+            p.scope.organizationId == focusOrganization,
+      );
+      final otherPreparations = preparations.where(
+        (p) =>
+            focusOrganization != null &&
+            p.scope.organizationId != focusOrganization,
+      );
       final detailStatus =
           detail != null &&
               saved != null &&
@@ -814,7 +826,15 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                   ),
                 ],
               ],
+              if (_busy) const LinearProgressIndicator(),
+              if (!collecting && _message != null)
+                Semantics(liveRegion: true, child: Text(_message!)),
               if (!collecting) ...[
+                const SizedBox(height: 16),
+                Text(
+                  'Assigned events',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
                 OutlinedButton(
                   onPressed: _busy || _loading ? null : _refresh,
                   child: const Text('Refresh policy 2 assignments'),
@@ -835,60 +855,52 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                   Text(organizationLabel(organization, _organizationNames)),
                   for (final event in visibleEvents)
                     if (event.organizationId == organization)
-                        Card(
-                          child: ListTile(
-                            title: Text(event.title),
-                            subtitle: Text(
-                              'Last discovery state: ${event.state}',
-                            ),
-                            selected:
-                                detail?.eventId == event.eventId &&
-                                detail?.assignmentId == event.assignmentId,
-                            onTap: _busy ? null : () => _open(event),
-                          ),
-                        ),
-                  ],
-                  const Text('Saved encrypted preparations — this account only'),
-                  for (final other in [false, true])
-                    if (preparations.any(
-                      (p) =>
-                          (focusOrganization != null &&
-                              p.scope.organizationId != focusOrganization) ==
-                          other,
-                    )) ...[
-                      if (other)
-                        const Text('Other organizations — retained recovery')
-                      else if (focusOrganization != null)
-                        const Text('Selected organization'),
-                      for (final preparation in preparations)
-                        if ((focusOrganization != null &&
-                                preparation.scope.organizationId !=
-                                    focusOrganization) ==
-                            other)
-                        Card(
-                          child: ListTile(
-                            title: Text(
-                              preparation.preparation.receipt['event_title']
-                                  as String,
-                            ),
-                            subtitle: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  organizationLabel(
-                                    preparation.scope.organizationId,
-                                    _organizationNames,
-                                  ),
-                                ),
-                                Text(
-                                  preparation.canCapture
-                                      ? 'Original saved scope — local recovery'
-                                      : 'Capture closed — evidence retained',
-                                ),
-                              ],
+                      Card(
+                        child: ListTile(
+                          title: Text(event.title),
+                          subtitle: Text(
+                            'Last discovery state: ${event.state}',
                           ),
                           selected:
-                              saved?.preparation.id == preparation.preparation.id,
+                              detail?.eventId == event.eventId &&
+                              detail?.assignmentId == event.assignmentId,
+                          onTap: _busy ? null : () => _open(event),
+                        ),
+                      ),
+                ],
+                const Text('Saved encrypted preparations — this account only'),
+                for (final group in [localPreparations, otherPreparations])
+                  if (group.isNotEmpty) ...[
+                    if (identical(group, otherPreparations))
+                      const Text('Other organizations — retained recovery')
+                    else if (focusOrganization != null)
+                      const Text('Current organization scope'),
+                    for (final preparation in group)
+                      Card(
+                        child: ListTile(
+                          title: Text(
+                            preparation.preparation.receipt['event_title']
+                                as String,
+                          ),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                organizationLabel(
+                                  preparation.scope.organizationId,
+                                  _organizationNames,
+                                ),
+                              ),
+                              Text(
+                                preparation.canCapture
+                                    ? 'Original saved scope — local recovery'
+                                    : 'Capture closed — evidence retained',
+                              ),
+                            ],
+                          ),
+                          selected:
+                              saved?.preparation.id ==
+                              preparation.preparation.id,
                           onTap: _busy
                               ? null
                               : () => _recover(preparation.preparation.id),
@@ -900,11 +912,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                 'Device unresolved claims: ${controller.installationUnresolved} / 2400 '
                 '(development limit)',
               ),
-              if (saved != null)
-                Text('Preparation: ${saved.preparation.id}'),
-              if (_busy) const LinearProgressIndicator(),
-              if (!collecting && _message != null)
-                Semantics(liveRegion: true, child: Text(_message!)),
+              if (saved != null) Text('Preparation: ${saved.preparation.id}'),
             ],
           ),
         ),
