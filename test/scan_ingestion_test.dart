@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hnu_dash_mobile/development_scan_policy.dart';
 import 'package:hnu_dash_mobile/scan_ingestion.dart';
 import 'package:hnu_dash_mobile/secure_attendance_store.dart';
 import 'package:hnu_dash_mobile/secure_value_store.dart';
@@ -342,21 +343,24 @@ void main() {
     expect(activeStaff, 'staff-b');
   });
 
-  test('synthetic roster ID is allowed with leading zeros', () async {
+  test('approved roster ID is allowed with leading zeros', () async {
     await setupGateway(ingest: (request) async => receipt(request));
     final result = await gateway.capture(
       eventId: 'event-a',
       checkpointId: 'checkpoint-a',
-      studentId: '00000123456',
+      studentId: closedAlpha ? '00Ab-C' : '00000123456',
     );
-    expect(result.record?.studentId, '00000123456');
-    expect(requests.single['p_student_id'], '00000123456');
+    expect(result.record?.studentId, closedAlpha ? '00Ab-C' : '00000123456');
+    expect(
+      requests.single['p_student_id'],
+      closedAlpha ? '00Ab-C' : '00000123456',
+    );
     expect(authorizationTokens, ['token-staff-a']);
   });
 
-  test('non-synthetic valid IDs are rejected before storage or RPC', () async {
+  test('unsupported IDs are rejected before storage or RPC', () async {
     await setupGateway(ingest: (request) async => receipt(request));
-    for (final value in ['00012345', '202611091234', 'HNU-2026-123']) {
+    for (final value in [if (!closedAlpha) '00012345', 'bad ID', 'A_']) {
       final result = await gateway.capture(
         eventId: 'event-a',
         checkpointId: 'checkpoint-a',

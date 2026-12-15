@@ -397,7 +397,7 @@ extension OfflineV2Store on SecureAttendanceStore {
     required V2Observation confirmation,
   }) {
     if (!isApprovedDevelopmentStudentId(studentId)) {
-      throw StateError('Development scanning accepts synthetic IDs only.');
+      throw StateError('Unsupported Student ID.');
     }
     return _v2Transaction(() {
       final saved = readV2Preparation(preparationId);

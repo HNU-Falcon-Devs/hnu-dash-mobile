@@ -61,9 +61,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage> {
   void _onBarcodeCapture(BarcodeCapture capture) {
     if (_handling) return;
     if (capture.barcodes.length != 1) {
-      setState(
-        () => _message = 'Show one approved synthetic test QR code at a time.',
-      );
+      setState(() => _message = 'Show one Student ID QR code at a time.');
       return;
     }
     _handleValue(capture.barcodes.single.rawValue);
@@ -155,7 +153,9 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage> {
             const SizedBox(height: 12),
             Text(
               denied
-                  ? 'Camera permission is required to scan an approved synthetic test QR code.'
+                  ? (closedAlpha
+                        ? 'Camera permission is required to scan an HNU ID.'
+                        : 'Camera permission is required to scan an approved synthetic test QR code.')
                   : 'The camera is unavailable. Check camera access and try again.',
               textAlign: TextAlign.center,
             ),
@@ -202,7 +202,11 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage> {
   Widget build(BuildContext context) {
     final builder = widget.scannerBuilder;
     return Scaffold(
-      appBar: AppBar(title: const Text('Scan synthetic Student ID')),
+      appBar: AppBar(
+        title: const Text(
+          closedAlpha ? 'Scan HNU ID' : 'Scan synthetic Student ID',
+        ),
+      ),
       body: Column(
         children: [
           Expanded(
@@ -231,8 +235,10 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage> {
           const Padding(
             padding: EdgeInsets.all(16),
             child: Text(
-              'Scan an approved synthetic test QR code only. '
-              'Real student data is not permitted. No image is saved.',
+              closedAlpha
+                  ? 'Scan one consenting participant’s HNU ID. No image is saved.'
+                  : 'Scan an approved synthetic test QR code only. '
+                        'Real student data is not permitted. No image is saved.',
               textAlign: TextAlign.center,
             ),
           ),

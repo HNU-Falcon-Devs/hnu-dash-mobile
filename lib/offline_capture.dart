@@ -295,7 +295,7 @@ class OfflineClaim {
 
   Map<String, dynamic> get parameters {
     if (!isApprovedDevelopmentStudentId(studentId)) {
-      throw const FormatException('Only synthetic claims can be uploaded.');
+      throw const FormatException('Invalid Student ID in offline claim.');
     }
     return {
       'p_preparation_id': preparationId,

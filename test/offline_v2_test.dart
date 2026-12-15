@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hnu_dash_mobile/development_scan_policy.dart';
 import 'package:hnu_dash_mobile/entry_v2.dart';
 import 'package:hnu_dash_mobile/entry_v2_workspace.dart';
 import 'package:hnu_dash_mobile/offline_capture.dart';
@@ -1097,7 +1098,10 @@ void main() {
         ),
         throwsStateError,
       );
-      await expectLater(controller.observeQr('REAL-123'), throwsStateError);
+      await expectLater(
+        controller.observeQr(closedAlpha ? 'bad ID' : 'REAL-123'),
+        throwsStateError,
+      );
       expect(
         store.unresolvedV2Claims(preparationV2).single.payload,
         claim.payload,
@@ -1203,7 +1207,10 @@ void main() {
         await prepare();
         start();
         final attempted = await capture();
-        final queued = await capture(id: 'SYNTHETIC-SECOND', qr: 3604200);
+        final queued = await capture(
+          id: closedAlpha ? '00Ab-C' : 'SYNTHETIC-SECOND',
+          qr: 3604200,
+        );
         controller.stop();
         backend.state = 'SYNCING';
         backend.loseSubmit = true;
@@ -1232,7 +1239,10 @@ void main() {
         await prepare();
         start();
         final first = await capture();
-        final second = await capture(id: 'SYNTHETIC-SECOND', qr: 3604200);
+        final second = await capture(
+          id: closedAlpha ? '00Ab-C' : 'SYNTHETIC-SECOND',
+          qr: 3604200,
+        );
         controller.stop();
         await expectLater(controller.sync(), throwsStateError);
         expect(backend.sent, isEmpty);

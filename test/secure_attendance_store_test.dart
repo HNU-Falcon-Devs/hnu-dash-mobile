@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hnu_dash_mobile/development_scan_policy.dart';
 import 'package:hnu_dash_mobile/secure_attendance_store.dart';
 import 'package:hnu_dash_mobile/secure_value_store.dart';
 import 'package:path/path.dart' as path;
@@ -229,8 +230,8 @@ void main() {
     },
   );
 
-  test('non-synthetic IDs cannot reach encrypted pending storage', () async {
-    for (final value in ['00012345', 'HNU-2026-123']) {
+  test('unsupported IDs cannot reach encrypted pending storage', () async {
+    for (final value in [if (!closedAlpha) '00012345', 'bad ID', 'A_']) {
       await expectLater(
         store.createPending(
           eventId: 'event-a',
