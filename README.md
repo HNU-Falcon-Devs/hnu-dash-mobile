@@ -4,7 +4,7 @@ Flutter Android companion for HNU DASH. As of 2026-11-26, M4.3A/B synthetic offl
 
 1. Select an assigned event whose Backend state is `OPEN`.
 2. Select one of that event's configured IN/OUT checkpoints.
-3. Scan a clearly synthetic development QR test identifier using the camera. Real HNU student IDs are not allowed in development.
+3. Scan a QR with the camera under the build policy below.
 4. Confirm the event, checkpoint, and masked identifier.
 5. Persist one UUIDv4 capture in SQLCipher-encrypted SQLite.
 6. Submit immediately through the existing `ingest_attendance_scan` RPC.
@@ -44,8 +44,10 @@ Android app backups are disabled. This prevents the encrypted attendance databas
 
 ## Online scanning and Backend receipts
 
-- Scanner: `mobile_scanner` camera preview restricted to QR format. Gallery import is not used, and `returnImage` is disabled. The scanner rejects canonical-but-non-synthetic payloads without displaying or logging their contents.
-- Canonical development input: decoded QR text must match `^[A-Za-z0-9-]{1,64}$`; preserve leading zeros, case, and hyphens without trimming or number parsing. Reject URL/JSON payloads, whitespace, and unsupported formats. The **development-only allowlist** accepts `SYNTHETIC-`-prefixed canonical IDs or the exact test fixture `00000123456`. Only registered synthetic roster IDs can produce an accepted Backend receipt; a `SYNTHETIC-` prefix alone does not establish roster eligibility. The physical HNU ID's QR payload is **not specified** by Backend M2.3 and must not be assumed to contain the plain-text Student ID Number.
+- Scanner uses only the QR camera preview, with gallery import and image return disabled.
+- Standard development builds still require `SYNTHETIC-` plus a canonical suffix or the exact Backend fixture `00000123456`.
+- For [DASH-CLOSED-ALPHA-PREP-001](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/24#issuecomment-7726427913) only, build with `--dart-define=DASH_CLOSED_ALPHA=true` alongside the existing public Supabase configuration. Run the scanner, gateway, store and workspace tests with the same define and again without it. No runtime toggle.
+- The owner-confirmed mapping for Backend #9 uses the entire plain-text Student ID matching `^[A-Za-z0-9-]{1,64}$`. Preserve case, leading zeros and hyphens. Reject wrappers, whitespace, URLs and JSON. Never log the ID or display it in full. The original image was not independently inspected. QR supplies an identifier only. Backend owns authorization, roster checks and duplicate decisions.
 - Confirmation: the Staff member sees the selected event, checkpoint, direction, and masked Student ID before a capture is created.
 - Ingestion: authenticated Supabase client calls `ingest_attendance_scan` with `p_scan_id`, `p_event_id`, `p_checkpoint_id`, and `p_student_id`. Staff identity is derived by Backend from `auth.uid()`; the client never submits a role or Staff UUID. Before each capture/retry request, Mobile obtains the current SDK session (refreshing if required), verifies its owner matches the originating scan and pinned encrypted store, and supplies that session's access token through the PostgREST query builder's per-request `Authorization` header. Supabase Dart 2.16.5's HTTP client uses `putIfAbsent` and cannot replace an explicitly supplied header with a subsequent shared-client session. It never changes global client headers. A switch/sign-out after dispatch cannot reattribute the request to another Staff account; late results are treated as unconfirmed and left pending locally for the original owner.
 - Receipts: `accepted`, `rejected`, and `duplicate` outcomes are persisted with the Backend's original `received_at` and `replayed` values. Rejected reasons are not distinguished in the UI.
@@ -61,7 +63,7 @@ The authorized [Mobile #14](https://github.com/HNU-Falcon-Devs/hnu-dash-mobile/i
 
 1. Refresh assigned events and explicitly prepare an offline-enabled event while online. The preparation request UUID is encrypted and persisted before the RPC. Validate the response against the selected assignment, event and checkpoint schedule.
 2. Explicitly enter offline mode and choose a prepared checkpoint. Capture only while conservative server-time bounds are within both the lease and checkpoint. The guard combines monotonic elapsed time with wall-clock consistency (two-second tolerance); it refuses ambiguous boundaries and clock changes. The claimed timestamp at confirmation remains untrusted.
-3. Scan a synthetic QR and confirm its masked ID. Save the immutable claim and UUID to the account-scoped encrypted queue without an online RPC. An unresolved online attempt blocks offline capture. Queued and blocked claims count toward the installation-wide 2,400 unresolved development guard.
+3. Scan an approved QR and confirm its masked ID. Save the immutable claim and UUID to the account-scoped encrypted queue without an online RPC. An unresolved online attempt blocks offline capture. Queued and blocked claims count toward the installation-wide 2,400 unresolved development guard.
 4. Select one preparation explicitly and sync its queued claims in the foreground, in insertion order. A denial pauses only that selected pass; the original evidence remains queued and another preparation may be explicitly selected. No automatic skipping or deletion. Each claim uses the original immutable payload and UUID with the current owner's pinned bearer. A lost or malformed response retains the claim for replay; terminal conflicts are preserved for support. Submission is not acceptance, review completion, or finalized attendance.
 5. Restart or sign-out clears the in-memory time anchor. A recovered preparation replay without the original anchor cannot enable capture. Obtain a new server-permitted preparation; existing claims remain available to their original owner for explicit sync. The client does not use device time to reject a legitimate upload replay.
 
@@ -77,7 +79,7 @@ The SQLCipher community build bundled by `sqlite3` has its own licensing terms a
 
 ## Development-only data policy
 
-**Use synthetic Student IDs exclusively. Do not collect real student identifiers or process real attendance until the remaining retention, recovery, and device-security requirements are formally approved.** The client rejects non-synthetic identifiers at scanner, workspace, RPC gateway, and new encrypted-record creation. There is no release switch to accept real IDs. This client-side guard is only a development safeguard, **not a security boundary** against a modified client. Existing legacy/unassigned rows are preserved but never submitted. Previously pending non-synthetic records are retained for support and cannot be retried. Encryption and account scoping do not approve production collection or resolve key-loss recovery, retention, or shared-device operational policy.
+Use fictional data in development and tests. The closed-alpha build requires separate acceptance, verified Backend admission and owner permission before use with consenting participants. No institutional attendance, device installation or production approval is implied. Scanner, workspace, encrypted writes, gateway and retries share the same build policy. Preserve unsupported evidence for support. Legacy unassigned rows stay isolated. Retention, recovery and device-security gates still apply.
 
 ## Integration QA status (2026-11-26)
 
@@ -95,9 +97,9 @@ flutter test
 flutter build apk --debug
 ```
 
-The test suite exercises SQLCipher key verification, ciphertext inspection, legacy migration, account isolation, pinned actual HTTP authorization headers, sign-out/switch during in-flight capture and retry, local receipt ownership, synthetic-only scan/storage/RPC gates, terminal blocked-record recovery, manual same-UUID retry, scanner validation, permission recovery, and workspace flows using synthetic records. CI also inspects the APK's bundled SQLCipher native library.
+The test suite exercises SQLCipher key verification, ciphertext inspection, legacy migration, account isolation, pinned actual HTTP authorization headers, sign-out/switch during in-flight capture and retry, local receipt ownership, build-specific scan/storage/RPC gates, terminal blocked-record recovery, manual same-UUID retry, scanner validation, permission recovery, and workspace flows using synthetic records. CI also inspects the APK's bundled SQLCipher native library.
 
-Canonical Backend contracts: [M2.1 Staff assignment](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/blob/main/docs/integration/milestone-2-part-1.md) and [M2.3 online ingestion](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/blob/main/docs/integration/milestone-2-part-3-scan-ingestion.md). M2.5 defines the **synthetic development input** expected by the current scanner; it does **not** establish the physical HNU ID QR encoding. The [physical QR specification decision](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/9) is pending. Historical closed Backend PR #2 is superseded.
+Canonical Backend contracts: [M2.1 Staff assignment](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/blob/main/docs/integration/milestone-2-part-1.md) and [M2.3 online ingestion](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/blob/main/docs/integration/milestone-2-part-3-scan-ingestion.md). The closed-alpha exception above is limited to the approved plain-text mapping. Historical closed Backend PR #2 is superseded.
 
 Current-revision physical offline QA and targeted residual device-security checks remain required; do not repeat historical online device acceptance merely to recreate receipts. Real HNU ID decoding requires an approved QR specification and is not authorized in development QA. Do not deploy for real attendance until separate release gates are approved.
 

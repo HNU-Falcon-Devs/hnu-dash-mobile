@@ -10,9 +10,11 @@ final _syntheticFixtureId = RegExp(r'^SYNTHETIC-[A-Za-z0-9-]+$');
 bool isCanonicalStudentId(String? value) =>
     value != null && _canonicalStudentId.hasMatch(value);
 
-/// Only explicitly marked mock IDs and the Backend's synthetic fixture pass.
-/// Neither a runtime switch nor a build-time override enables real IDs.
+/// Explicit closed-alpha build only. Backend authorization still applies.
+const closedAlpha = bool.fromEnvironment('DASH_CLOSED_ALPHA');
+
 bool isApprovedDevelopmentStudentId(String? value) =>
     isCanonicalStudentId(value) &&
-    (value == backendSyntheticRosterStudentId ||
+    (closedAlpha ||
+        value == backendSyntheticRosterStudentId ||
         _syntheticFixtureId.hasMatch(value!));

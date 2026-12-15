@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hnu_dash_mobile/development_scan_policy.dart';
 import 'package:hnu_dash_mobile/student_qr_scanner.dart';
 
 void main() {
@@ -19,6 +20,8 @@ void main() {
       'https://hnu.example/00001234',
       '{"student_id":"00001234"}',
       'A_B',
+      'A\n',
+      'Ａ',
       'A' * 65,
     ]) {
       expect(canonicalStudentId(value), isNull);
@@ -45,8 +48,8 @@ void main() {
                     scannerBuilder: (context, onValue, onProblem) =>
                         FilledButton(
                           onPressed: () {
-                            onValue('00000123456');
-                            onValue('00000123456');
+                            onValue(closedAlpha ? '00Ab-C' : '00000123456');
+                            onValue(closedAlpha ? '00Ab-C' : '00000123456');
                           },
                           child: const Text('Emit QR twice'),
                         ),
@@ -65,7 +68,7 @@ void main() {
     await tester.tap(find.text('Emit QR twice'));
     await tester.pumpAndSettle();
 
-    expect(result, '00000123456');
+    expect(result, closedAlpha ? '00Ab-C' : '00000123456');
   });
 
   testWidgets('invalid QR stays in scanner and displays a safe error', (
@@ -92,14 +95,13 @@ void main() {
     expect(find.textContaining('example.test'), findsNothing);
   });
 
-  testWidgets('canonical but real-looking QR cannot leave the scanner', (
-    tester,
-  ) async {
+  testWidgets('unsupported QR cannot leave the scanner', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: StudentQrScannerPage(
           scannerBuilder: (context, onValue, onProblem) => FilledButton(
-            onPressed: () => onValue('202611091234'),
+            onPressed: () =>
+                onValue(closedAlpha ? 'invalid ID' : '202611091234'),
             child: const Text('Emit non-synthetic QR'),
           ),
         ),
@@ -108,10 +110,17 @@ void main() {
     await tester.tap(find.text('Emit non-synthetic QR'));
     await tester.pumpAndSettle();
     expect(
-      find.text('Development scanning accepts synthetic test IDs only.'),
+      find.text(
+        closedAlpha
+            ? 'This QR code is not a valid Student ID Number.'
+            : 'Development scanning accepts synthetic test IDs only.',
+      ),
       findsOneWidget,
     );
-    expect(find.textContaining('202611091234'), findsNothing);
+    expect(
+      find.textContaining(closedAlpha ? 'invalid ID' : '202611091234'),
+      findsNothing,
+    );
   });
 
   testWidgets('camera permission denial offers settings and retry', (
@@ -148,7 +157,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.text(
-        'Camera permission is required to scan an approved synthetic test QR code.',
+        closedAlpha ? 'Camera permission is required to scan an HNU ID.' : 'Camera permission is required to scan an approved synthetic test QR code.',
       ),
       findsOneWidget,
     );

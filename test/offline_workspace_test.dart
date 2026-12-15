@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hnu_dash_mobile/development_scan_policy.dart';
 import 'package:hnu_dash_mobile/offline_capture.dart';
 import 'package:hnu_dash_mobile/offline_completion.dart';
 import 'package:hnu_dash_mobile/scan_ingestion.dart';
@@ -318,7 +319,9 @@ void main() {
     );
     expect(scans.saved, 0);
     await tap('Entrance');
-    await tap('Scan synthetic ID offline');
+    await tap(
+      closedAlpha ? 'Scan HNU ID offline' : 'Scan synthetic ID offline',
+    );
     await tester.tap(find.text('Use synthetic QR'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
@@ -329,7 +332,9 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(scans.saved, 0);
-    await tap('Scan synthetic ID offline');
+    await tap(
+      closedAlpha ? 'Scan HNU ID offline' : 'Scan synthetic ID offline',
+    );
     await tester.tap(find.text('Use synthetic QR'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
@@ -423,7 +428,9 @@ void main() {
     await tester.pumpAndSettle();
     await tap('Enter offline capture mode');
     await tap('Entrance');
-    await tap('Scan synthetic ID offline');
+    await tap(
+      closedAlpha ? 'Scan HNU ID offline' : 'Scan synthetic ID offline',
+    );
     await tester.tap(find.text('Use synthetic QR'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));

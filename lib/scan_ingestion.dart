@@ -345,7 +345,7 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
     if (!isApprovedDevelopmentStudentId(studentId)) {
       return const ScanAttemptResult(
         record: null,
-        message: 'Development scanning accepts synthetic test IDs only.',
+        message: 'Unsupported Student ID for this build.',
         retryAllowed: false,
       );
     }
@@ -394,7 +394,7 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
     if (!isApprovedDevelopmentStudentId(record.studentId)) {
       return ScanAttemptResult(
         record: record,
-        message: 'This saved attempt is not an approved synthetic test ID. It has been preserved for support and cannot be submitted.',
+        message: 'This saved attempt is not supported by this build. It has been preserved for support and cannot be submitted.',
         retryAllowed: false,
       );
     }

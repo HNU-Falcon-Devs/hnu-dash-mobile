@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hnu_dash_mobile/development_scan_policy.dart';
 import 'package:hnu_dash_mobile/main.dart';
 import 'package:hnu_dash_mobile/scan_ingestion.dart';
 import 'package:hnu_dash_mobile/secure_attendance_store.dart';
@@ -410,7 +411,7 @@ void main() {
     expect(find.textContaining('ACCEPTED'), findsOneWidget);
   });
 
-  testWidgets('injected non-synthetic scan never reaches the gateway', (
+  testWidgets('injected unsupported scan never reaches the gateway', (
     tester,
   ) async {
     final gateway = FakeGateway('staff-a')
@@ -422,7 +423,7 @@ void main() {
       buildApp(
         gateway,
         scanGateway: scanGateway,
-        scannerStudentId: '202611091234',
+        scannerStudentId: closedAlpha ? 'invalid ID' : '202611091234',
       ),
     );
     await tester.pumpAndSettle();

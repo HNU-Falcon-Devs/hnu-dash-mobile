@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hnu_dash_mobile/development_scan_policy.dart';
 import 'package:hnu_dash_mobile/offline_capture.dart';
 import 'package:hnu_dash_mobile/secure_attendance_store.dart';
 import 'package:path/path.dart' as path;
@@ -180,7 +181,10 @@ void main() {
       ));
       final prep = fixture.parse(request.id);
       store.saveOfflinePreparation(prep);
-      final claim = capture(fixture.guard(prep), 'SYNTHETIC-00Ab-C');
+      final claim = capture(
+        fixture.guard(prep),
+        closedAlpha ? '00Ab-C' : 'SYNTHETIC-00Ab-C',
+      );
       await store.close();
 
       store = await open(staff: staffB);

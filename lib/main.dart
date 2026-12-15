@@ -13,7 +13,7 @@ const _key = String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY');
 const _missingConfigurationMessage =
     'Development configuration required. Supply SUPABASE_URL and '
     'SUPABASE_PUBLISHABLE_KEY using --dart-define. '
-    'Use synthetic Student IDs only.';
+    'Check the authorized build configuration.';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();

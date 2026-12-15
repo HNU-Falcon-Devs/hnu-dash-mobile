@@ -527,7 +527,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
             controller: _taskScroll,
             padding: const EdgeInsets.all(16),
             children: [
-              const Text('Synthetic IDs only. Not official attendance.'),
+              const Text(developmentOnlyMessage),
               const Text(
                 'Staff: collect → Head: close collection → Staff: sync and '
                 'complete → Head: seal, reconcile and finalize.',

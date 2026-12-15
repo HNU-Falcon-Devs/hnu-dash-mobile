@@ -1928,7 +1928,11 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                               ? _startOfflineCapture
                               : null,
                           icon: const Icon(Icons.qr_code_scanner),
-                          label: const Text('Scan synthetic ID offline'),
+                          label: const Text(
+                            closedAlpha
+                                ? 'Scan HNU ID offline'
+                                : 'Scan synthetic ID offline',
+                          ),
                         ),
                         TextButton(
                           onPressed: _exitOffline,

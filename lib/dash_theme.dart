@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'development_scan_policy.dart';
+
 String manilaTime(DateTime time) {
   final date = time.toUtc().add(const Duration(hours: 8));
   String pad(int value) => value.toString().padLeft(2, '0');
@@ -85,9 +87,10 @@ class DashStatusColors {
   final Color foreground;
 }
 
-const developmentOnlyMessage =
-    'Synthetic Student IDs only. '
-    'Real attendance collection is not authorized.';
+const developmentOnlyMessage = closedAlpha
+    ? 'Closed alpha only. Scan consenting participants only. No official attendance.'
+    : 'Synthetic Student IDs only. '
+          'Real attendance collection is not authorized.';
 
 DashStatusColors dashStatusColors(ColorScheme scheme, DashStatus status) {
   final dark = scheme.brightness == Brightness.dark;

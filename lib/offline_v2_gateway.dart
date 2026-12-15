@@ -450,7 +450,7 @@ class OfflineV2Controller {
     if (!isApprovedDevelopmentStudentId(studentId) ||
         _pending != null ||
         _captureOperation) {
-      throw StateError('Approved synthetic QR required.');
+      throw StateError('Approved Student ID QR required.');
     }
     final segment = _segment;
     _captureOperation = true;
