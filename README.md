@@ -1,6 +1,11 @@
 # HNU DASH Mobile
 
-Flutter Android companion for HNU DASH. As of 2026-11-26, M4.3A/B synthetic offline capture, upload and preparation accounting are merged; [post-merge CI](https://github.com/HNU-Falcon-Devs/hnu-dash-mobile/actions/runs/45547158608) passed 91 tests, APK build and SQLCipher ABI verification. The existing M2.5 **development-only online workflow** remains:
+## Current closed-alpha status — 2026-12-15
+
+The hosted Backend admission boundary is [accepted](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/24#issuecomment-7731517065), limited to five consenting verified HNU accounts and simulated attendance. [Mobile #31](https://github.com/HNU-Falcon-Devs/hnu-dash-mobile/pull/31) is merged at `c80eed7`; [post-merge integrity](https://github.com/HNU-Falcon-Devs/hnu-dash-mobile/actions/runs/49510632168) and [unsigned development release](https://github.com/HNU-Falcon-Devs/hnu-dash-mobile/actions/runs/49510632161) passed. The private signed alpha debug APK is already built, with exact artifact receipt in the [restart checkpoint](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/24#issuecomment-7731581718). **Manual testing is paused until the owner confirms testers are available.** Installation, physical QR verification and current policy-2 device testing are not yet accepted. Verify existing APK checksum/runtime equivalence and signing compatibility; do not erase existing evidence or rebuild merely because a documentation or merge SHA changed. Standard builds remain synthetic; only the explicit closed-alpha build permits bounded canonical ID scanning. No official attendance or distribution approval.
+
+## Historical online workflow
+Flutter Android companion for HNU DASH. Historically, as of 2026-11-26, M4.3A/B synthetic offline capture, upload and preparation accounting are merged; [post-merge CI](https://github.com/HNU-Falcon-Devs/hnu-dash-mobile/actions/runs/45547158608) passed 91 tests, APK build and SQLCipher ABI verification. The existing M2.5 **development-only online workflow** remains:
 
 1. Select an assigned event whose Backend state is `OPEN`.
 2. Select one of that event's configured IN/OUT checkpoints.
