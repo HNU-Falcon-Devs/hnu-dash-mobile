@@ -1817,6 +1817,14 @@ void main() {
       await tester.tap(find.text('Open policy 2'));
       await tester.pumpAndSettle();
       expect(find.text('Stop collecting'), findsOneWidget);
+      final guidance = find.textContaining(
+        'Server status unknown. Scans save',
+      );
+      expect(guidance, findsOneWidget);
+      expect(
+        tester.getTopLeft(guidance).dy,
+        lessThan(tester.getTopLeft(find.text('Scan QR')).dy),
+      );
       expect(
         tester.getTopLeft(find.text('Scan QR')).dy,
         lessThan(tester.getTopLeft(find.textContaining('Queued locally:')).dy),
@@ -2384,10 +2392,20 @@ void main() {
         findsOneWidget,
       );
 
+      final recovery = find.text('Recover original attempted uploads');
+      final warning = find.textContaining(
+        'Original upload acknowledgement is unconfirmed: 1 scan.',
+      );
+      expect(warning, findsOneWidget);
+      expect(find.textContaining('may already have received'), findsOneWidget);
+      expect(
+        tester.getTopLeft(warning).dy,
+        lessThan(tester.getTopLeft(recovery).dy),
+      );
       backend.submitStarted = Completer<void>();
       backend.releaseSubmit = Completer<void>();
       backend.loseSubmit = true;
-      await tester.tap(find.text('Recover original attempted uploads'));
+      await tester.tap(recovery);
       await tester.pump();
       expect(backend.submitStarted!.isCompleted, isTrue);
       owner = staffB;
@@ -2499,7 +2517,16 @@ void main() {
         backend.loseComplete = true;
         await tester.tap(complete);
         await tester.pump(const Duration(milliseconds: 300));
-        await tester.tap(find.text('Declare 1'));
+        expect(
+          find.textContaining('1 scan has been acknowledged by the server.'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('permanently ends collection for it'),
+          findsOneWidget,
+        );
+        expect(backend.completions, isEmpty);
+        await tester.tap(find.text('Complete with 1 scan'));
         await tester.pumpAndSettle();
         expect(backend.completions, [1]);
         expect(controller.selected!.intent, 1);
@@ -2520,7 +2547,11 @@ void main() {
           find.textContaining('Preparation: $preparationV2'),
           findsWidgets,
         );
-        await tester.tap(find.text('Declare 1'));
+        expect(
+          find.textContaining('Retry the original saved declaration of 1 scan.'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Retry declaration (1 scan)'));
         await tester.pumpAndSettle();
         expect(backend.completions, [1, 1]);
         expect(controller.selected!.completionReceipt!['replayed'], isTrue);
@@ -2591,7 +2622,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Complete preparation?'), findsOneWidget);
       expect(backend.completions, isEmpty);
-      await tester.tap(find.text('Declare 0'));
+      expect(
+        find.textContaining('0 scans have been acknowledged by the server.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Complete with 0 scans'));
       await tester.pumpAndSettle();
       expect(backend.completions, [0]);
       expect(backend.sent, isEmpty);

@@ -635,6 +635,18 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                         'Planned window: ${manilaTime(checkpoint.opens)} – '
                         '${manilaTime(checkpoint.closes)}. Advisory only.',
                       ),
+                  Text(
+                    currentStatus == null
+                        ? 'Server status unknown. Scans save locally. Stop '
+                              'collecting and check status before sync.'
+                        : currentStatus.state == 'DRAFT' ||
+                              currentStatus.state == 'OPEN'
+                        ? 'Last check: ${currentStatus.state}. Scans save '
+                              'locally. Head must close collection before '
+                              'sync; stop and check status.'
+                        : 'Last check: ${currentStatus.state}. Scans save '
+                              'locally; stop and check status before sync.',
+                  ),
                   FilledButton(
                     onPressed: _busy || controller.selectedCheckpoint == null
                         ? null
@@ -695,12 +707,6 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                   const Text(
                     'Original unresolved evidence remains saved. '
                     'Do not create replacement scans.',
-                  ),
-                if (counts.attempted > 0)
-                  const Text(
-                    'Original upload acknowledgement is unconfirmed. '
-                    'The server may already have received it. Check status or '
-                    'retry the same saved evidence; never replace it.',
                   ),
                 if (currentStatus?.state == 'FINALIZED')
                   const Text(
@@ -785,6 +791,14 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                           }),
                     child: const Text('Check server status'),
                   ),
+                  if (hasAttempted)
+                    Text(
+                      'Original upload acknowledgement is unconfirmed: '
+                      '${counts.attempted} '
+                      '${counts.attempted == 1 ? "scan" : "scans"}. '
+                      'The server may already have received this evidence. '
+                      'Retry the same saved evidence; never replace it.',
+                    ),
                   FilledButton(
                     onPressed: _busy || (!newUploadEligible && !hasAttempted)
                         ? null
@@ -805,14 +819,28 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                         ? null
                         : () => _run('Completion', (epoch) async {
                             final count = counts.submitted;
+                            final acknowledged = count == 1
+                                ? '1 scan has been acknowledged by the server.'
+                                : '$count scans have been acknowledged by the server.';
+                            final countLabel =
+                                '$count ${count == 1 ? "scan" : "scans"}';
+                            final intent = saved.intent;
+                            final retryNotice = intent == null
+                                ? ''
+                                : 'Retry the original saved declaration of '
+                                      '$intent ${intent == 1 ? "scan" : "scans"}. ';
                             if (await _confirm(
                               'Complete preparation?',
                               '${saved.preparation.receipt['event_title']}\n'
                                   'Preparation: ${saved.preparation.id}\n'
-                                  'Declare $count distinct acknowledged claims. '
-                                  'This stops collection permanently, not attendance acceptance. '
-                                  'The Head still reconciles and finalizes.',
-                              'Declare $count',
+                                  '$acknowledged '
+                                  '$retryNotice'
+                                  'Completing this preparation permanently ends '
+                                  'collection for it. The Head still needs to '
+                                  'reconcile and finalize attendance.',
+                              intent == null
+                                  ? 'Complete with $countLabel'
+                                  : 'Retry declaration ($countLabel)',
                             )) {
                               if (!_current(epoch)) return;
                               await controller.complete(count);
