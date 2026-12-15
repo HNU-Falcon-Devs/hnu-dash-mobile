@@ -2,7 +2,7 @@
 
 ## Ownership and authority
 
-- This repository owns the Flutter Android Staff client and synthetic online/offline evidence capture UI, not the Web UI or authoritative Backend.
+- This repository owns the Flutter Android Staff client and online/offline evidence capture UI, not the Web UI or authoritative Backend.
 - Mobile reads assigned events and checkpoints through the merged Backend M2.1 contract and submits confirmed online scan evidence only through the merged M2.3 `ingest_attendance_scan` RPC.
 - Backend owns identity verification, Staff membership/assignment, event and checkpoint ownership/state, server-time capture windows, frozen-roster eligibility, duplicate classification, and immutable receipts. The client must never grant itself Staff privileges or declare official attendance.
 - Backend contracts: [M2.1 Staff assignment and activation](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/blob/main/docs/integration/milestone-2-part-1.md) and [M2.3 online scan ingestion](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/blob/main/docs/integration/milestone-2-part-3-scan-ingestion.md). Closed Backend PR #2 is superseded and is not an API specification. Shared contract changes require WhiteTree Orchestrator approval.
@@ -10,7 +10,7 @@
 ## Online scan invariants
 
 - New captures require an assigned event whose current client-visible state is `OPEN`, a Staff-selected checkpoint, a camera-decoded canonical Student ID, and explicit confirmation. Backend remains authoritative and rejects stale/unauthorized requests.
-- M2.5 accepts **synthetic development QR input** only: preserve the canonical Student ID string, including leading zeros, case, and hyphens; require `^[A-Za-z0-9-]{1,64}$` plus the synthetic allowlist documented in README. Never trim, parse as a number, or infer URL/JSON/encoded formats. The physical HNU ID QR payload is **not specified**; obtain an approved Backend-owned mapping rule before real-ID scanning.
+- Ordinary builds require the README synthetic allowlist. Only an explicit `--dart-define=DASH_CLOSED_ALPHA=true` build accepts owner-confirmed plain-text HNU ID QR input under the [Backend #9 bounded mapping](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/blob/1fc495e268b214a43ca6811d99d0d7fd8757b8b3/docs/integration/milestone-2-part-3-scan-ingestion.md). For both online and offline capture require the entire string to match `^[A-Za-z0-9-]{1,64}$`. Preserve leading zeros, case and hyphens. Never trim, parse numbers, unwrap encodings or log raw credentials. QR identifies a student only. Backend controls admission and roster eligibility.
 - Generate one UUIDv4 after confirmation, persist the exact event/checkpoint/student payload and authenticated Staff UUID, then submit immediately. Never create a replacement UUID after timeout.
 - Local `pending` means **no authoritative receipt**. Only a validated Backend receipt with `scan_id`, `outcome`, `received_at`, and `replayed` can become accepted/rejected/duplicate in local storage. A replay must preserve the original outcome and server timestamp.
 - Retry is explicit and one record at a time, using the same UUID and unchanged payload. No automatic retry, background synchronization or bulk upload in the online path; never convert a pending online attempt to offline evidence. A **pending** attempt blocks new scanning. Terminally blocked evidence stays preserved for support; unrelated new captures may proceed only when no pending attempt remains.
@@ -21,7 +21,7 @@
 
 - [Mobile #14](https://github.com/HNU-Falcon-Devs/hnu-dash-mobile/issues/14) authorizes the synthetic-only foundation against the [merged M4.1 contract](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/blob/13788b8b78c22f31deb269aa1296612936650941/docs/integration/milestone-4-part-1-offline-evidence.md). Use `prepare_offline_capture` and `submit_offline_capture` for capture and upload. [Mobile #16](https://github.com/HNU-Falcon-Devs/hnu-dash-mobile/issues/16) adds only accepted M4.2 Staff status and completion RPCs; no Manager API or per-claim review.
 - Prepare explicitly while online and persist the preparation request UUID before dispatch. Check all response scope and schedule fields; require a conservative elapsed-time bound anchored to the original request. A replay after process restart cannot establish a new time anchor. Device time is untrusted evidence, never proof of eligibility.
-- Enter offline mode explicitly. Capture camera-only synthetic IDs with confirmation and immutable UUID/payload. Persist separately from online scans in the same encrypted store; pending online attempts block offline capture. Keep queued and blocked evidence across account changes and failures. The 2,400 unresolved-claim installation limit is a synthetic development guard, not a production policy.
+- Enter offline mode explicitly. Capture camera-only IDs under the same build policy with confirmation and immutable UUID/payload. Persist separately from online scans in the same encrypted store; pending online attempts block offline capture. Keep queued and blocked evidence across account changes and failures. The 2,400 unresolved-claim installation limit is a synthetic development guard, not a production policy.
 - Foreground sync is explicit and sequential within one explicitly selected preparation. Retain denied claims; never automatically advance to another preparation or delete evidence. Pin the authenticated owner, bearer and encrypted store for each request. Preserve the exact UUID and payload through ambiguity; only a validated server acknowledgement marks a claim submitted for review. No automatic upload, roster cache, camera image retention or declaration of accepted attendance.
 
 ## M4.3B preparation accounting
@@ -39,7 +39,7 @@
 
 ## Security and privacy gates
 
-- **Synthetic Student IDs only.** Do not test physical HNU ID QR codes or process real attendance until the QR format, retention, recovery, device security, and organizational approvals are established. SQLCipher and account scoping do not themselves authorize production data.
+- Use fictional IDs for tests. The closed-alpha exception requires S00 acceptance, verified Backend admission and owner authorization before use with consenting participants. It grants no institutional attendance, device installation, production or distribution approval. Keep legacy unassigned evidence isolated and non-submittable in every build.
 - Never ship Backend service-role keys, Google client secrets, commit credentials, proxy HNU MIS passwords, or implement client-only authorization.
 - Do not read or cache frozen rosters, decide local eligibility, infer rejected reasons, or mutate event lifecycle.
 - Do not purge pending/legacy records because a session ends, an event closes, an upload fails, or a user signs out. Follow an approved recovery and retention policy.
