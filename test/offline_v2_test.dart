@@ -1817,9 +1817,7 @@ void main() {
       await tester.tap(find.text('Open policy 2'));
       await tester.pumpAndSettle();
       expect(find.text('Stop collecting'), findsOneWidget);
-      final guidance = find.textContaining(
-        'Server status unknown. Scans save',
-      );
+      final guidance = find.textContaining('Server status unknown. Scans save');
       expect(guidance, findsOneWidget);
       expect(
         tester.getTopLeft(guidance).dy,
@@ -2547,10 +2545,8 @@ void main() {
           find.textContaining('Preparation: $preparationV2'),
           findsWidgets,
         );
-        expect(
-          find.textContaining('Retry the original saved declaration of 1 scan.'),
-          findsOneWidget,
-        );
+        const retryMessage = 'Retry the original saved declaration of 1 scan.';
+        expect(find.textContaining(retryMessage), findsOneWidget);
         await tester.tap(find.text('Retry declaration (1 scan)'));
         await tester.pumpAndSettle();
         expect(backend.completions, [1, 1]);
