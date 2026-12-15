@@ -1436,7 +1436,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
               ),
               subtitle: Text(
                 '${affiliation.role == 'leader' ? 'Head' : 'Officer'}'
-                '${supportsV2 ? ' · Policy 2 assigned events' : ''}',
+                '${supportsV2 ? ' · View organization assignments' : ''}',
               ),
               trailing: supportsV2 ? const Icon(Icons.chevron_right) : null,
               onTap: canOpenV2
@@ -1677,7 +1677,6 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                           ),
                         ),
                       if (!_offlineMode) ...[
-                        ..._identityChildren(context),
                         if (widget.gateway is SupabaseStaffGateway &&
                             widget.scanGateway is SupabaseStaffScanGateway)
                           FilledButton(
@@ -1686,15 +1685,19 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                                 ? _openV2Assignments
                                 : null,
                             child: const Text(
-                              'Open offline-first assigned events',
+                              'Policy 2 — assigned events',
                             ),
                           ),
+                        ..._identityChildren(context),
                         if (widget.gateway is SupabaseStaffGateway)
                           const Text(
-                            'Legacy policy-1 collection remains available below.',
+                            'Use Activity for saved evidence and recovery. '
+                            'Organization links above filter assigned events.',
                           ),
                         Text(
-                          'Assigned events',
+                          widget.gateway is SupabaseStaffGateway
+                              ? 'Legacy policy 1 — assigned events'
+                              : 'Assigned events',
                           style: Theme.of(context).textTheme.headlineSmall,
                         ),
                         const Text('Last loaded assignments • Asia/Manila'),
@@ -1724,7 +1727,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                               ? _openV2Assignments
                               : null,
                           child: const Text(
-                            'Policy 2 assigned events and recovery',
+                            'Policy 2 — saved evidence and recovery',
                           ),
                         ),
                     ] else if (root == StaffRoot.settings) ...[

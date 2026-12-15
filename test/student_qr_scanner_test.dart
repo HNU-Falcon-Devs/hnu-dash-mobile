@@ -142,6 +142,14 @@ void main() {
       findsOneWidget,
     );
 
+    expect(
+      find.widgetWithText(FilledButton, 'Open app settings'),
+      findsOneWidget,
+    );
+    expect(
+      find.widgetWithText(OutlinedButton, 'Retry camera'),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Open app settings'));
     await tester.pumpAndSettle();
     expect(openedSettings, isTrue);

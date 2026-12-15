@@ -1712,7 +1712,7 @@ void main() {
         expect(find.text('Engineering'), findsOneWidget);
         expect(find.text('officer@hnu.edu.ph'), findsOneWidget);
         expect(find.text('Legacy assembly'), findsOneWidget);
-        final allAssignments = find.text('Open offline-first assigned events');
+        final allAssignments = find.text('Policy 2 — assigned events');
         expect(allAssignments, findsOneWidget);
         await tester.tap(find.text('Student Council'));
         await tester.pumpAndSettle();
@@ -1722,6 +1722,10 @@ void main() {
         // The selected organization is only a discovery filter. Original
         // evidence from Engineering remains available in this workspace.
         expect(find.text('Synthetic assembly'), findsOneWidget);
+        expect(
+          find.text('Other organizations — retained recovery'),
+          findsOneWidget,
+        );
         await tester.tap(find.text('Registered assembly'));
         await tester.pumpAndSettle();
         expect(find.text('Prepare online'), findsOneWidget);
@@ -1738,7 +1742,7 @@ void main() {
         binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         await tester.pump();
-        await tester.tap(find.text('Policy 2 assigned events and recovery'));
+        await tester.tap(find.text('Policy 2 — saved evidence and recovery'));
         await tester.pumpAndSettle();
         gateway.pendingLegacy!.completeError(StateError('Legacy unavailable'));
         await tester.pumpAndSettle();
@@ -1808,6 +1812,10 @@ void main() {
       await tester.tap(find.text('Open policy 2'));
       await tester.pumpAndSettle();
       expect(find.text('Stop collecting'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('Scan QR')).dy,
+        lessThan(tester.getTopLeft(find.textContaining('Queued locally:')).dy),
+      );
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.text('Stop collecting'), findsOneWidget);
