@@ -124,12 +124,13 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(
-            textScaler: const TextScaler.linear(1.4),
-          ),
-          child: child!,
-        ),
+        builder: (context, child) {
+          final data = MediaQuery.of(context);
+          return MediaQuery(
+            data: data.copyWith(textScaler: const TextScaler.linear(1.4)),
+            child: child!,
+          );
+        },
         home: StudentQrScannerPage(
           openSettings: () async {
             openedSettings = true;
