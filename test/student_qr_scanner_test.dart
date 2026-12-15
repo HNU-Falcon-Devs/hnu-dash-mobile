@@ -118,8 +118,19 @@ void main() {
     tester,
   ) async {
     var openedSettings = false;
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
+        builder: (context, child) {
+          final data = MediaQuery.of(context);
+          return MediaQuery(
+            data: data.copyWith(textScaler: const TextScaler.linear(1.4)),
+            child: child!,
+          );
+        },
         home: StudentQrScannerPage(
           openSettings: () async {
             openedSettings = true;
@@ -142,10 +153,17 @@ void main() {
       findsOneWidget,
     );
 
+    final settings = find.widgetWithText(FilledButton, 'Open app settings');
+    final retry = find.widgetWithText(OutlinedButton, 'Retry camera');
+    expect(settings, findsOneWidget);
+    expect(retry, findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('Open app settings'));
     await tester.tap(find.text('Open app settings'));
     await tester.pumpAndSettle();
     expect(openedSettings, isTrue);
 
+    await tester.ensureVisible(find.text('Retry camera'));
     await tester.tap(find.text('Retry camera'));
     await tester.pumpAndSettle();
     expect(find.text('Simulate permission denial'), findsOneWidget);

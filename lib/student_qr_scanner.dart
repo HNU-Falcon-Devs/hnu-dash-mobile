@@ -146,7 +146,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage> {
   Widget _problemPanel(ScannerProblem problem) {
     final denied = problem == ScannerProblem.permissionDenied;
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -162,19 +162,30 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage> {
             if (denied) ...[
               const SizedBox(height: 8),
               const Text(
-                'Allow camera access in Android app settings, then return here.',
+                'Allow camera access in Android app settings, then return '
+                'here and retry. If Android offers a permission prompt, '
+                'you can also retry directly.',
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 12),
-              OutlinedButton(
+              FilledButton(
                 onPressed: _openSettings,
                 child: const Text('Open app settings'),
               ),
-            ],
-            FilledButton(
-              onPressed: _retryCamera,
-              child: const Text('Retry camera'),
-            ),
+              OutlinedButton(
+                onPressed: _retryCamera,
+                child: const Text('Retry camera'),
+              ),
+            ] else
+              FilledButton(
+                onPressed: _retryCamera,
+                child: const Text('Retry camera'),
+              ),
+            if (Navigator.of(context).canPop())
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Back'),
+              ),
           ],
         ),
       ),
