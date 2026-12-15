@@ -1684,9 +1684,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                                 _scanStoreReady && !_scanBusy && _foreground
                                 ? _openV2Assignments
                                 : null,
-                            child: const Text(
-                              'Policy 2 — assigned events',
-                            ),
+                            child: const Text('Policy 2 — assigned events'),
                           ),
                         ..._identityChildren(context),
                         if (widget.gateway is SupabaseStaffGateway)

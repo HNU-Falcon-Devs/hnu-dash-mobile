@@ -152,14 +152,10 @@ void main() {
       findsOneWidget,
     );
 
-    expect(
-      find.widgetWithText(FilledButton, 'Open app settings'),
-      findsOneWidget,
-    );
-    expect(
-      find.widgetWithText(OutlinedButton, 'Retry camera'),
-      findsOneWidget,
-    );
+    final settings = find.widgetWithText(FilledButton, 'Open app settings');
+    final retry = find.widgetWithText(OutlinedButton, 'Retry camera');
+    expect(settings, findsOneWidget);
+    expect(retry, findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.ensureVisible(find.text('Open app settings'));
     await tester.tap(find.text('Open app settings'));

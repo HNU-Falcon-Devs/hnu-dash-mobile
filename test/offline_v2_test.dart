@@ -1729,14 +1729,11 @@ void main() {
         await tester.tap(find.text('Registered assembly'));
         await tester.pumpAndSettle();
         expect(find.text('Prepare online'), findsOneWidget);
-        expect(
-          tester.getTopLeft(find.text('Prepare online')).dy,
-          lessThan(
-            tester
-                .getTopLeft(find.text('Other organizations — retained recovery'))
-                .dy,
-          ),
+        final prepareTop = tester.getTopLeft(find.text('Prepare online')).dy;
+        final otherHeading = find.text(
+          'Other organizations — retained recovery',
         );
+        expect(prepareTop, lessThan(tester.getTopLeft(otherHeading).dy));
         expect(backend.calls, [V2Rpc.prepare]);
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
