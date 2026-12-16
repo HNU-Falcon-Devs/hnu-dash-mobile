@@ -2,9 +2,20 @@
 
 ## Hosted closed alpha
 
-The [accepted hosted environment](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/24#issuecomment-7731517065) uses Google sign-in for five consenting HNU accounts and simulated attendance. The default Flutter entrypoint uses Google OAuth with `dev.hnudash.mobile://login-callback`. Build privately with the hosted public Supabase configuration and `DASH_CLOSED_ALPHA=true`. The default scan policy remains synthetic. Local password-based QA uses separate harness entrypoints and an isolated local Backend.
+The [accepted hosted environment](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/24#issuecomment-7731517065) uses Google sign-in for five consenting HNU accounts and simulated attendance. The default Flutter entrypoint uses Google OAuth with `dev.hnudash.mobile://login-callback`. Local password-based QA uses separate harness entrypoints, the `.qa` application ID and an isolated local Backend. The default scan policy remains synthetic.
 
-[Participant testing is paused](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/24#issuecomment-7731581718). The private APK uses the existing debug signer and application ID. Release signing is deferred. Before any separately authorized installation, verify the installed signature and preserve device evidence. Physical QR and OAuth acceptance remain pending.
+Build a non-debuggable hosted candidate using the project's public configuration:
+
+```bash
+flutter pub get --enforce-lockfile
+flutter build apk --release --no-pub --target=lib/main.dart \
+  --dart-define=DASH_CLOSED_ALPHA=true \
+  --dart-define=SUPABASE_URL=https://YOUR-PROJECT.supabase.co \
+  --dart-define=SUPABASE_PUBLISHABLE_KEY=YOUR-PUBLISHABLE-KEY
+python3 scripts/verify_unsigned_release.py apk build/app/outputs/flutter-apk/app-release.apk
+```
+
+[Participant testing is paused](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/24#issuecomment-7731581718). The previously qualified owner APK used debug mode and the existing debug signer. The command above produces an unsigned APK. Any separately authorized in-place update must retain `dev.hnudash.hnu_dash_mobile` and the installed signing certificate, and preserve encrypted attendance evidence and account associations. Verify the candidate and installed APK before installation. Distribution signing remains deferred. Physical QR qualification remains pending.
 
 Flutter Android companion for HNU DASH. As of 2026-11-26, M4.3A/B synthetic offline capture, upload and preparation accounting are merged; [post-merge CI](https://github.com/HNU-Falcon-Devs/hnu-dash-mobile/actions/runs/45547158608) passed 91 tests, APK build and SQLCipher ABI verification. The existing M2.5 **development-only online workflow** remains:
 

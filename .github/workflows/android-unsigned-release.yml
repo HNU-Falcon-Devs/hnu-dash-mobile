@@ -30,9 +30,12 @@ jobs:
           git diff --exit-code -- pubspec.lock
           flutter pub deps --json
           python3 scripts/verify_unsigned_release.py inventory
-      - name: Build unsigned development APK
+      - name: Build unsigned APK with the closed-alpha entrypoint
         run: |
-          flutter build apk --release --no-pub --dart-define=SUPABASE_URL=https://hnu-dash-qa.invalid --dart-define=SUPABASE_PUBLISHABLE_KEY=synthetic-development-only
+          flutter build apk --release --no-pub --target=lib/main.dart \
+            --dart-define=DASH_CLOSED_ALPHA=true \
+            --dart-define=SUPABASE_URL=https://hnu-dash-qa.invalid \
+            --dart-define=SUPABASE_PUBLISHABLE_KEY=synthetic-development-only
           git diff --exit-code -- pubspec.lock
       - name: Inspect Android release dependencies
         working-directory: android
