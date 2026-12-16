@@ -197,7 +197,11 @@ void main() {
   ) async {
     await tester.pumpWidget(const HnuDashMobileApp());
     expect(
-      find.textContaining('Development configuration required'),
+      find.textContaining(
+        closedAlpha
+            ? 'Contact the alpha coordinator'
+            : 'Development configuration required',
+      ),
       findsOneWidget,
     );
   });
@@ -212,7 +216,7 @@ void main() {
     gateway.setAccount('staff-a');
     await tester.pumpAndSettle();
     expect(
-      find.text('No assigned events are currently available.'),
+      find.textContaining('No events are assigned to you.'),
       findsOneWidget,
     );
   });
@@ -227,7 +231,10 @@ void main() {
     await tester.pumpWidget(buildApp(gateway));
     await tester.pumpAndSettle();
     expect(find.text('BSIT Assembly'), findsOneWidget);
-    expect(find.text('DEVELOPMENT ONLY'), findsOneWidget);
+    expect(
+      find.text(closedAlpha ? 'Closed alpha' : 'DEVELOPMENT ONLY'),
+      findsOneWidget,
+    );
     expect(find.textContaining('2026-11-08 09:00 PHT'), findsOneWidget);
     expect(find.textContaining('Last observed state: OPEN'), findsOneWidget);
     await tester.tap(find.text('BSIT Assembly'));
@@ -505,7 +512,7 @@ void main() {
     await tester.tap(find.text('Retry'));
     await tester.pumpAndSettle();
     expect(
-      find.text('No assigned events are currently available.'),
+      find.textContaining('No events are assigned to you.'),
       findsOneWidget,
     );
   });

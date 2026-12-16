@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'dash_theme.dart';
+import 'development_scan_policy.dart';
 import 'scan_ingestion.dart';
 import 'secure_supabase_storage.dart';
 import 'secure_value_store.dart';
@@ -10,10 +11,11 @@ import 'staff_workspace.dart';
 
 const _url = String.fromEnvironment('SUPABASE_URL');
 const _key = String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY');
-const _missingConfigurationMessage =
-    'Development configuration required. Supply SUPABASE_URL and '
-    'SUPABASE_PUBLISHABLE_KEY using --dart-define. '
-    'Check the authorized build configuration.';
+const _missingConfigurationMessage = closedAlpha
+    ? 'This build cannot connect to DASH. Contact the alpha coordinator.'
+    : 'Development configuration required. Supply SUPABASE_URL and '
+          'SUPABASE_PUBLISHABLE_KEY using --dart-define. '
+          'Check the authorized build configuration.';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -45,7 +47,7 @@ Future<void> main() async {
         secureValues: secureValues,
       );
     } catch (_) {
-      configurationError = 'Secure device storage could not be initialized. Sign-in and attendance scanning are disabled. Existing local records have not been intentionally removed.';
+      configurationError = 'Could not open secure storage. Sign-in and scanning are unavailable. Contact your coordinator before changing app storage.';
     }
   }
 
@@ -214,7 +216,7 @@ class ConfigurationScreen extends StatelessWidget {
             const DashNotice(
               status: DashStatus.warning,
               icon: Icons.science_outlined,
-              title: 'DEVELOPMENT ONLY',
+              title: evaluationTitle,
               message: developmentOnlyMessage,
             ),
           ],
