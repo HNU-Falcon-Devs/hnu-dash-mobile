@@ -37,6 +37,8 @@ class ScannerObservation {
     required this.maskedStudentId,
     required this.checkpointLabel,
     required this.checkpointDirection,
+    this.studentFullName,
+    this.studentYearLevel,
     this.warningTitle,
     this.warningMessage,
     this.requiresWarningAck = false,
@@ -46,6 +48,11 @@ class ScannerObservation {
   final String maskedStudentId;
   final String checkpointLabel;
   final String checkpointDirection;
+
+  /// Presentation-only student display metadata when provided by an authorized
+  /// projection or synthetic test fixture. Never used as local eligibility.
+  final String? studentFullName;
+  final String? studentYearLevel;
   final String? warningTitle;
   final String? warningMessage;
   final bool requiresWarningAck;
@@ -1308,10 +1315,25 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                         const SizedBox(height: DashSpace.md),
                         DashSummaryBox(
                           children: [
+                            _ScannerStudentIdentityBlock(
+                              fullName: obs.studentFullName,
+                              yearLevel: obs.studentYearLevel,
+                            ),
+                            const Padding(
+                              padding: EdgeInsets.symmetric(
+                                vertical: DashSpace.sm + 2,
+                              ),
+                              child: Divider(),
+                            ),
                             DashKeyValueRow(
                               label: 'Student ID',
                               value: obs.maskedStudentId,
                               highlight: true,
+                            ),
+                            DashKeyValueRow(
+                              label: 'Checkpoint',
+                              value:
+                                  '${obs.checkpointLabel} (${obs.checkpointDirection})',
                             ),
                             DashKeyValueRow(
                               label: 'Event',
@@ -1320,11 +1342,6 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                             DashKeyValueRow(
                               label: 'Organization',
                               value: session.organizationLabel,
-                            ),
-                            DashKeyValueRow(
-                              label: 'Checkpoint',
-                              value:
-                                  '${obs.checkpointLabel} (${obs.checkpointDirection})',
                             ),
                           ],
                         ),
@@ -1702,4 +1719,100 @@ class _ReticlePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _ReticlePainter oldDelegate) =>
       oldDelegate.color != color;
+}
+
+class _ScannerStudentIdentityBlock extends StatelessWidget {
+  const _ScannerStudentIdentityBlock({this.fullName, this.yearLevel});
+
+  final String? fullName;
+  final String? yearLevel;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final cleanName = fullName?.trim();
+    final cleanYear = yearLevel?.trim();
+    final hasName = cleanName != null && cleanName.isNotEmpty;
+
+    if (!hasName) {
+      return Row(
+        key: const Key('scanner-student-identity-unavailable'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: scheme.surface,
+              shape: BoxShape.circle,
+              border: Border.all(color: scheme.outlineVariant),
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              Icons.person_off_outlined,
+              size: 18,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(width: DashSpace.md - 2),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Student details unavailable',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Name and year level could not be loaded locally. Verify '
+                  'the physical ID before saving.',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Column(
+      key: const Key('scanner-student-identity-resolved'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          cleanName,
+          style: theme.textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: DashSpace.xs + 2),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: scheme.primaryContainer,
+            borderRadius: BorderRadius.circular(DashRadius.pill),
+            border: Border.all(color: scheme.primary.withValues(alpha: 0.25)),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: DashSpace.md - 2,
+              vertical: DashSpace.xs,
+            ),
+            child: Text(
+              (cleanYear != null && cleanYear.isNotEmpty)
+                  ? cleanYear
+                  : 'Year level unavailable',
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: scheme.onPrimaryContainer,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }

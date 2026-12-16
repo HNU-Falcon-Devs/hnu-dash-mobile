@@ -211,15 +211,14 @@ void main() {
     final gateway = FakeGateway();
     addTearDown(gateway.close);
     await tester.pumpWidget(buildApp(gateway));
-    expect(find.text('Staff sign-in'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.byType(DashSplashMark), findsOneWidget);
+    expect(find.text('Continue with Google'), findsOneWidget);
     await tester.tap(find.text('Continue with Google'));
     await tester.pump();
     gateway.setAccount('staff-a');
     await tester.pumpAndSettle();
-    expect(
-      find.textContaining('No events are assigned to you.'),
-      findsOneWidget,
-    );
+    expect(find.text('No organizations yet'), findsOneWidget);
   });
 
   testWidgets('restored session lists assigned events and checkpoints', (
@@ -314,7 +313,7 @@ void main() {
     await expectNoScanAction();
   });
 
-  testWidgets('idle root Back returns to Events without starting work', (
+  testWidgets('idle root Back returns to Home without starting work', (
     tester,
   ) async {
     final gateway = FakeGateway('staff-a')..assigned = [sampleEvent];
@@ -322,14 +321,18 @@ void main() {
     await tester.pumpWidget(buildApp(gateway));
     await tester.pumpAndSettle();
     expect(find.text('Assigned events'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('root-sync')));
+    await tester.tap(find.byKey(const Key('open-drawer-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('drawer-sync')));
     await tester.pumpAndSettle();
     expect(find.text('Assigned events'), findsNothing);
     expect(find.text('Secure sync unavailable'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Assigned events'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('root-account')));
+    await tester.tap(find.byKey(const Key('open-drawer-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('drawer-settings')));
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Appearance'), findsWidgets);
     await tester.binding.handlePopRoute();
@@ -338,7 +341,7 @@ void main() {
     expect(gateway.account, 'staff-a');
   });
 
-  testWidgets('expanded rail keeps the same account-bound destinations', (
+  testWidgets('drawer navigation keeps the same account-bound destinations', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1000, 1600);
@@ -349,15 +352,15 @@ void main() {
     addTearDown(gateway.close);
     await tester.pumpWidget(buildApp(gateway));
     await tester.pumpAndSettle();
-    expect(
-      tester.widget<NavigationRail>(find.byType(NavigationRail)).extended,
-      isTrue,
-    );
     expect(find.byType(NavigationBar), findsNothing);
-    await tester.tap(find.byKey(const Key('root-sync')));
+    await tester.tap(find.byKey(const Key('open-drawer-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('drawer-sync')));
     await tester.pumpAndSettle();
     expect(find.text('Assigned events'), findsNothing);
-    await tester.tap(find.byKey(const Key('root-account')));
+    await tester.tap(find.byKey(const Key('open-drawer-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('drawer-settings')));
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Appearance'), findsWidgets);
     expect(gateway.account, 'staff-a');
@@ -395,7 +398,11 @@ void main() {
     expect(scanGateway.captures.single['eventId'], 'event-1');
     expect(scanGateway.captures.single['checkpointId'], 'checkpoint-1');
     expect(find.textContaining('not finalized attendance'), findsWidgets);
-    await tester.tap(find.byKey(const Key('root-sync')));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('open-drawer-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('drawer-sync')));
     await tester.pumpAndSettle();
     expect(find.text('Evidence received'), findsOneWidget);
   });
@@ -452,7 +459,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Scan Student ID'), findsNothing);
-    await tester.tap(find.byKey(const Key('root-sync')));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('home-sync-banner')));
     await tester.pumpAndSettle();
     expect(find.text('Retry'), findsOneWidget);
     await tester.tap(find.text('Retry'));
@@ -493,10 +502,7 @@ void main() {
     gateway.fail = false;
     await tester.tap(find.text('Retry'));
     await tester.pumpAndSettle();
-    expect(
-      find.textContaining('No events are assigned to you.'),
-      findsOneWidget,
-    );
+    expect(find.text('No organizations yet'), findsOneWidget);
   });
 
   testWidgets('account changes clear previous scan records', (tester) async {
@@ -531,14 +537,20 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('BSIT Assembly'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('root-sync')));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('open-drawer-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('drawer-sync')));
     await tester.pumpAndSettle();
     expect(find.textContaining('••••1111'), findsOneWidget);
 
     gateway.setAccount('staff-b');
     await tester.pumpAndSettle();
     expect(find.textContaining('••••1111'), findsNothing);
-    await tester.tap(find.byKey(const Key('root-sync')));
+    await tester.tap(find.byKey(const Key('open-drawer-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('drawer-sync')));
     await tester.pumpAndSettle();
     expect(find.textContaining('••••2222'), findsOneWidget);
     expect(scanGateway.openedAccounts, ['staff-a', 'staff-b']);
@@ -558,19 +570,23 @@ void main() {
     await tester.pump();
     gateway.pending!.complete([sampleEvent]);
     await tester.pumpAndSettle();
-    expect(find.text('Staff sign-in'), findsOneWidget);
+    expect(find.byKey(const Key('google-sign-in-button')), findsOneWidget);
     expect(find.text('BSIT Assembly'), findsNothing);
     gateway.pending = null;
     gateway.assigned = [];
     gateway.setAccount('staff-b');
     await tester.pumpAndSettle();
     expect(find.text('BSIT Assembly'), findsNothing);
-    await tester.tap(find.byKey(const Key('root-account')));
-    await tester.pump(const Duration(milliseconds: 500));
-    final signOut = find.text('Sign out');
-    await tester.scrollUntilVisible(signOut, 150);
+    await tester.tap(find.byKey(const Key('open-account-button')));
+    await tester.pumpAndSettle();
+    final signOut = find.byKey(const Key('account-sign-out'));
+    await tester.scrollUntilVisible(
+      signOut,
+      150,
+      scrollable: find.byType(Scrollable).last,
+    );
     await tester.tap(signOut);
     await tester.pumpAndSettle();
-    expect(find.text('Staff sign-in'), findsOneWidget);
+    expect(find.byKey(const Key('google-sign-in-button')), findsOneWidget);
   });
 }

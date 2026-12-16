@@ -1,0 +1,775 @@
+import 'package:flutter/material.dart';
+
+import '../dash_theme.dart';
+import '../entry_v2.dart';
+import '../organization_reads.dart';
+import '../scan_ingestion.dart';
+import '../staff_workspace.dart';
+import 'dash_components.dart';
+import 'dash_drawer.dart';
+
+enum _OrgEventFilter { all, assigned, orgWide }
+
+/// Organization workspace with neutral generated banner and two-tab bottom
+/// navigation: Events (assigned operational cards clearly separated from
+/// D01 read-only organization summaries) and People (D02/D03 read-only
+/// Head/Staff directory).
+class DashOrganizationWorkspace extends StatefulWidget {
+  const DashOrganizationWorkspace({
+    super.key,
+    required this.organization,
+    required this.v2Events,
+    required this.v2Preparations,
+    required this.legacyEvents,
+    required this.eventSummaries,
+    required this.eventSummariesLoading,
+    required this.eventSummariesError,
+    required this.people,
+    required this.peopleLoading,
+    required this.peopleError,
+    required this.offline,
+    required this.scanBusy,
+    required this.scanStoreReady,
+    required this.onRefresh,
+    required this.onOpenV2Event,
+    required this.onOpenV2Preparation,
+    required this.onOpenLegacyEvent,
+    required this.onOpenUnassignedSummary,
+  });
+
+  final DashOrgEntry organization;
+  final List<V2AssignedEvent> v2Events;
+  final List<V2PreparationSummary> v2Preparations;
+  final List<StaffEvent> legacyEvents;
+  final List<OrganizationEventSummary>? eventSummaries;
+  final bool eventSummariesLoading;
+  final OrganizationReadException? eventSummariesError;
+  final List<OrganizationPerson>? people;
+  final bool peopleLoading;
+  final OrganizationReadException? peopleError;
+  final bool offline;
+  final bool scanBusy;
+  final bool scanStoreReady;
+  final Future<void> Function() onRefresh;
+  final void Function(V2AssignedEvent event) onOpenV2Event;
+  final void Function(V2PreparationSummary prep, {bool autoResume})
+  onOpenV2Preparation;
+  final void Function(StaffEvent event) onOpenLegacyEvent;
+  final void Function(OrganizationEventSummary summary) onOpenUnassignedSummary;
+
+  @override
+  State<DashOrganizationWorkspace> createState() =>
+      _DashOrganizationWorkspaceState();
+}
+
+class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
+  int _tabIndex = 0; // 0 = Events, 1 = People
+  _OrgEventFilter _filter = _OrgEventFilter.all;
+
+  V2PreparationSummary? _findPrep(V2AssignedEvent event) {
+    for (final p in widget.v2Preparations) {
+      if (p.saved.scope.eventId == event.eventId &&
+          p.saved.scope.assignmentId == event.assignmentId) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  Widget _statePill(String state) {
+    return switch (state) {
+      'OPEN' => const DashStatusPill(
+        status: DashStatus.success,
+        icon: Icons.radio_button_checked_rounded,
+        label: 'Open',
+      ),
+      'SYNCING' => const DashStatusPill(
+        status: DashStatus.info,
+        icon: Icons.cloud_upload_outlined,
+        label: 'Sync open',
+      ),
+      'FINALIZED' => const DashStatusPill(
+        status: DashStatus.neutral,
+        icon: Icons.verified_outlined,
+        label: 'Finalized',
+      ),
+      'CLOSED' || 'LOCKED' => const DashStatusPill(
+        status: DashStatus.neutral,
+        icon: Icons.lock_outline_rounded,
+        label: 'Closed',
+      ),
+      _ => const DashStatusPill(
+        status: DashStatus.neutral,
+        icon: Icons.edit_calendar_outlined,
+        label: 'Draft',
+      ),
+    };
+  }
+
+  Widget _buildV2AssignedCard(
+    BuildContext context,
+    V2AssignedEvent event,
+    V2PreparationSummary? prep,
+  ) {
+    final enabled = widget.scanStoreReady && !widget.scanBusy;
+    final isReadyLocal = prep != null && prep.saved.canCapture;
+    final isSyncing = event.state == 'SYNCING';
+    final isFinalized = event.state == 'FINALIZED';
+    final queued = prep?.counts.queued ?? 0;
+    final attempted = prep?.counts.attempted ?? 0;
+
+    final Widget primaryPill;
+    Widget? secondaryPill;
+    Widget? primaryAction;
+    Widget? secondaryAction;
+
+    if (isFinalized) {
+      primaryPill = _statePill('FINALIZED');
+      if (prep?.saved.disposition == 'completed') {
+        secondaryPill = const DashStatusPill(
+          status: DashStatus.success,
+          icon: Icons.task_alt_rounded,
+          label: 'Completed',
+        );
+      }
+      primaryAction = OutlinedButton(
+        onPressed: enabled ? () => widget.onOpenV2Event(event) : null,
+        child: const Text('View details'),
+      );
+    } else if (isSyncing) {
+      primaryPill = _statePill('SYNCING');
+      if (queued + attempted > 0) {
+        secondaryPill = DashStatusPill(
+          status: DashStatus.warning,
+          icon: Icons.cloud_upload_outlined,
+          label: '${queued + attempted} to sync',
+        );
+      }
+      primaryAction = FilledButton.tonalIcon(
+        style: dashTonalButtonStyle(Theme.of(context).colorScheme),
+        onPressed: enabled
+            ? () => prep != null
+                  ? widget.onOpenV2Preparation(prep)
+                  : widget.onOpenV2Event(event)
+            : null,
+        icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+        label: const Text('Open sync & status'),
+      );
+    } else if (isReadyLocal) {
+      primaryPill = const DashStatusPill(
+        status: DashStatus.success,
+        icon: Icons.offline_pin_outlined,
+        label: 'Ready offline',
+      );
+      secondaryPill = queued > 0
+          ? DashStatusPill(
+              status: DashStatus.info,
+              useBrand: true,
+              icon: Icons.inventory_2_outlined,
+              label: '$queued queued locally',
+            )
+          : _statePill(event.state);
+      primaryAction = FilledButton.icon(
+        onPressed: enabled
+            ? () => widget.onOpenV2Preparation(prep, autoResume: true)
+            : null,
+        icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+        label: Text(queued > 0 ? 'Resume scanning' : 'Start scanning'),
+      );
+      secondaryAction = OutlinedButton(
+        onPressed: enabled ? () => widget.onOpenV2Preparation(prep) : null,
+        child: const Text('Details'),
+      );
+    } else if (event.canPrepare) {
+      primaryPill = const DashStatusPill(
+        status: DashStatus.warning,
+        icon: Icons.download_for_offline_outlined,
+        label: 'Needs prep',
+      );
+      secondaryPill = _statePill(event.state);
+      primaryAction = FilledButton.tonalIcon(
+        style: dashTonalButtonStyle(Theme.of(context).colorScheme),
+        onPressed: enabled ? () => widget.onOpenV2Event(event) : null,
+        icon: const Icon(Icons.download_for_offline_outlined, size: 18),
+        label: const Text('Prepare offline'),
+      );
+      secondaryAction = OutlinedButton(
+        onPressed: enabled ? () => widget.onOpenV2Event(event) : null,
+        child: const Text('Details'),
+      );
+    } else {
+      primaryPill = _statePill(event.state);
+      primaryAction = OutlinedButton(
+        onPressed: enabled ? () => widget.onOpenV2Event(event) : null,
+        child: const Text('View details'),
+      );
+    }
+
+    return DashEventCard(
+      title: event.title,
+      organization: widget.organization.name,
+      schedule: manilaWindow(event.starts, event.ends),
+      primaryPill: primaryPill,
+      secondaryPill: secondaryPill,
+      highlighted: isReadyLocal,
+      onTap: enabled
+          ? () => prep != null
+                ? widget.onOpenV2Preparation(prep)
+                : widget.onOpenV2Event(event)
+          : null,
+      primaryAction: primaryAction,
+      secondaryAction: secondaryAction,
+    );
+  }
+
+  Widget _buildEventsTab(BuildContext context) {
+    final org = widget.organization;
+    final orgV2 = widget.v2Events
+        .where((e) => e.organizationId == org.organizationId)
+        .toList();
+    final orgLegacy = widget.legacyEvents
+        .where((e) => e.organizationId == org.organizationId)
+        .toList();
+    final discoveredKeys = {
+      for (final e in orgV2) '${e.eventId}|${e.assignmentId}',
+    };
+    final standalonePreps = widget.v2Preparations.where((p) {
+      if (p.saved.scope.organizationId != org.organizationId) return false;
+      final key = '${p.saved.scope.eventId}|${p.saved.scope.assignmentId}';
+      if (discoveredKeys.contains(key)) return false;
+      return p.saved.canCapture || p.counts.unresolved > 0;
+    }).toList();
+
+    final assignedIds = {
+      for (final e in orgV2) e.eventId,
+      for (final e in orgLegacy) e.id,
+      for (final p in standalonePreps) p.saved.scope.eventId,
+    };
+
+    // Unassigned authorized summaries (D01) from PR #57 consumer.
+    final unassignedSummaries = (widget.eventSummaries ?? const [])
+        .where((s) => !s.assigned && !assignedIds.contains(s.eventId))
+        .toList();
+
+    final assignedCount =
+        orgV2.length + orgLegacy.length + standalonePreps.length;
+    final totalCount = assignedCount + unassignedSummaries.length;
+    final showAssigned =
+        _filter == _OrgEventFilter.all || _filter == _OrgEventFilter.assigned;
+    final showOrgWide =
+        _filter == _OrgEventFilter.all || _filter == _OrgEventFilter.orgWide;
+
+    final memberMeta = widget.people != null
+        ? '${widget.people!.length} '
+              '${widget.people!.length == 1 ? 'member' : 'members'}'
+        : null;
+
+    return RefreshIndicator(
+      onRefresh: widget.onRefresh,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(
+          DashSpace.lg,
+          DashSpace.md,
+          DashSpace.lg,
+          DashSpace.xxl,
+        ),
+        children: [
+          DashOrgBanner(
+            organizationId: org.organizationId,
+            title: org.name,
+            roleLabel: org.roleDisplayLabel,
+            isHead: org.isHead,
+            leadingMeta: memberMeta,
+            trailingMeta: '$assignedCount assigned to you',
+            minHeight: 120,
+            borderRadius: BorderRadius.circular(DashRadius.lg),
+          ),
+          const SizedBox(height: DashSpace.md),
+
+          if (assignedCount > 0 && unassignedSummaries.isNotEmpty) ...[
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: DashSpace.sm),
+                    child: ChoiceChip(
+                      label: Text('All ($totalCount)'),
+                      selected: _filter == _OrgEventFilter.all,
+                      onSelected: (_) =>
+                          setState(() => _filter = _OrgEventFilter.all),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(right: DashSpace.sm),
+                    child: ChoiceChip(
+                      label: Text('Assigned to me ($assignedCount)'),
+                      selected: _filter == _OrgEventFilter.assigned,
+                      onSelected: (_) =>
+                          setState(() => _filter = _OrgEventFilter.assigned),
+                    ),
+                  ),
+                  ChoiceChip(
+                    label: Text('Org-wide (${unassignedSummaries.length})'),
+                    selected: _filter == _OrgEventFilter.orgWide,
+                    onSelected: (_) =>
+                        setState(() => _filter = _OrgEventFilter.orgWide),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: DashSpace.md),
+          ],
+
+          if (showAssigned && assignedCount > 0) ...[
+            DashSectionHeader(
+              title: 'Assigned to you',
+              trailing:
+                  '$assignedCount ${assignedCount == 1 ? 'event' : 'events'}',
+            ),
+            const SizedBox(height: DashSpace.sm),
+            for (final prep in standalonePreps)
+              Padding(
+                padding: const EdgeInsets.only(bottom: DashSpace.md),
+                child: DashEventCard(
+                  title:
+                      prep.saved.preparation.receipt['event_title'] as String,
+                  organization: org.name,
+                  schedule: prep.saved.canCapture
+                      ? 'Saved locally · Ready for offline scanning'
+                      : 'Capture closed · Local evidence retained',
+                  highlighted: prep.saved.canCapture,
+                  primaryPill: prep.saved.canCapture
+                      ? const DashStatusPill(
+                          status: DashStatus.success,
+                          icon: Icons.offline_pin_outlined,
+                          label: 'Ready offline',
+                        )
+                      : const DashStatusPill(
+                          status: DashStatus.neutral,
+                          icon: Icons.lock_outline_rounded,
+                          label: 'Capture closed',
+                        ),
+                  onTap: widget.scanStoreReady && !widget.scanBusy
+                      ? () => widget.onOpenV2Preparation(prep)
+                      : null,
+                  primaryAction: prep.saved.canCapture
+                      ? FilledButton.icon(
+                          onPressed: widget.scanStoreReady && !widget.scanBusy
+                              ? () => widget.onOpenV2Preparation(
+                                  prep,
+                                  autoResume: true,
+                                )
+                              : null,
+                          icon: const Icon(
+                            Icons.qr_code_scanner_rounded,
+                            size: 18,
+                          ),
+                          label: const Text('Resume local scanning'),
+                        )
+                      : OutlinedButton(
+                          onPressed: widget.scanStoreReady && !widget.scanBusy
+                              ? () => widget.onOpenV2Preparation(prep)
+                              : null,
+                          child: const Text('Open sync & status'),
+                        ),
+                ),
+              ),
+            for (final event in orgV2)
+              Padding(
+                padding: const EdgeInsets.only(bottom: DashSpace.md),
+                child: _buildV2AssignedCard(context, event, _findPrep(event)),
+              ),
+            for (final event in orgLegacy)
+              Padding(
+                padding: const EdgeInsets.only(bottom: DashSpace.md),
+                child: DashEventCard(
+                  title: event.title,
+                  organization: org.name,
+                  schedule: manilaWindow(event.start, event.end),
+                  primaryPill: _statePill(event.state),
+                  secondaryPill: event.offlineEnabled
+                      ? const DashStatusPill(
+                          status: DashStatus.info,
+                          icon: Icons.offline_pin_outlined,
+                          label: 'Offline capable',
+                        )
+                      : null,
+                  onTap: widget.scanBusy
+                      ? null
+                      : () => widget.onOpenLegacyEvent(event),
+                  primaryAction: OutlinedButton(
+                    onPressed: widget.scanBusy
+                        ? null
+                        : () => widget.onOpenLegacyEvent(event),
+                    child: const Text('Open event'),
+                  ),
+                ),
+              ),
+          ],
+
+          if (showOrgWide && unassignedSummaries.isNotEmpty) ...[
+            const DashSectionHeader(
+              title: 'Organization events',
+              trailing: 'Read-only summary',
+            ),
+            const SizedBox(height: DashSpace.sm),
+            for (final summary in unassignedSummaries)
+              Padding(
+                padding: const EdgeInsets.only(bottom: DashSpace.md),
+                child: DashEventCard(
+                  title: summary.title,
+                  organization: org.name,
+                  schedule: manilaWindow(summary.startsAt, summary.endsAt),
+                  primaryPill: _statePill(summary.state),
+                  secondaryPill: const DashStatusPill(
+                    status: DashStatus.neutral,
+                    icon: Icons.visibility_outlined,
+                    label: 'Not assigned · View only',
+                  ),
+                  onTap: widget.scanBusy
+                      ? null
+                      : () => widget.onOpenUnassignedSummary(summary),
+                ),
+              ),
+          ],
+
+          // Never misrepresent a failed or pending-release summary read as an
+          // empty organization (Backend PR #57 invariant).
+          if (widget.eventSummariesLoading &&
+              widget.eventSummaries == null &&
+              assignedCount == 0) ...[
+            const DashSkeletonCard(),
+          ] else if (widget.eventSummariesError != null &&
+              widget.eventSummaries == null) ...[
+            DashNotice(
+              status:
+                  widget.eventSummariesError!.kind ==
+                      OrganizationReadFailureKind.contractNotReleased
+                  ? DashStatus.info
+                  : DashStatus.warning,
+              icon:
+                  widget.eventSummariesError!.kind ==
+                      OrganizationReadFailureKind.contractNotReleased
+                  ? Icons.info_outline_rounded
+                  : Icons.cloud_off_rounded,
+              title:
+                  widget.eventSummariesError!.kind ==
+                      OrganizationReadFailureKind.contractNotReleased
+                  ? 'Organization-wide summaries unavailable'
+                  : 'Could not load organization events',
+              message:
+                  widget.eventSummariesError!.kind ==
+                      OrganizationReadFailureKind.contractNotReleased
+                  ? 'Organization-wide read-only summaries are pending '
+                        'Backend release. Your assigned events remain available.'
+                  : widget.eventSummariesError!.message,
+              action:
+                  widget.eventSummariesError!.kind ==
+                      OrganizationReadFailureKind.contractNotReleased
+                  ? null
+                  : OutlinedButton.icon(
+                      onPressed: widget.eventSummariesLoading
+                          ? null
+                          : () => widget.onRefresh(),
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: const Text('Retry'),
+                    ),
+            ),
+          ] else if (totalCount == 0) ...[
+            const DashStateCard(
+              icon: Icons.event_available_outlined,
+              useBrandIcon: true,
+              title: 'No events in this organization yet',
+              message:
+                  'Authorized organization events will appear here. '
+                  'Attendance controls unlock only for events assigned to you.',
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPeopleTab(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final people = widget.people;
+
+    if (widget.peopleLoading && people == null) {
+      return ListView(
+        padding: const EdgeInsets.all(DashSpace.lg),
+        children: const [DashSkeletonCard()],
+      );
+    }
+
+    if (widget.peopleError != null && people == null) {
+      final pendingRelease =
+          widget.peopleError!.kind ==
+          OrganizationReadFailureKind.contractNotReleased;
+      return RefreshIndicator(
+        onRefresh: widget.onRefresh,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(DashSpace.lg),
+          children: [
+            DashStateCard(
+              icon: pendingRelease
+                  ? Icons.groups_outlined
+                  : Icons.cloud_off_rounded,
+              status: pendingRelease ? DashStatus.info : DashStatus.warning,
+              title: pendingRelease
+                  ? 'People directory pending Backend release'
+                  : 'Could not load People directory',
+              message: pendingRelease
+                  ? 'The read-only organization People directory is awaiting '
+                        'Backend PR #57 release.'
+                  : widget.peopleError!.message,
+              action: pendingRelease
+                  ? null
+                  : OutlinedButton.icon(
+                      onPressed: widget.peopleLoading
+                          ? null
+                          : () => widget.onRefresh(),
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: const Text('Retry'),
+                    ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final list = people ?? const <OrganizationPerson>[];
+    final heads = list.where((p) => p.isHead).toList();
+    final staff = list.where((p) => !p.isHead).toList();
+
+    return RefreshIndicator(
+      onRefresh: widget.onRefresh,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(
+          DashSpace.lg,
+          DashSpace.md,
+          DashSpace.lg,
+          DashSpace.xxl,
+        ),
+        children: [
+          DashSectionHeader(
+            title:
+                'Directory · ${list.length} '
+                '${list.length == 1 ? 'member' : 'members'}',
+            trailing: widget.offline ? 'Same-session view' : 'Read-only',
+          ),
+          const SizedBox(height: DashSpace.sm),
+          if (list.isEmpty)
+            const DashStateCard(
+              icon: Icons.groups_outlined,
+              title: 'No active members listed',
+              message: 'No active organization members were returned.',
+            )
+          else
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(DashSpace.lg),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (heads.isNotEmpty) ...[
+                      _RoleGroupHeader(
+                        icon: Icons.shield_outlined,
+                        label: 'HEAD',
+                        count: heads.length,
+                        accent: true,
+                      ),
+                      const SizedBox(height: DashSpace.xs),
+                      for (final person in heads)
+                        _PersonRow(person: person, isHead: true),
+                    ],
+                    if (heads.isNotEmpty && staff.isNotEmpty)
+                      const SizedBox(height: DashSpace.md),
+                    if (staff.isNotEmpty) ...[
+                      _RoleGroupHeader(
+                        icon: Icons.people_outline_rounded,
+                        label: 'STAFF',
+                        count: staff.length,
+                        accent: false,
+                      ),
+                      const SizedBox(height: DashSpace.xs),
+                      for (final person in staff)
+                        _PersonRow(person: person, isHead: false),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          const SizedBox(height: DashSpace.md),
+          DashNotice(
+            status: DashStatus.neutral,
+            icon: Icons.info_outline_rounded,
+            title: 'Read-only organization directory',
+            message:
+                'Displays authorized names and Head/Staff roles only. '
+                '${widget.offline ? 'Retained in active session memory only — not stored offline.' : 'Membership changes are managed on HNU DASH Web.'}',
+          ),
+          if (widget.peopleError != null && people != null) ...[
+            const SizedBox(height: DashSpace.sm),
+            Text(
+              'Showing same-session directory. Refresh when connected.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      children: [
+        Expanded(
+          child: _tabIndex == 0
+              ? _buildEventsTab(context)
+              : _buildPeopleTab(context),
+        ),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border(top: BorderSide(color: scheme.outlineVariant)),
+          ),
+          child: NavigationBar(
+            selectedIndex: _tabIndex,
+            onDestinationSelected: (index) => setState(() => _tabIndex = index),
+            destinations: const [
+              NavigationDestination(
+                key: Key('org-tab-events'),
+                icon: Icon(Icons.event_outlined),
+                selectedIcon: Icon(Icons.event_rounded),
+                label: 'Events',
+              ),
+              NavigationDestination(
+                key: Key('org-tab-people'),
+                icon: Icon(Icons.people_outline_rounded),
+                selectedIcon: Icon(Icons.people_rounded),
+                label: 'People',
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _RoleGroupHeader extends StatelessWidget {
+  const _RoleGroupHeader({
+    required this.icon,
+    required this.label,
+    required this.count,
+    required this.accent,
+  });
+
+  final IconData icon;
+  final String label;
+  final int count;
+  final bool accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final fg = accent ? scheme.primary : scheme.onSurfaceVariant;
+    return Container(
+      padding: const EdgeInsets.only(bottom: DashSpace.sm),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 16, color: fg),
+          const SizedBox(width: DashSpace.sm - 1),
+          Expanded(
+            child: Text(
+              label,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: fg,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.6,
+              ),
+            ),
+          ),
+          Text(
+            '$count',
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PersonRow extends StatelessWidget {
+  const _PersonRow({required this.person, required this.isHead});
+
+  final OrganizationPerson person;
+  final bool isHead;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final hasName = person.fullName != null;
+    final initials = hasName
+        ? dashInitials(person.fullName, fallback: 'M')
+        : '?';
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: DashSpace.sm),
+      child: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: isHead ? scheme.primaryContainer : scheme.surfaceContainer,
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: isHead
+                    ? scheme.primary.withValues(alpha: 0.30)
+                    : scheme.outlineVariant,
+              ),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              initials,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: isHead
+                    ? scheme.onPrimaryContainer
+                    : scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(width: DashSpace.md),
+          Expanded(
+            child: Text(
+              person.displayName,
+              style: theme.textTheme.bodyLarge?.copyWith(
+                fontWeight: hasName ? FontWeight.w500 : FontWeight.w400,
+                color: hasName ? scheme.onSurface : scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -737,16 +737,17 @@ void main() {
 
   group('UX refinements, accessibility & responsive layout', () {
     testWidgets(
-      'Sign-In renders shortened Staff Attendance title, official Google mark, and no redundant system-theme copy',
+      'Sign-In renders minimalist splash mark, official Google mark, and no extraneous copy blocks',
       (tester) async {
         final gateway = FakeGateway();
         addTearDown(gateway.close);
         await tester.pumpWidget(buildApp(gateway));
         await tester.pumpAndSettle();
 
-        expect(find.text('Staff Attendance'), findsOneWidget);
-        expect(find.textContaining('Companion'), findsNothing);
+        expect(find.byType(DashSplashMark), findsOneWidget);
+        expect(find.text('Continue with Google'), findsOneWidget);
         expect(find.byType(GoogleGMark), findsOneWidget);
+        expect(find.text('Staff Attendance'), findsNothing);
         expect(find.textContaining('system theme'), findsNothing);
       },
     );
@@ -847,18 +848,20 @@ void main() {
         try {
           await tester.pumpWidget(buildApp(gateway, scanGateway: scans));
           await tester.pumpAndSettle();
-          // Sync tab badge shows unresolved legacy pending count.
-          expect(find.text('1'), findsWidgets);
+          // Contextual Home sync banner surfaces unresolved legacy pending scan.
+          expect(find.byKey(const Key('home-sync-banner')), findsOneWidget);
           await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
           await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
 
-          await tester.tap(find.byKey(const Key('root-sync')));
+          await tester.tap(find.byKey(const Key('home-sync-banner')));
           await tester.pumpAndSettle();
           expect(find.text('Pending — retry required'), findsOneWidget);
           await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
           await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
 
-          await tester.tap(find.byKey(const Key('root-account')));
+          await tester.tap(find.byKey(const Key('open-drawer-button')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('drawer-settings')));
           await tester.pumpAndSettle();
           await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
           await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
@@ -912,12 +915,16 @@ void main() {
 
         expect(currentLogoImage().assetName, DashLogoMark.lightAsset);
 
-        // Switch to Dark in Account and verify logo flips to dark variant.
-        await tester.tap(find.byKey(const Key('root-account')));
+        // Switch to Dark in Settings and verify logo flips to dark variant.
+        await tester.tap(find.byKey(const Key('open-drawer-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('drawer-settings')));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Dark'));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('root-events')));
+        await tester.tap(find.byKey(const Key('open-drawer-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('drawer-home')));
         await tester.pumpAndSettle();
         expect(currentLogoImage().assetName, DashLogoMark.darkAsset);
 

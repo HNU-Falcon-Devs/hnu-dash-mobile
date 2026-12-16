@@ -138,11 +138,13 @@ void main() {
     ThemeMode mode() =>
         tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode!;
     expect(mode(), ThemeMode.system);
-    expect(find.byKey(const Key('root-account')), findsNothing);
+    expect(find.byKey(const Key('open-account-button')), findsNothing);
     gateway.setAccount('synthetic-staff');
     await tester.pumpAndSettle();
     expect(mode(), ThemeMode.dark);
-    await tester.tap(find.byKey(const Key('root-account')));
+    await tester.tap(find.byKey(const Key('open-drawer-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('drawer-settings')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Light'));
     await tester.pumpAndSettle();
@@ -168,7 +170,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(mode(), ThemeMode.system);
     expect(find.text('Appearance'), findsNothing);
-    expect(find.byKey(const Key('root-account')), findsNothing);
+    expect(find.byKey(const Key('open-account-button')), findsNothing);
     expect(
       (await SharedPreferences.getInstance()).getString('unrelated'),
       'keep',
@@ -176,20 +178,26 @@ void main() {
     gateway.setAccount('synthetic-staff-b');
     await tester.pumpAndSettle();
     expect(mode(), ThemeMode.light);
-    await tester.tap(find.byKey(const Key('root-account')));
+    await tester.tap(find.byKey(const Key('open-drawer-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('drawer-settings')));
     await tester.pumpAndSettle();
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Appearance'), findsNothing);
-    expect(find.text('Assigned events'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('root-account')));
+    expect(find.text('Organizations'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('open-account-button')));
     await tester.pumpAndSettle();
-    final signOut = find.text('Sign out');
-    await tester.scrollUntilVisible(signOut, 150);
+    final signOut = find.byKey(const Key('account-sign-out'));
+    await tester.scrollUntilVisible(
+      signOut,
+      150,
+      scrollable: find.byType(Scrollable).last,
+    );
     await tester.tap(signOut);
     await tester.pumpAndSettle();
     expect(mode(), ThemeMode.system);
-    expect(find.byKey(const Key('root-account')), findsNothing);
+    expect(find.byKey(const Key('open-account-button')), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     gateway.setAccount('synthetic-staff');
     await tester.pumpWidget(HnuDashMobileApp(gateway: gateway));
@@ -230,8 +238,10 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Assigned events'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('root-account')));
+    expect(find.text('Organizations'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('open-drawer-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('drawer-settings')));
     await tester.pumpAndSettle();
     expect(find.textContaining('Saved appearance unavailable'), findsOneWidget);
     await tester.tap(find.text('Dark'));
@@ -246,18 +256,14 @@ void main() {
     );
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(find.text('Assigned events'), findsOneWidget);
+    expect(find.text('Organizations'), findsOneWidget);
   });
 
   testWidgets('pending and failed sign-in remain safe', (tester) async {
     final gateway = _SignInGateway();
     addTearDown(gateway.changes.close);
     await tester.pumpWidget(HnuDashMobileApp(gateway: gateway));
-    expect(find.text('Staff sign-in'), findsOneWidget);
-    expect(
-      find.text(closedAlpha ? 'Closed alpha' : 'DEVELOPMENT ONLY'),
-      findsOneWidget,
-    );
+    await tester.pumpAndSettle();
     final action = find.widgetWithText(FilledButton, 'Continue with Google');
     expect(tester.getSize(action).height, greaterThanOrEqualTo(48));
     await tester.tap(action);
@@ -271,7 +277,7 @@ void main() {
     final error = find.textContaining('Google sign-in could not start');
     expect(error, findsOneWidget);
     expect(tester.widget<FilledButton>(action).onPressed, isNotNull);
-    expect(find.text('Assigned events'), findsNothing);
+    expect(find.text('Organizations'), findsNothing);
   });
 
   testWidgets('scaled Staff Settings offers reachable appearance controls', (
@@ -289,23 +295,48 @@ void main() {
     addTearDown(gateway.changes.close);
     await tester.pumpWidget(HnuDashMobileApp(gateway: gateway));
     await tester.pumpAndSettle();
-    expect(find.text('Events'), findsWidgets);
+    expect(find.text('HNU DASH'), findsWidgets);
     expect(
-      tester.getSize(find.byKey(const Key('root-account'))).height,
+      tester.getSize(find.byKey(const Key('open-account-button'))).height,
       greaterThanOrEqualTo(48),
     );
-    await tester.tap(find.byKey(const Key('root-account')));
+    await tester.tap(find.byKey(const Key('open-drawer-button')));
     await tester.pumpAndSettle();
-    final signOut = find.widgetWithText(OutlinedButton, 'Sign out');
-    await tester.scrollUntilVisible(signOut, 100);
-    expect(tester.getSize(signOut).height, greaterThanOrEqualTo(48));
+    final drawerSettings = find.byKey(const Key('drawer-settings'));
+    await tester.scrollUntilVisible(
+      drawerSettings,
+      100,
+      scrollable: find.descendant(
+        of: find.byType(Drawer),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.ensureVisible(drawerSettings);
+    await tester.pumpAndSettle();
+    await tester.tap(drawerSettings);
+    await tester.pumpAndSettle();
     final action = find.widgetWithText(OutlinedButton, 'Dark');
-    await tester.scrollUntilVisible(action, -100);
+    await tester.scrollUntilVisible(action, 100);
+    await tester.ensureVisible(action);
     await tester.pumpAndSettle();
     expect(action.hitTestable(), findsOneWidget);
     expect(tester.getSize(action).height, greaterThanOrEqualTo(48));
     await tester.tap(action);
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('open-account-button')));
+    await tester.pumpAndSettle();
+    final signOut = find.byKey(const Key('account-sign-out'));
+    await tester.scrollUntilVisible(
+      signOut,
+      100,
+      scrollable: find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.ensureVisible(signOut);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(signOut).height, greaterThanOrEqualTo(48));
     expect(tester.takeException(), isNull);
   });
 

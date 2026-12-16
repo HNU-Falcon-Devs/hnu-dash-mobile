@@ -10,14 +10,20 @@ import 'entry_v2.dart';
 import 'entry_v2_workspace.dart';
 import 'offline_capture.dart';
 import 'offline_completion.dart';
+import 'organization_reads.dart';
 import 'scan_ingestion.dart';
 import 'secure_attendance_store.dart';
 import 'student_qr_scanner.dart';
-import 'ui/account_view.dart';
+import 'ui/account_sheet.dart';
 import 'ui/dash_components.dart';
+import 'ui/dash_drawer.dart';
 import 'ui/events_tab.dart';
+import 'ui/home_view.dart';
+import 'ui/organization_workspace.dart';
+import 'ui/settings_view.dart';
 import 'ui/sign_in_view.dart';
 import 'ui/sync_tab.dart';
+import 'ui/unassigned_event_summary_view.dart';
 
 abstract class StaffGateway {
   String? get account;
@@ -80,7 +86,8 @@ class Checkpoint {
   );
 }
 
-class SupabaseStaffGateway implements StaffGateway, AccountIdentityGateway {
+class SupabaseStaffGateway
+    implements StaffGateway, AccountIdentityGateway, OrganizationReadsGateway {
   SupabaseStaffGateway(this.client);
 
   final SupabaseClient client;
@@ -124,6 +131,34 @@ class SupabaseStaffGateway implements StaffGateway, AccountIdentityGateway {
     owner: owner,
     current: () => account == owner && current(),
     session: currentStaffSession,
+  );
+
+  @override
+  Future<List<OrganizationEventSummary>> organizationEventSummaries(
+    String owner,
+    String organizationId,
+    bool Function() current,
+  ) => readOrganizationEventSummaries(
+    owner: owner,
+    organizationId: organizationId,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+    rpc: (name, params, token) =>
+        pinnedV2DiscoveryRpc(client, name, params, token),
+  );
+
+  @override
+  Future<List<OrganizationPerson>> organizationPeople(
+    String owner,
+    String organizationId,
+    bool Function() current,
+  ) => readOrganizationPeople(
+    owner: owner,
+    organizationId: organizationId,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+    rpc: (name, params, token) =>
+        pinnedV2DiscoveryRpc(client, name, params, token),
   );
 
   @override
@@ -204,13 +239,13 @@ class StaffWorkspace extends StatefulWidget {
   State<StaffWorkspace> createState() => _StaffWorkspaceState();
 }
 
-enum StaffRoot { events, sync, account }
-
 class _StaffWorkspaceState extends State<StaffWorkspace>
     with WidgetsBindingObserver {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   StreamSubscription<String?>? _auth;
   String? _account;
-  StaffRoot _root = StaffRoot.events;
+  DashDestination _destination = DashDestination.home;
+  String? _activeOrganizationId;
   String? _selectedOrganizationId;
   DateTime? _lastUpdated;
 
@@ -220,14 +255,26 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   StaffEvent? _selected;
   List<Checkpoint> _checkpoints = [];
   Checkpoint? _selectedCheckpoint;
+  String? _errorTitle;
   String? _error;
   bool _busy = false;
   int _epoch = 0;
   int _accountEpoch = 0;
   int _identityEpoch = 0;
+  int _orgReadsEpoch = 0;
   AccountIdentity? _identity;
   bool _identityLoading = false;
   bool _identityUnavailable = false;
+  bool _refreshFailedOffline = false;
+
+  // Same-account in-memory organization presentation reads (D01, D02, D05).
+  // Never persisted to disk; wiped immediately on account change or sign-out.
+  Map<String, List<OrganizationEventSummary>> _orgEventSummaries = const {};
+  Set<String> _orgEventSummariesLoading = const {};
+  Map<String, OrganizationReadException> _orgEventSummariesErrors = const {};
+  Map<String, List<OrganizationPerson>> _orgPeople = const {};
+  Set<String> _orgPeopleLoading = const {};
+  Map<String, OrganizationReadException> _orgPeopleErrors = const {};
 
   // Policy-2 direct Events & Sync snapshot state
   List<V2AssignedEvent> _v2Events = [];
@@ -298,19 +345,129 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     return total;
   }
 
+  List<DashOrgEntry> get _organizations {
+    final extra = <String>{
+      for (final e in _v2Events) e.organizationId,
+      for (final p in _v2Preparations) p.saved.scope.organizationId,
+      for (final e in _events)
+        if (e.organizationId != null) e.organizationId!,
+    };
+    return buildDashOrganizations(
+      identity: _identity,
+      extraOrganizationIds: extra,
+      organizationNames: _mergedOrganizationNames,
+    );
+  }
+
+  List<OrganizationEventSummary> get _allUnassignedSummaries {
+    final items = <OrganizationEventSummary>[];
+    final seen = <String>{};
+    for (final list in _orgEventSummaries.values) {
+      for (final summary in list) {
+        if (!summary.assigned && seen.add(summary.eventId)) {
+          items.add(summary);
+        }
+      }
+    }
+    return items;
+  }
+
+  int get _queuedTotal {
+    var total = _offlineCounts.queued;
+    for (final prep in _v2Preparations) {
+      total += prep.counts.queued;
+    }
+    return total;
+  }
+
+  int get _attemptedTotal {
+    var total = 0;
+    for (final prep in _v2Preparations) {
+      total += prep.counts.attempted;
+    }
+    return total;
+  }
+
+  int get _unresolvedPrepCount {
+    var count = 0;
+    for (final prep in _v2Preparations) {
+      if (prep.counts.unresolved > 0) count++;
+    }
+    if (_offlineCounts.queued > 0 || _offlineCounts.blocked > 0) count++;
+    return count;
+  }
+
+  bool get _hasSameSessionContent =>
+      _organizations.isNotEmpty ||
+      _v2Events.isNotEmpty ||
+      _v2Preparations.isNotEmpty ||
+      _events.isNotEmpty;
+
+  bool get _showOfflineStrip =>
+      _offlineMode || (_refreshFailedOffline && _hasSameSessionContent);
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _account = widget.gateway.account;
-    _auth = widget.gateway.authChanges.listen(
-      _onAuth,
-      onError: (Object _) => _onAuth(null),
-    );
+    _auth = widget.gateway.authChanges.listen(_onAuth, onError: _onAuthError);
     if (_account != null) {
       _refresh();
       _bindScanAccount(_account!);
     }
+  }
+
+  void _onAuthError(Object error) {
+    if (!mounted) return;
+    if (_account == null) {
+      final (title, message) = _describeSignInError(error);
+      setState(() {
+        _busy = false;
+        _errorTitle = title;
+        _error = message;
+      });
+      return;
+    }
+    _onAuth(null);
+  }
+
+  (String, String) _describeSignInError(Object error) {
+    final text = error.toString().toLowerCase();
+    if (text.contains('hnu.edu.ph') ||
+        text.contains('domain') ||
+        text.contains('not authorized') ||
+        text.contains('access_denied') ||
+        text.contains('unverified') ||
+        text.contains('restricted')) {
+      return (
+        'Use your @hnu.edu.ph account',
+        'HNU DASH only accepts verified @hnu.edu.ph Google accounts.',
+      );
+    }
+    if (text.contains('cancel') ||
+        text.contains('dismiss') ||
+        text.contains('abort')) {
+      return (
+        'Sign-in did not complete',
+        'Google sign-in was cancelled or interrupted before verification '
+            'finished. Try again to continue.',
+      );
+    }
+    if (text.contains('socketexception') ||
+        text.contains('failed host lookup') ||
+        text.contains('offline') ||
+        text.contains('network') ||
+        text.contains('connection')) {
+      return (
+        'No internet connection',
+        'Connect to the internet to verify your @hnu.edu.ph Google account.',
+      );
+    }
+    return (
+      'Sign-in unavailable',
+      'Google sign-in could not start. Check your connection and try again.',
+    );
   }
 
   @override
@@ -343,6 +500,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     _scanEpoch++;
     _accountEpoch++;
     _identityEpoch++;
+    _orgReadsEpoch++;
     _v2DiscoveryEpoch++;
     _syncEpoch++;
     _offlineTimer?.cancel();
@@ -352,17 +510,26 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       confirmation.navigator?.removeRoute(confirmation);
     }
     setState(() {
-      _root = StaffRoot.events;
+      _destination = DashDestination.home;
+      _activeOrganizationId = null;
       _selectedOrganizationId = null;
       _lastUpdated = null;
       _identity = null;
       _identityLoading = false;
       _identityUnavailable = false;
+      _refreshFailedOffline = false;
+      _orgEventSummaries = const {};
+      _orgEventSummariesLoading = const {};
+      _orgEventSummariesErrors = const {};
+      _orgPeople = const {};
+      _orgPeopleLoading = const {};
+      _orgPeopleErrors = const {};
       _events = [];
       _legacyLoadedOnce = false;
       _selected = null;
       _checkpoints = [];
       _selectedCheckpoint = null;
+      _errorTitle = null;
       _error = null;
       _busy = false;
       _v2Events = [];
@@ -596,6 +763,13 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         _identityLoading = false;
         _identityUnavailable = false;
       });
+      if (_activeOrganizationId != null) {
+        unawaited(_loadOrganizationReads(_activeOrganizationId!));
+      } else if (widget.gateway is OrganizationReadsGateway) {
+        for (final affiliation in identity.affiliations) {
+          unawaited(_loadOrganizationSummaries(affiliation.organizationId));
+        }
+      }
     } catch (_) {
       if (!current()) return;
       setState(() {
@@ -604,6 +778,187 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         _identityUnavailable = true;
       });
     }
+  }
+
+  Future<void> _loadOrganizationSummaries(String organizationId) async {
+    final owner = _account;
+    final Object gateway = widget.gateway;
+    if (owner == null ||
+        gateway is! OrganizationReadsGateway ||
+        _offlineMode ||
+        _scanBusy) {
+      return;
+    }
+    final epoch = _orgReadsEpoch;
+    final generation = _accountEpoch;
+    bool current() =>
+        _foreground &&
+        epoch == _orgReadsEpoch &&
+        _validScanAccount(owner, generation);
+
+    setState(() {
+      _orgEventSummariesLoading = {
+        ..._orgEventSummariesLoading,
+        organizationId,
+      };
+      final nextErrors = Map<String, OrganizationReadException>.from(
+        _orgEventSummariesErrors,
+      )..remove(organizationId);
+      _orgEventSummariesErrors = nextErrors;
+    });
+
+    try {
+      final items = await gateway.organizationEventSummaries(
+        owner,
+        organizationId,
+        current,
+      );
+      if (!current()) return;
+      setState(() {
+        _orgEventSummaries = {..._orgEventSummaries, organizationId: items};
+        _orgEventSummariesLoading = Set<String>.from(_orgEventSummariesLoading)
+          ..remove(organizationId);
+        _refreshFailedOffline = false;
+      });
+    } on OrganizationReadException catch (error) {
+      if (!current()) return;
+      setState(() {
+        _orgEventSummariesLoading = Set<String>.from(_orgEventSummariesLoading)
+          ..remove(organizationId);
+        if (error.kind == OrganizationReadFailureKind.accessDenied) {
+          final next = Map<String, List<OrganizationEventSummary>>.from(
+            _orgEventSummaries,
+          )..remove(organizationId);
+          _orgEventSummaries = next;
+        } else if (error.kind == OrganizationReadFailureKind.unavailable &&
+            _orgEventSummaries.containsKey(organizationId)) {
+          _refreshFailedOffline = true;
+        }
+        _orgEventSummariesErrors = {
+          ..._orgEventSummariesErrors,
+          organizationId: error,
+        };
+      });
+    } catch (_) {
+      if (!current()) return;
+      setState(() {
+        _orgEventSummariesLoading = Set<String>.from(_orgEventSummariesLoading)
+          ..remove(organizationId);
+        _orgEventSummariesErrors = {
+          ..._orgEventSummariesErrors,
+          organizationId: const OrganizationReadException(
+            OrganizationReadFailureKind.unavailable,
+            'Could not load organization events. Check your connection and retry.',
+          ),
+        };
+        if (_orgEventSummaries.containsKey(organizationId)) {
+          _refreshFailedOffline = true;
+        }
+      });
+    }
+  }
+
+  Future<void> _loadOrganizationPeople(String organizationId) async {
+    final owner = _account;
+    final Object gateway = widget.gateway;
+    if (owner == null ||
+        gateway is! OrganizationReadsGateway ||
+        _offlineMode ||
+        _scanBusy) {
+      return;
+    }
+    final epoch = _orgReadsEpoch;
+    final generation = _accountEpoch;
+    bool current() =>
+        _foreground &&
+        epoch == _orgReadsEpoch &&
+        _validScanAccount(owner, generation);
+
+    setState(() {
+      _orgPeopleLoading = {..._orgPeopleLoading, organizationId};
+      final nextErrors = Map<String, OrganizationReadException>.from(
+        _orgPeopleErrors,
+      )..remove(organizationId);
+      _orgPeopleErrors = nextErrors;
+    });
+
+    try {
+      final items = await gateway.organizationPeople(
+        owner,
+        organizationId,
+        current,
+      );
+      if (!current()) return;
+      setState(() {
+        _orgPeople = {..._orgPeople, organizationId: items};
+        _orgPeopleLoading = Set<String>.from(_orgPeopleLoading)
+          ..remove(organizationId);
+        _refreshFailedOffline = false;
+      });
+    } on OrganizationReadException catch (error) {
+      if (!current()) return;
+      setState(() {
+        _orgPeopleLoading = Set<String>.from(_orgPeopleLoading)
+          ..remove(organizationId);
+        if (error.kind == OrganizationReadFailureKind.accessDenied) {
+          final next = Map<String, List<OrganizationPerson>>.from(_orgPeople)
+            ..remove(organizationId);
+          _orgPeople = next;
+        } else if (error.kind == OrganizationReadFailureKind.unavailable &&
+            _orgPeople.containsKey(organizationId)) {
+          _refreshFailedOffline = true;
+        }
+        _orgPeopleErrors = {..._orgPeopleErrors, organizationId: error};
+      });
+    } catch (_) {
+      if (!current()) return;
+      setState(() {
+        _orgPeopleLoading = Set<String>.from(_orgPeopleLoading)
+          ..remove(organizationId);
+        _orgPeopleErrors = {
+          ..._orgPeopleErrors,
+          organizationId: const OrganizationReadException(
+            OrganizationReadFailureKind.unavailable,
+            'Could not load People directory. Check your connection and retry.',
+          ),
+        };
+        if (_orgPeople.containsKey(organizationId)) {
+          _refreshFailedOffline = true;
+        }
+      });
+    }
+  }
+
+  Future<void> _loadOrganizationReads(String organizationId) async {
+    await Future.wait([
+      _loadOrganizationSummaries(organizationId),
+      _loadOrganizationPeople(organizationId),
+    ]);
+  }
+
+  void _openOrganization(String organizationId) {
+    if (_busy || _scanBusy || _offlineMode) return;
+    setState(() {
+      _activeOrganizationId = organizationId;
+      _selected = null;
+    });
+    unawaited(_loadOrganizationReads(organizationId));
+  }
+
+  void _openUnassignedSummary(OrganizationEventSummary summary) {
+    if (_scanBusy) return;
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => UnassignedEventSummaryView(
+          summary: summary,
+          organizationName: organizationLabel(
+            summary.organizationId,
+            _mergedOrganizationNames,
+          ),
+          offline: _showOfflineStrip,
+        ),
+      ),
+    );
   }
 
   Future<void> _refreshV2Discovery() async {
@@ -643,6 +998,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       setState(() {
         _v2Events = events;
         _v2LoadedOnce = true;
+        _refreshFailedOffline = false;
         _lastUpdated = DateTime.now().toUtc();
       });
       final names = await discovery.labels(
@@ -658,6 +1014,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       if (!current()) return;
       setState(() {
         _v2Error = 'Could not refresh assigned events.';
+        if (_hasSameSessionContent) _refreshFailedOffline = true;
       });
     } finally {
       if (current()) setState(() => _v2Loading = false);
@@ -698,6 +1055,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       setState(() {
         _events = items;
         _legacyLoadedOnce = true;
+        _refreshFailedOffline = false;
         _lastUpdated = DateTime.now().toUtc();
         _busy = false;
       });
@@ -706,6 +1064,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       setState(() {
         _busy = false;
         _error = 'Could not load events. Check your connection and tap Retry.';
+        if (_hasSameSessionContent) _refreshFailedOffline = true;
       });
     }
   }
@@ -1497,15 +1856,18 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   Future<void> _signIn() async {
     setState(() {
       _busy = true;
+      _errorTitle = null;
       _error = null;
     });
     try {
       await widget.gateway.signIn();
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
-        setState(
-          () => _error = 'Google sign-in could not start. Check OAuth setup.',
-        );
+        final (title, message) = _describeSignInError(error);
+        setState(() {
+          _errorTitle = title;
+          _error = message;
+        });
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -1540,6 +1902,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     _epoch++;
     _scanEpoch++;
     _identityEpoch++;
+    _orgReadsEpoch++;
     _v2DiscoveryEpoch++;
     _auth?.cancel();
     _offlineTimer?.cancel();
@@ -1693,7 +2056,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             action: OutlinedButton.icon(
               onPressed: () => setState(() {
                 _selected = null;
-                _root = StaffRoot.sync;
+                _activeOrganizationId = null;
+                _destination = DashDestination.sync;
               }),
               icon: const Icon(Icons.cloud_sync_outlined, size: 18),
               label: const Text('Open Sync'),
@@ -1727,159 +2091,39 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final signedIn = _account != null;
-    if (!signedIn) {
-      return Scaffold(
-        body: DashSignInView(busy: _busy, error: _error, onSignIn: _signIn),
-      );
-    }
-
-    final root = _root;
-    final canChangeRoot =
+  Future<void> _openAccountDialog() async {
+    final canChangeDestination =
         !_busy &&
         !_scanBusy &&
         !_offlineMode &&
         widget.gateway.account == _account;
-    final useRail =
-        MediaQuery.sizeOf(context).width >= 700 &&
-        MediaQuery.textScalerOf(context).scale(14) <= 21;
-    final extendedRail = useRail && MediaQuery.sizeOf(context).width >= 900;
-    final badgeCount = _syncBadgeCount;
-    final showTopLinearProgress =
-        (root == StaffRoot.events &&
-            ((_v2Loading && (_v2Events.isNotEmpty || _v2LoadedOnce)) ||
-                (_busy && (_events.isNotEmpty || _legacyLoadedOnce)))) ||
-        (root != StaffRoot.account && _scanBusy);
-
-    Widget syncIcon(bool selected) {
-      final icon = Icon(
-        selected ? Icons.cloud_sync_rounded : Icons.cloud_sync_outlined,
-      );
-      if (badgeCount <= 0) return icon;
-      return Badge.count(count: badgeCount, child: icon);
-    }
-
-    final bodyContent = switch (root) {
-      StaffRoot.events =>
-        _selected != null
-            ? _buildLegacyEventDetail(context, _selected!)
-            : DashEventsTab(
-                supportsV2: _supportsV2,
-                v2Events: _v2Events,
-                v2Preparations: _v2Preparations,
-                v2Loading: _v2Loading,
-                v2LoadedOnce: _v2LoadedOnce,
-                v2Error: _v2Error,
-                legacyEvents: _events,
-                legacyBusy: _busy,
-                legacyLoadedOnce: _legacyLoadedOnce,
-                legacyError: _error,
-                organizationNames: _mergedOrganizationNames,
-                selectedOrganizationId: _selectedOrganizationId,
-                onSelectOrganization: (id) =>
-                    setState(() => _selectedOrganizationId = id),
-                lastUpdated: _lastUpdated,
-                hasBlockingOnlinePending: _hasUnresolvedScans,
-                scanStoreReady: _scanStoreReady,
-                scanStoreError: _scanStoreError,
-                scanBusy: _scanBusy,
-                scanMessage: _scanMessage,
-                onRefresh: _refresh,
-                onGoToSync: () {
-                  if (canChangeRoot) setState(() => _root = StaffRoot.sync);
-                },
-                onOpenV2Event: (event) =>
-                    _openV2Assignments(initialEvent: event, focusedMode: true),
-                onOpenV2Preparation: (prep, {bool autoResume = false}) =>
-                    _openV2Assignments(
-                      initialPreparationId: prep.saved.preparation.id,
-                      autoResumeCapture: autoResume,
-                      focusedMode: true,
-                    ),
-                onOpenLegacyEvent: _open,
-              ),
-      StaffRoot.sync => DashSyncTab(
-        scanGatewayAvailable: widget.scanGateway != null,
-        scanStoreReady: _scanStoreReady,
-        scanStoreError: _scanStoreError,
-        scanBusy: _scanBusy,
-        scanMessage: _scanMessage,
-        supportsV2: _supportsV2,
-        v2Preparations: _v2Preparations,
-        installationUnresolved: _installationUnresolved,
-        organizationNames: _mergedOrganizationNames,
-        onOpenV2Preparation: (prep, {bool autoResume = false}) =>
-            _openV2Assignments(
-              initialPreparationId: prep.saved.preparation.id,
-              autoResumeCapture: autoResume,
-              focusedMode: true,
-            ),
-        onOpenV2Workspace: () => _openV2Assignments(focusedMode: false),
-        supportsLegacyOffline: _offlineGateway != null,
-        offlineMode: _offlineMode,
-        offlinePreparation: _offlinePreparation,
-        offlineCheckpoint: _offlineCheckpoint,
-        offlineCounts: _offlineCounts,
-        offlineRecords: _offlineRecords,
-        offlineOffset: _offlineOffset,
-        offlineTotal: _offlineTotal,
-        offlineSyncGroups: _offlineSyncGroups,
-        syncPreparationId: _syncPreparationId,
-        preparations: _preparations,
-        preparationOffset: _preparationOffset,
-        statusPreparationId: _statusPreparationId,
-        selectedPreparation: _selectedPreparation,
-        preparationStatus: _preparationStatus,
-        canCaptureOffline: _canCaptureOffline,
-        mayComplete: _mayComplete,
-        hasUnresolvedScans: _hasUnresolvedScans,
-        scanRecords: _scanRecords,
-        busy: _busy,
-        onEnterOffline: _enterOffline,
-        onExitOffline: _exitOffline,
-        onSelectOfflineCheckpoint: (cp) =>
-            setState(() => _offlineCheckpoint = cp),
-        onStartOfflineCapture: _startOfflineCapture,
-        onSelectSyncPreparation: (id) =>
-            setState(() => _syncPreparationId = id),
-        onSyncOffline: _syncOffline,
-        onReloadLocalEvidence: () {
-          if (_account != null) unawaited(_refreshScanRecords(_account!));
-        },
-        onSelectStatusPreparation: (id) => setState(() {
-          _statusPreparationId = id;
-          _preparationStatus = null;
-        }),
-        onPagePreparations: _pagePreparations,
-        onCheckPreparationStatus: _checkPreparationStatus,
-        onCompleteSelectedPreparation: _completeSelectedPreparation,
-        onPageOfflineRecords: _pageOfflineRecords,
-        onRetryOnlineScan: _retryScan,
-      ),
-      StaffRoot.account => DashAccountView(
+    await showDialog<void>(
+      context: context,
+      builder: (_) => DashAccountDialog(
         supportsIdentity:
             widget.gateway is AccountIdentityGateway &&
             widget.gateway.account == _account,
         identity: _identity,
         identityLoading: _identityLoading,
         identityUnavailable: _identityUnavailable,
+        organizations: _organizations,
+        unresolvedCount: _syncBadgeCount,
+        offline: _showOfflineStrip,
         onRefreshIdentity: _busy || _scanBusy || _offlineMode
             ? null
-            : () => unawaited(_refreshIdentity()),
-        canOpenOrganization: canChangeRoot,
-        onSelectOrganization: (orgId) {
-          setState(() {
-            _selectedOrganizationId = orgId;
-            _selected = null;
-            _root = StaffRoot.events;
-          });
-        },
-        appearance: widget.appearance,
-        appearanceBusy: widget.appearanceBusy,
-        appearanceError: widget.appearanceError,
-        onAppearanceChanged: widget.onAppearanceChanged,
+            : () {
+                Navigator.of(context).pop();
+                unawaited(_refreshIdentity());
+              },
+        canOpenOrganization: canChangeDestination,
+        onSelectOrganization: _openOrganization,
+        onOpenSettings: canChangeDestination
+            ? () => setState(() {
+                _selected = null;
+                _activeOrganizationId = null;
+                _destination = DashDestination.settings;
+              })
+            : null,
         canSignOut:
             !_busy &&
             !_scanBusy &&
@@ -1887,13 +2131,258 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             widget.gateway.account == _account,
         onSignOut: _signOut,
       ),
-    };
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final signedIn = _account != null;
+    if (!signedIn) {
+      return Scaffold(
+        body: DashSignInView(
+          busy: _busy,
+          errorTitle: _errorTitle,
+          error: _error,
+          onSignIn: _signIn,
+        ),
+      );
+    }
+
+    final destination = _destination;
+    final orgs = _organizations;
+    final activeOrg = _activeOrganizationId == null
+        ? null
+        : orgs.cast<DashOrgEntry?>().firstWhere(
+            (o) => o?.organizationId == _activeOrganizationId,
+            orElse: () => DashOrgEntry(
+              organizationId: _activeOrganizationId!,
+              name: organizationLabel(
+                _activeOrganizationId!,
+                _mergedOrganizationNames,
+              ),
+            ),
+          );
+    final canChangeDestination =
+        !_busy &&
+        !_scanBusy &&
+        !_offlineMode &&
+        widget.gateway.account == _account;
+    final badgeCount = _syncBadgeCount;
+    final showTopLinearProgress =
+        ((destination == DashDestination.home ||
+                destination == DashDestination.events ||
+                activeOrg != null) &&
+            ((_v2Loading && (_v2Events.isNotEmpty || _v2LoadedOnce)) ||
+                (_busy && (_events.isNotEmpty || _legacyLoadedOnce)))) ||
+        _scanBusy;
+
+    final avatarInitials = dashInitials(
+      _identity?.studentName ?? _identity?.email,
+      fallback: 'H',
+    );
+
+    final Widget bodyContent;
+    if (_selected != null) {
+      bodyContent = _buildLegacyEventDetail(context, _selected!);
+    } else if (activeOrg != null) {
+      final orgId = activeOrg.organizationId;
+      bodyContent = DashOrganizationWorkspace(
+        key: ValueKey('org-workspace-$orgId'),
+        organization: activeOrg,
+        v2Events: _v2Events,
+        v2Preparations: _v2Preparations,
+        legacyEvents: _events,
+        eventSummaries: _orgEventSummaries[orgId],
+        eventSummariesLoading: _orgEventSummariesLoading.contains(orgId),
+        eventSummariesError: _orgEventSummariesErrors[orgId],
+        people: _orgPeople[orgId],
+        peopleLoading: _orgPeopleLoading.contains(orgId),
+        peopleError: _orgPeopleErrors[orgId],
+        offline: _showOfflineStrip,
+        scanBusy: _scanBusy,
+        scanStoreReady: _scanStoreReady,
+        onRefresh: () async {
+          await _refresh();
+          await _loadOrganizationReads(orgId);
+        },
+        onOpenV2Event: (event) =>
+            _openV2Assignments(initialEvent: event, focusedMode: true),
+        onOpenV2Preparation: (prep, {bool autoResume = false}) =>
+            _openV2Assignments(
+              initialPreparationId: prep.saved.preparation.id,
+              autoResumeCapture: autoResume,
+              focusedMode: true,
+            ),
+        onOpenLegacyEvent: _open,
+        onOpenUnassignedSummary: _openUnassignedSummary,
+      );
+    } else {
+      bodyContent = switch (destination) {
+        DashDestination.home => DashHomeView(
+          organizations: orgs,
+          supportsV2: _supportsV2,
+          v2Events: _v2Events,
+          v2Preparations: _v2Preparations,
+          legacyEvents: _events,
+          orgEventSummaries: _orgEventSummaries,
+          organizationNames: _mergedOrganizationNames,
+          loading: _v2Loading || _busy || _identityLoading,
+          loadedOnce: _v2LoadedOnce || _legacyLoadedOnce || _identity != null,
+          discoveryError: _supportsV2 ? _v2Error : _error,
+          lastUpdated: _lastUpdated,
+          syncBadgeCount: badgeCount,
+          queuedTotal: _queuedTotal,
+          attemptedTotal: _attemptedTotal,
+          unresolvedPrepCount: _unresolvedPrepCount,
+          hasBlockingOnlinePending: _hasUnresolvedScans,
+          scanStoreReady: _scanStoreReady,
+          scanStoreError: _scanStoreError,
+          scanBusy: _scanBusy,
+          scanMessage: _scanMessage,
+          offline: _showOfflineStrip,
+          onRefresh: _refresh,
+          onGoToSync: () {
+            if (canChangeDestination) {
+              setState(() {
+                _activeOrganizationId = null;
+                _destination = DashDestination.sync;
+              });
+            }
+          },
+          onViewAllEvents: () {
+            if (canChangeDestination) {
+              setState(() {
+                _activeOrganizationId = null;
+                _selectedOrganizationId = null;
+                _destination = DashDestination.events;
+              });
+            }
+          },
+          onOpenOrganization: _openOrganization,
+          onOpenV2Event: (event) =>
+              _openV2Assignments(initialEvent: event, focusedMode: true),
+          onOpenV2Preparation: (prep, {bool autoResume = false}) =>
+              _openV2Assignments(
+                initialPreparationId: prep.saved.preparation.id,
+                autoResumeCapture: autoResume,
+                focusedMode: true,
+              ),
+          onOpenLegacyEvent: _open,
+        ),
+        DashDestination.events => DashEventsTab(
+          supportsV2: _supportsV2,
+          v2Events: _v2Events,
+          v2Preparations: _v2Preparations,
+          v2Loading: _v2Loading,
+          v2LoadedOnce: _v2LoadedOnce,
+          v2Error: _v2Error,
+          legacyEvents: _events,
+          legacyBusy: _busy,
+          legacyLoadedOnce: _legacyLoadedOnce,
+          legacyError: _error,
+          organizationNames: _mergedOrganizationNames,
+          selectedOrganizationId: _selectedOrganizationId,
+          onSelectOrganization: (id) =>
+              setState(() => _selectedOrganizationId = id),
+          lastUpdated: _lastUpdated,
+          hasBlockingOnlinePending: _hasUnresolvedScans,
+          scanStoreReady: _scanStoreReady,
+          scanStoreError: _scanStoreError,
+          scanBusy: _scanBusy,
+          scanMessage: _scanMessage,
+          onRefresh: _refresh,
+          onGoToSync: () {
+            if (canChangeDestination) {
+              setState(() => _destination = DashDestination.sync);
+            }
+          },
+          onOpenV2Event: (event) =>
+              _openV2Assignments(initialEvent: event, focusedMode: true),
+          onOpenV2Preparation: (prep, {bool autoResume = false}) =>
+              _openV2Assignments(
+                initialPreparationId: prep.saved.preparation.id,
+                autoResumeCapture: autoResume,
+                focusedMode: true,
+              ),
+          onOpenLegacyEvent: _open,
+          unassignedSummaries: _allUnassignedSummaries,
+          onOpenUnassignedSummary: _openUnassignedSummary,
+        ),
+        DashDestination.sync => DashSyncTab(
+          scanGatewayAvailable: widget.scanGateway != null,
+          scanStoreReady: _scanStoreReady,
+          scanStoreError: _scanStoreError,
+          scanBusy: _scanBusy,
+          scanMessage: _scanMessage,
+          supportsV2: _supportsV2,
+          v2Preparations: _v2Preparations,
+          installationUnresolved: _installationUnresolved,
+          organizationNames: _mergedOrganizationNames,
+          onOpenV2Preparation: (prep, {bool autoResume = false}) =>
+              _openV2Assignments(
+                initialPreparationId: prep.saved.preparation.id,
+                autoResumeCapture: autoResume,
+                focusedMode: true,
+              ),
+          onOpenV2Workspace: () => _openV2Assignments(focusedMode: false),
+          supportsLegacyOffline: _offlineGateway != null,
+          offlineMode: _offlineMode,
+          offlinePreparation: _offlinePreparation,
+          offlineCheckpoint: _offlineCheckpoint,
+          offlineCounts: _offlineCounts,
+          offlineRecords: _offlineRecords,
+          offlineOffset: _offlineOffset,
+          offlineTotal: _offlineTotal,
+          offlineSyncGroups: _offlineSyncGroups,
+          syncPreparationId: _syncPreparationId,
+          preparations: _preparations,
+          preparationOffset: _preparationOffset,
+          statusPreparationId: _statusPreparationId,
+          selectedPreparation: _selectedPreparation,
+          preparationStatus: _preparationStatus,
+          canCaptureOffline: _canCaptureOffline,
+          mayComplete: _mayComplete,
+          hasUnresolvedScans: _hasUnresolvedScans,
+          scanRecords: _scanRecords,
+          busy: _busy,
+          onEnterOffline: _enterOffline,
+          onExitOffline: _exitOffline,
+          onSelectOfflineCheckpoint: (cp) =>
+              setState(() => _offlineCheckpoint = cp),
+          onStartOfflineCapture: _startOfflineCapture,
+          onSelectSyncPreparation: (id) =>
+              setState(() => _syncPreparationId = id),
+          onSyncOffline: _syncOffline,
+          onReloadLocalEvidence: () {
+            if (_account != null) unawaited(_refreshScanRecords(_account!));
+          },
+          onSelectStatusPreparation: (id) => setState(() {
+            _statusPreparationId = id;
+            _preparationStatus = null;
+          }),
+          onPagePreparations: _pagePreparations,
+          onCheckPreparationStatus: _checkPreparationStatus,
+          onCompleteSelectedPreparation: _completeSelectedPreparation,
+          onPageOfflineRecords: _pageOfflineRecords,
+          onRetryOnlineScan: _retryScan,
+        ),
+        DashDestination.settings => DashSettingsView(
+          appearance: widget.appearance,
+          appearanceBusy: widget.appearanceBusy,
+          appearanceError: widget.appearanceError,
+          onAppearanceChanged: widget.onAppearanceChanged,
+        ),
+      };
+    }
+
+    final isHomeRoot =
+        _selected == null &&
+        activeOrg == null &&
+        destination == DashDestination.home;
+    final showBackButton = _selected != null || activeOrg != null;
 
     return PopScope<Object?>(
-      canPop:
-          !_offlineMode &&
-          _selected == null &&
-          (root == StaffRoot.events || !canChangeRoot),
+      canPop: !_offlineMode && isHomeRoot,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop || !mounted) return;
         if (_offlineMode) {
@@ -1908,133 +2397,122 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             _checkpoints = [];
             _selectedCheckpoint = null;
           });
-        } else if (canChangeRoot) {
-          setState(() => _root = StaffRoot.events);
+        } else if (activeOrg != null && canChangeDestination) {
+          setState(() => _activeOrganizationId = null);
+        } else if (canChangeDestination) {
+          setState(() => _destination = DashDestination.home);
         }
       },
       child: Scaffold(
+        key: _scaffoldKey,
+        drawer: showBackButton
+            ? null
+            : DashNavigationDrawer(
+                currentDestination: destination,
+                activeOrganizationId: _activeOrganizationId,
+                organizations: orgs,
+                syncBadgeCount: badgeCount,
+                offline: _showOfflineStrip,
+                canNavigate: canChangeDestination,
+                onSelectDestination: (next) {
+                  Navigator.of(context).pop();
+                  setState(() {
+                    _activeOrganizationId = null;
+                    _selected = null;
+                    _destination = next;
+                  });
+                },
+                onSelectOrganization: (orgId) {
+                  Navigator.of(context).pop();
+                  _openOrganization(orgId);
+                },
+              ),
         appBar: AppBar(
+          leading: showBackButton
+              ? IconButton(
+                  tooltip: 'Back',
+                  onPressed: _scanBusy
+                      ? null
+                      : () => setState(() {
+                          if (_selected != null) {
+                            _selected = null;
+                            _checkpoints = [];
+                            _selectedCheckpoint = null;
+                          } else {
+                            _activeOrganizationId = null;
+                          }
+                        }),
+                  icon: const Icon(Icons.arrow_back_rounded),
+                )
+              : IconButton(
+                  key: const Key('open-drawer-button'),
+                  tooltip: 'Open navigation menu',
+                  onPressed: _offlineMode
+                      ? null
+                      : () => _scaffoldKey.currentState?.openDrawer(),
+                  icon: const Icon(Icons.menu_rounded),
+                ),
           title: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (root == StaffRoot.events) ...[
+              if (isHomeRoot) ...[
                 const DashLogoMark(size: 28, borderRadius: 7),
                 const SizedBox(width: DashSpace.sm + 2),
+                const Flexible(
+                  child: Text('HNU DASH', overflow: TextOverflow.ellipsis),
+                ),
+              ] else ...[
+                Flexible(
+                  child: Text(
+                    _selected != null
+                        ? 'Event Operations'
+                        : activeOrg != null
+                        ? activeOrg.name
+                        : switch (destination) {
+                            DashDestination.home => 'HNU DASH',
+                            DashDestination.events => 'Events',
+                            DashDestination.sync => 'Sync and recovery',
+                            DashDestination.settings => 'Settings',
+                          },
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
-              Flexible(
-                child: Text(switch (root) {
-                  StaffRoot.events =>
-                    _selected != null ? 'Event Operations' : 'Events',
-                  StaffRoot.sync => 'Sync',
-                  StaffRoot.account => 'Account',
-                }, overflow: TextOverflow.ellipsis),
-              ),
             ],
           ),
           actions: [
-            if (root == StaffRoot.events && _selected == null)
+            if (_selected == null &&
+                (activeOrg != null ||
+                    destination == DashDestination.home ||
+                    destination == DashDestination.events))
               IconButton(
                 tooltip: 'Refresh assignments',
                 onPressed: _busy || _v2Loading || _scanBusy || _offlineMode
                     ? null
-                    : _refresh,
+                    : () async {
+                        await _refresh();
+                        if (activeOrg != null) {
+                          await _loadOrganizationReads(
+                            activeOrg.organizationId,
+                          );
+                        }
+                      },
                 icon: const Icon(Icons.refresh_rounded),
               ),
-            if (root == StaffRoot.sync && badgeCount > 0)
-              Padding(
-                padding: const EdgeInsets.only(right: DashSpace.md),
-                child: DashStatusPill(
-                  status: DashStatus.warning,
-                  icon: Icons.pending_outlined,
-                  label: '$badgeCount unresolved',
-                ),
+            if (_selected == null)
+              DashAvatarButton(
+                key: const Key('open-account-button'),
+                initials: avatarInitials,
+                onPressed: _openAccountDialog,
               ),
           ],
         ),
-        bottomNavigationBar: !useRail
-            ? DecoratedBox(
-                decoration: BoxDecoration(
-                  border: Border(
-                    top: BorderSide(
-                      color: Theme.of(context).colorScheme.outlineVariant,
-                    ),
-                  ),
-                ),
-                child: NavigationBar(
-                  selectedIndex: root.index,
-                  onDestinationSelected: canChangeRoot
-                      ? (index) => setState(() {
-                          _root = StaffRoot.values[index];
-                          if (_root != StaffRoot.events) _selected = null;
-                        })
-                      : null,
-                  destinations: [
-                    const NavigationDestination(
-                      key: Key('root-events'),
-                      icon: Icon(Icons.event_outlined),
-                      selectedIcon: Icon(Icons.event_rounded),
-                      label: 'Events',
-                    ),
-                    NavigationDestination(
-                      key: const Key('root-sync'),
-                      icon: syncIcon(false),
-                      selectedIcon: syncIcon(true),
-                      label: 'Sync',
-                    ),
-                    const NavigationDestination(
-                      key: Key('root-account'),
-                      icon: Icon(Icons.person_outline_rounded),
-                      selectedIcon: Icon(Icons.person_rounded),
-                      label: 'Account',
-                    ),
-                  ],
-                ),
-              )
-            : null,
-        body: Row(
+        body: Column(
           children: [
-            if (useRail) ...[
-              NavigationRail(
-                selectedIndex: root.index,
-                extended: extendedRail,
-                onDestinationSelected: canChangeRoot
-                    ? (index) => setState(() {
-                        _root = StaffRoot.values[index];
-                        if (_root != StaffRoot.events) _selected = null;
-                      })
-                    : null,
-                labelType: extendedRail
-                    ? NavigationRailLabelType.none
-                    : NavigationRailLabelType.all,
-                destinations: [
-                  const NavigationRailDestination(
-                    icon: Icon(Icons.event_outlined),
-                    selectedIcon: Icon(Icons.event_rounded),
-                    label: Text('Events', key: Key('root-events')),
-                  ),
-                  NavigationRailDestination(
-                    icon: syncIcon(false),
-                    selectedIcon: syncIcon(true),
-                    label: const Text('Sync', key: Key('root-sync')),
-                  ),
-                  const NavigationRailDestination(
-                    icon: Icon(Icons.person_outline_rounded),
-                    selectedIcon: Icon(Icons.person_rounded),
-                    label: Text('Account', key: Key('root-account')),
-                  ),
-                ],
-              ),
-              const VerticalDivider(width: 1),
-            ],
-            Expanded(
-              child: Column(
-                children: [
-                  if (root != StaffRoot.account) const DashAlphaStrip(),
-                  if (showTopLinearProgress) const LinearProgressIndicator(),
-                  Expanded(child: bodyContent),
-                ],
-              ),
-            ),
+            const DashAlphaStrip(),
+            if (_showOfflineStrip) const DashOfflineStrip(),
+            if (showTopLinearProgress) const LinearProgressIndicator(),
+            Expanded(child: bodyContent),
           ],
         ),
       ),
