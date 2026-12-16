@@ -138,11 +138,11 @@ void main() {
     ThemeMode mode() =>
         tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode!;
     expect(mode(), ThemeMode.system);
-    expect(find.byKey(const Key('root-settings')), findsNothing);
+    expect(find.byKey(const Key('root-account')), findsNothing);
     gateway.setAccount('synthetic-staff');
     await tester.pumpAndSettle();
     expect(mode(), ThemeMode.dark);
-    await tester.tap(find.byKey(const Key('root-settings')));
+    await tester.tap(find.byKey(const Key('root-account')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Light'));
     await tester.pumpAndSettle();
@@ -159,7 +159,7 @@ void main() {
     dispatcher.platformBrightnessTestValue = Brightness.dark;
     await tester.pumpAndSettle();
     expect(
-      Theme.of(tester.element(find.text('Appearance'))).brightness,
+      Theme.of(tester.element(find.text('Appearance').first)).brightness,
       Brightness.dark,
     );
     await tester.tap(find.text('Light'));
@@ -168,7 +168,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(mode(), ThemeMode.system);
     expect(find.text('Appearance'), findsNothing);
-    expect(find.byKey(const Key('root-settings')), findsNothing);
+    expect(find.byKey(const Key('root-account')), findsNothing);
     expect(
       (await SharedPreferences.getInstance()).getString('unrelated'),
       'keep',
@@ -176,18 +176,20 @@ void main() {
     gateway.setAccount('synthetic-staff-b');
     await tester.pumpAndSettle();
     expect(mode(), ThemeMode.light);
-    await tester.tap(find.byKey(const Key('root-settings')));
+    await tester.tap(find.byKey(const Key('root-account')));
     await tester.pumpAndSettle();
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Appearance'), findsNothing);
     expect(find.text('Assigned events'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('root-settings')));
+    await tester.tap(find.byKey(const Key('root-account')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Sign out'));
+    final signOut = find.text('Sign out');
+    await tester.scrollUntilVisible(signOut, 150);
+    await tester.tap(signOut);
     await tester.pumpAndSettle();
     expect(mode(), ThemeMode.system);
-    expect(find.byKey(const Key('root-settings')), findsNothing);
+    expect(find.byKey(const Key('root-account')), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     gateway.setAccount('synthetic-staff');
     await tester.pumpWidget(HnuDashMobileApp(gateway: gateway));
@@ -229,7 +231,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Assigned events'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('root-settings')));
+    await tester.tap(find.byKey(const Key('root-account')));
     await tester.pumpAndSettle();
     expect(find.textContaining('Saved appearance unavailable'), findsOneWidget);
     await tester.tap(find.text('Dark'));
@@ -287,18 +289,18 @@ void main() {
     addTearDown(gateway.changes.close);
     await tester.pumpWidget(HnuDashMobileApp(gateway: gateway));
     await tester.pumpAndSettle();
-    expect(find.text('HNU DASH Staff'), findsOneWidget);
+    expect(find.text('Events'), findsWidgets);
     expect(
-      tester.getSize(find.byKey(const Key('root-settings'))).height,
+      tester.getSize(find.byKey(const Key('root-account'))).height,
       greaterThanOrEqualTo(48),
     );
-    await tester.tap(find.byKey(const Key('root-settings')));
+    await tester.tap(find.byKey(const Key('root-account')));
     await tester.pumpAndSettle();
     final signOut = find.widgetWithText(OutlinedButton, 'Sign out');
     await tester.scrollUntilVisible(signOut, 100);
     expect(tester.getSize(signOut).height, greaterThanOrEqualTo(48));
     final action = find.widgetWithText(OutlinedButton, 'Dark');
-    await tester.scrollUntilVisible(action, 100);
+    await tester.scrollUntilVisible(action, -100);
     await tester.pumpAndSettle();
     expect(action.hitTestable(), findsOneWidget);
     expect(tester.getSize(action).height, greaterThanOrEqualTo(48));

@@ -7,6 +7,7 @@ import 'package:hnu_dash_mobile/main.dart';
 import 'package:hnu_dash_mobile/scan_ingestion.dart';
 import 'package:hnu_dash_mobile/secure_attendance_store.dart';
 import 'package:hnu_dash_mobile/staff_workspace.dart';
+import 'package:hnu_dash_mobile/ui/dash_components.dart';
 
 class FakeGateway implements StaffGateway {
   FakeGateway([this.account]);
@@ -232,16 +233,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('BSIT Assembly'), findsOneWidget);
     expect(
-      find.text(closedAlpha ? 'Closed alpha' : 'DEVELOPMENT ONLY'),
+      find.textContaining(closedAlpha ? 'Closed alpha' : 'Development build'),
       findsOneWidget,
     );
-    expect(find.textContaining('2026-11-08 09:00 PHT'), findsOneWidget);
-    expect(find.textContaining('Last observed state: OPEN'), findsOneWidget);
+    expect(
+      find.textContaining('Nov 8, 2026 · 09:00 – 11:00 PHT'),
+      findsOneWidget,
+    );
+    expect(find.text('Open'), findsOneWidget);
     await tester.tap(find.text('BSIT Assembly'));
     await tester.pumpAndSettle();
     expect(find.text('Entrance'), findsOneWidget);
-    expect(find.textContaining('IN • 2026-11-08 09:30 PHT'), findsOneWidget);
-    expect(find.text('Last observed event state: OPEN'), findsOneWidget);
+    expect(find.text('IN'), findsOneWidget);
+    expect(find.textContaining('09:30 – 10:00 PHT'), findsOneWidget);
+    expect(find.text('Open'), findsOneWidget);
   });
 
   testWidgets('scanning requires an OPEN event and a selected checkpoint', (
@@ -255,50 +260,29 @@ void main() {
     await tester.pumpWidget(buildApp(gateway, scanGateway: scanGateway));
     await tester.pumpAndSettle();
 
-    final list = find.byType(ListView);
-    final scrollable = find.descendant(
-      of: list,
-      matching: find.byType(Scrollable),
-    );
     final scan = find.text('Scan Student ID');
-    final checkpoint = find.widgetWithText(ListTile, 'Entrance');
-
-    Future<void> scrollToTop() async {
-      final position = tester.state<ScrollableState>(scrollable).position;
-      position.jumpTo(position.minScrollExtent);
-      await tester.pumpAndSettle();
-    }
+    final checkpoint = find.widgetWithText(DashCheckpointCard, 'Entrance');
 
     Future<void> expectNoScanAction() async {
-      await scrollToTop();
-      final position = tester.state<ScrollableState>(scrollable).position;
-      for (var step = 0; step < 12; step++) {
-        expect(scan, findsNothing);
-        if (position.extentAfter <= 0.5) break;
-        await tester.drag(list, const Offset(0, -120));
-        await tester.pumpAndSettle();
-      }
-      expect(position.extentAfter, lessThanOrEqualTo(0.5));
       expect(scan, findsNothing);
       expect(find.byType(FakeScannerPage), findsNothing);
       expect(scanGateway.captures, isEmpty);
-      await scrollToTop();
     }
 
     await tester.tap(find.text('BSIT Assembly'));
     await tester.pumpAndSettle();
-    expect(find.text('Last observed event state: OPEN'), findsOneWidget);
-    expect(tester.widget<ListTile>(checkpoint).selected, isFalse);
+    expect(find.text('Open'), findsOneWidget);
+    expect(tester.widget<DashCheckpointCard>(checkpoint).selected, isFalse);
     await expectNoScanAction();
 
-    await tester.scrollUntilVisible(checkpoint, 120, scrollable: scrollable);
+    await tester.scrollUntilVisible(checkpoint, 120);
     await tester.ensureVisible(checkpoint);
     await tester.pumpAndSettle();
     await tester.tap(checkpoint.hitTestable());
     await tester.pumpAndSettle();
-    expect(tester.widget<ListTile>(checkpoint).selected, isTrue);
+    expect(tester.widget<DashCheckpointCard>(checkpoint).selected, isTrue);
 
-    await tester.scrollUntilVisible(scan, 120, scrollable: scrollable);
+    await tester.scrollUntilVisible(scan, 120);
     await tester.ensureVisible(scan);
     await tester.pumpAndSettle();
     expect(scan.hitTestable(), findsOneWidget);
@@ -310,22 +294,23 @@ void main() {
     expect(find.byType(FakeScannerPage), findsNothing);
     expect(scanGateway.captures, isEmpty);
 
-    await scrollToTop();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Closed Assembly').hitTestable());
     await tester.pumpAndSettle();
     expect(
       find.text('Last observed event is not OPEN. Refresh assignments.'),
       findsOneWidget,
     );
-    expect(tester.widget<ListTile>(checkpoint).selected, isFalse);
+    expect(tester.widget<DashCheckpointCard>(checkpoint).selected, isFalse);
     await expectNoScanAction();
 
-    await tester.scrollUntilVisible(checkpoint, 120, scrollable: scrollable);
+    await tester.scrollUntilVisible(checkpoint, 120);
     await tester.ensureVisible(checkpoint);
     await tester.pumpAndSettle();
     await tester.tap(checkpoint.hitTestable());
     await tester.pumpAndSettle();
-    expect(tester.widget<ListTile>(checkpoint).selected, isTrue);
+    expect(tester.widget<DashCheckpointCard>(checkpoint).selected, isTrue);
     await expectNoScanAction();
   });
 
@@ -337,19 +322,16 @@ void main() {
     await tester.pumpWidget(buildApp(gateway));
     await tester.pumpAndSettle();
     expect(find.text('Assigned events'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('root-activity')));
+    await tester.tap(find.byKey(const Key('root-sync')));
     await tester.pumpAndSettle();
     expect(find.text('Assigned events'), findsNothing);
-    expect(
-      find.text('No recent scan attempts for this account.'),
-      findsNothing,
-    );
+    expect(find.text('Secure sync unavailable'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Assigned events'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('root-settings')));
+    await tester.tap(find.byKey(const Key('root-account')));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Appearance'), findsOneWidget);
+    expect(find.text('Appearance'), findsWidgets);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Assigned events'), findsOneWidget);
@@ -372,12 +354,12 @@ void main() {
       isTrue,
     );
     expect(find.byType(NavigationBar), findsNothing);
-    await tester.tap(find.byKey(const Key('root-activity')));
+    await tester.tap(find.byKey(const Key('root-sync')));
     await tester.pumpAndSettle();
     expect(find.text('Assigned events'), findsNothing);
-    await tester.tap(find.byKey(const Key('root-settings')));
+    await tester.tap(find.byKey(const Key('root-account')));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Appearance'), findsOneWidget);
+    expect(find.text('Appearance'), findsWidgets);
     expect(gateway.account, 'staff-a');
   });
 
@@ -402,7 +384,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Confirm attendance scan'), findsOneWidget);
-    expect(find.text('Student ID: ••••3456'), findsOneWidget);
+    expect(find.text('••••3456'), findsOneWidget);
     expect(scanGateway.captures, isEmpty);
 
     await tester.tap(find.text('Confirm scan'));
@@ -412,10 +394,10 @@ void main() {
     expect(scanGateway.captures.single['studentId'], '00000123456');
     expect(scanGateway.captures.single['eventId'], 'event-1');
     expect(scanGateway.captures.single['checkpointId'], 'checkpoint-1');
-    expect(find.textContaining('not finalized attendance'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('root-activity')));
+    expect(find.textContaining('not finalized attendance'), findsWidgets);
+    await tester.tap(find.byKey(const Key('root-sync')));
     await tester.pumpAndSettle();
-    expect(find.textContaining('ACCEPTED'), findsOneWidget);
+    expect(find.text('Evidence received'), findsOneWidget);
   });
 
   testWidgets('injected unsupported scan never reaches the gateway', (
@@ -470,7 +452,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Scan Student ID'), findsNothing);
-    await tester.tap(find.byKey(const Key('root-activity')));
+    await tester.tap(find.byKey(const Key('root-sync')));
     await tester.pumpAndSettle();
     expect(find.text('Retry'), findsOneWidget);
     await tester.tap(find.text('Retry'));
@@ -549,14 +531,14 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('BSIT Assembly'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('root-activity')));
+    await tester.tap(find.byKey(const Key('root-sync')));
     await tester.pumpAndSettle();
     expect(find.textContaining('••••1111'), findsOneWidget);
 
     gateway.setAccount('staff-b');
     await tester.pumpAndSettle();
     expect(find.textContaining('••••1111'), findsNothing);
-    await tester.tap(find.byKey(const Key('root-activity')));
+    await tester.tap(find.byKey(const Key('root-sync')));
     await tester.pumpAndSettle();
     expect(find.textContaining('••••2222'), findsOneWidget);
     expect(scanGateway.openedAccounts, ['staff-a', 'staff-b']);
@@ -583,9 +565,11 @@ void main() {
     gateway.setAccount('staff-b');
     await tester.pumpAndSettle();
     expect(find.text('BSIT Assembly'), findsNothing);
-    await tester.tap(find.byKey(const Key('root-settings')));
+    await tester.tap(find.byKey(const Key('root-account')));
     await tester.pump(const Duration(milliseconds: 500));
-    await tester.tap(find.text('Sign out'));
+    final signOut = find.text('Sign out');
+    await tester.scrollUntilVisible(signOut, 150);
+    await tester.tap(signOut);
     await tester.pumpAndSettle();
     expect(find.text('Staff sign-in'), findsOneWidget);
   });

@@ -29,6 +29,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/dash-logo.png
+    - assets/dash-logo-light.png
 
 hooks:
   user_defines:

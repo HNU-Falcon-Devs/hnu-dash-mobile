@@ -13,6 +13,11 @@ import 'offline_completion.dart';
 import 'scan_ingestion.dart';
 import 'secure_attendance_store.dart';
 import 'student_qr_scanner.dart';
+import 'ui/account_view.dart';
+import 'ui/dash_components.dart';
+import 'ui/events_tab.dart';
+import 'ui/sign_in_view.dart';
+import 'ui/sync_tab.dart';
 
 abstract class StaffGateway {
   String? get account;
@@ -35,6 +40,7 @@ class StaffEvent {
     this.offlineEnabled = false,
     this.uploadCutoff,
   });
+
   final String id, title, state;
   final DateTime start, end;
   final String? assignmentId, organizationId;
@@ -198,14 +204,19 @@ class StaffWorkspace extends StatefulWidget {
   State<StaffWorkspace> createState() => _StaffWorkspaceState();
 }
 
-enum StaffRoot { events, activity, settings }
+enum StaffRoot { events, sync, account }
 
 class _StaffWorkspaceState extends State<StaffWorkspace>
     with WidgetsBindingObserver {
   StreamSubscription<String?>? _auth;
   String? _account;
   StaffRoot _root = StaffRoot.events;
+  String? _selectedOrganizationId;
+  DateTime? _lastUpdated;
+
+  // Legacy Policy-1 state
   List<StaffEvent> _events = [];
+  bool _legacyLoadedOnce = false;
   StaffEvent? _selected;
   List<Checkpoint> _checkpoints = [];
   Checkpoint? _selectedCheckpoint;
@@ -218,6 +229,17 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   bool _identityLoading = false;
   bool _identityUnavailable = false;
 
+  // Policy-2 direct Events & Sync snapshot state
+  List<V2AssignedEvent> _v2Events = [];
+  Map<String, String> _v2OrganizationNames = const {};
+  bool _v2Loading = false;
+  bool _v2LoadedOnce = false;
+  String? _v2Error;
+  int _v2DiscoveryEpoch = 0;
+  List<V2PreparationSummary> _v2Preparations = [];
+  int _installationUnresolved = 0;
+
+  // Legacy Policy-1 offline state
   OfflinePreparation? _offlinePreparation;
   OfflineCheckpoint? _offlineCheckpoint;
   OfflineQueueCounts _offlineCounts = const OfflineQueueCounts(0, 0, 0);
@@ -240,6 +262,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     return gateway is OfflineScanGateway ? gateway : null;
   }
 
+  bool get _supportsV2 =>
+      widget.gateway is SupabaseStaffGateway &&
+      widget.scanGateway is SupabaseStaffScanGateway;
+
   List<ScanRecord> _scanRecords = [];
   bool _scanStoreReady = false;
   bool _scanBusy = false;
@@ -247,6 +273,30 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   int _scanEpoch = 0;
   String? _scanStoreError;
   String? _scanMessage;
+
+  Map<String, String> get _mergedOrganizationNames => {
+    ..._v2OrganizationNames,
+    ...?_identity?.organizationNames,
+  };
+
+  int get _syncBadgeCount {
+    var total = 0;
+    for (final prep in _v2Preparations) {
+      total += prep.counts.unresolved;
+    }
+    total += _offlineCounts.queued + _offlineCounts.blocked;
+    final onlineUnresolved = _scanRecords
+        .where(
+          (r) =>
+              r.status == ScanStatus.pending || r.status == ScanStatus.blocked,
+        )
+        .length;
+    total += onlineUnresolved;
+    if (onlineUnresolved == 0 && _hasUnresolvedScans) {
+      total += 1;
+    }
+    return total;
+  }
 
   @override
   void initState() {
@@ -268,14 +318,14 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
       _identityEpoch++;
+      _v2DiscoveryEpoch++;
       setState(() {
         _identity = null;
         _identityLoading = false;
         _identityUnavailable = true;
+        _v2Loading = false;
       });
       _syncEpoch++;
-      // A known foreground interruption requires an explicit status check
-      // before capture resumes, without replacing the original time anchor.
       _exitOffline();
       setState(() => _preparationStatus = null);
       return;
@@ -293,6 +343,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     _scanEpoch++;
     _accountEpoch++;
     _identityEpoch++;
+    _v2DiscoveryEpoch++;
     _syncEpoch++;
     _offlineTimer?.cancel();
     final confirmation = _offlineConfirmationRoute;
@@ -302,15 +353,25 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     }
     setState(() {
       _root = StaffRoot.events;
+      _selectedOrganizationId = null;
+      _lastUpdated = null;
       _identity = null;
       _identityLoading = false;
       _identityUnavailable = false;
       _events = [];
+      _legacyLoadedOnce = false;
       _selected = null;
       _checkpoints = [];
       _selectedCheckpoint = null;
       _error = null;
       _busy = false;
+      _v2Events = [];
+      _v2OrganizationNames = const {};
+      _v2Loading = false;
+      _v2LoadedOnce = false;
+      _v2Error = null;
+      _v2Preparations = [];
+      _installationUnresolved = 0;
       _scanRecords = [];
       _scanStoreReady = false;
       _scanBusy = false;
@@ -365,12 +426,20 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _account == id &&
       widget.gateway.account == id;
 
+  bool _validScanAccount(String id, int generation) =>
+      mounted &&
+      _accountEpoch == generation &&
+      _account == id &&
+      widget.gateway.account == id;
+
   Future<void> _bindScanAccount(String id) async {
     final gateway = widget.scanGateway;
     if (gateway == null) return;
     final version = ++_scanEpoch;
     setState(() {
       _scanRecords = [];
+      _v2Preparations = [];
+      _installationUnresolved = 0;
       _scanStoreReady = false;
       _scanStoreError = null;
       _scanMessage = null;
@@ -391,9 +460,17 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       final preparations =
           offline?.preparations(offset: _preparationOffset) ?? [];
       final preparation = offline?.activePreparation;
+      final v2Preps = gateway is SupabaseStaffScanGateway
+          ? gateway.readV2Preparations()
+          : const <V2PreparationSummary>[];
+      final installUnresolved = gateway is SupabaseStaffScanGateway
+          ? gateway.readInstallationUnresolved()
+          : 0;
       setState(() {
         _scanRecords = records;
         _hasUnresolvedScans = unresolved;
+        _v2Preparations = v2Preps;
+        _installationUnresolved = installUnresolved;
         _scanStoreReady = true;
         _offlineCounts = counts ?? const OfflineQueueCounts(0, 0, 0);
         _offlineRecords = offlineRecords ?? [];
@@ -415,7 +492,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       if (!_validScan(version, id)) return;
       setState(() {
         _scanStoreReady = false;
-        _scanStoreError = 'Secure attendance storage could not be opened. Scanning is disabled; existing records have been preserved.';
+        _scanStoreError =
+            'Secure attendance storage could not be opened. Scanning is '
+            'disabled; existing records have been preserved.';
       });
     }
   }
@@ -435,9 +514,17 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       final preparations =
           offline?.preparations(offset: _preparationOffset) ?? [];
       final preparation = offline?.activePreparation;
+      final v2Preps = gateway is SupabaseStaffScanGateway
+          ? gateway.readV2Preparations()
+          : const <V2PreparationSummary>[];
+      final installUnresolved = gateway is SupabaseStaffScanGateway
+          ? gateway.readInstallationUnresolved()
+          : 0;
       setState(() {
         _scanRecords = records;
         _hasUnresolvedScans = unresolved;
+        _v2Preparations = v2Preps;
+        _installationUnresolved = installUnresolved;
         _offlineCounts = counts ?? const OfflineQueueCounts(0, 0, 0);
         _offlineRecords = offlineRecords ?? [];
         _offlineSyncGroups = syncGroups;
@@ -466,6 +553,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             'Local attendance records could not be read. Scanning is disabled.';
         _scanStoreReady = false;
         _scanRecords = [];
+        _v2Preparations = [];
+        _installationUnresolved = 0;
         _hasUnresolvedScans = true;
         _offlineMode = false;
         _offlinePreparation = null;
@@ -494,7 +583,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         _validScanAccount(owner, generation);
     final available = current() && !_offlineMode && !_scanBusy;
     setState(() {
-      _identity = null;
+      if (!available) _identity = null;
       _identityLoading = available;
       _identityUnavailable = !available;
     });
@@ -505,13 +594,73 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       setState(() {
         _identity = identity;
         _identityLoading = false;
+        _identityUnavailable = false;
       });
     } catch (_) {
       if (!current()) return;
       setState(() {
+        _identity = null;
         _identityLoading = false;
         _identityUnavailable = true;
       });
+    }
+  }
+
+  Future<void> _refreshV2Discovery() async {
+    final owner = _account;
+    final gateway = widget.gateway;
+    if (owner == null ||
+        gateway is! SupabaseStaffGateway ||
+        _offlineMode ||
+        _scanBusy) {
+      return;
+    }
+    final epoch = ++_v2DiscoveryEpoch;
+    final generation = _accountEpoch;
+    bool current() =>
+        _foreground &&
+        epoch == _v2DiscoveryEpoch &&
+        _validScanAccount(owner, generation);
+
+    // Retain existing _v2Events during background refresh instead of flashing
+    // skeletons over loaded content.
+    setState(() {
+      _v2Loading = true;
+      _v2Error = null;
+    });
+
+    try {
+      final discovery = V2Discovery(
+        owner: owner,
+        available: current,
+        session: gateway.currentStaffSession,
+        organizationClient: gateway.client,
+        rpc: (name, parameters, token) =>
+            pinnedV2DiscoveryRpc(gateway.client, name, parameters, token),
+      );
+      final events = await discovery.list(current);
+      if (!current()) return;
+      setState(() {
+        _v2Events = events;
+        _v2LoadedOnce = true;
+        _lastUpdated = DateTime.now().toUtc();
+      });
+      final names = await discovery.labels(
+        events.map((e) => e.organizationId).toSet(),
+        current,
+      );
+      if (current() && names.isNotEmpty) {
+        setState(() {
+          _v2OrganizationNames = {..._v2OrganizationNames, ...names};
+        });
+      }
+    } catch (_) {
+      if (!current()) return;
+      setState(() {
+        _v2Error = 'Could not refresh assigned events.';
+      });
+    } finally {
+      if (current()) setState(() => _v2Loading = false);
     }
   }
 
@@ -519,9 +668,12 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     final id = _account;
     if (id == null || _offlineMode || _scanBusy) return;
     unawaited(_refreshIdentity());
+    if (_supportsV2) {
+      unawaited(_refreshV2Discovery());
+    }
     final version = ++_epoch;
+    // Retain existing _events while refreshing on the same account.
     setState(() {
-      _events = [];
       _selected = null;
       _checkpoints = [];
       _selectedCheckpoint = null;
@@ -545,6 +697,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       }
       setState(() {
         _events = items;
+        _legacyLoadedOnce = true;
+        _lastUpdated = DateTime.now().toUtc();
         _busy = false;
       });
     } catch (_) {
@@ -609,7 +763,11 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     final studentId = await Navigator.of(context).push<String>(
       MaterialPageRoute(
         builder: (_) =>
-            widget.scannerPageBuilder?.call() ?? const StudentQrScannerPage(),
+            widget.scannerPageBuilder?.call() ??
+            StudentQrScannerPage(
+              contextTitle: event.title,
+              contextSubtitle: '${checkpoint.label} (${checkpoint.direction})',
+            ),
       ),
     );
     if (studentId == null ||
@@ -626,13 +784,26 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         scrollable: true,
         content: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('Event: ${event.title}'),
-            Text('Checkpoint: ${checkpoint.label} (${checkpoint.direction})'),
-            Text('Student ID: ${maskStudentId(studentId)}'),
-            const Text(
+            DashSummaryBox(
+              children: [
+                DashKeyValueRow(
+                  label: 'Student ID',
+                  value: maskStudentId(studentId),
+                  highlight: true,
+                ),
+                DashKeyValueRow(label: 'Event', value: event.title),
+                DashKeyValueRow(
+                  label: 'Checkpoint',
+                  value: '${checkpoint.label} (${checkpoint.direction})',
+                ),
+              ],
+            ),
+            const SizedBox(height: DashSpace.md),
+            Text(
               'Save and submit this scan online. Attendance is not finalized.',
+              style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
         ),
@@ -675,17 +846,13 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       if (!mounted || !_validScanAccount(account, generation)) return;
       setState(() {
         _scanBusy = false;
-        _scanMessage = 'The attempt could not be saved securely. No Backend receipt is confirmed; do not scan again until storage is checked.';
+        _scanMessage =
+            'The attempt could not be saved securely. No Backend receipt is '
+            'confirmed; do not scan again until storage is checked.';
       });
       await _refreshScanRecords(account);
     }
   }
-
-  bool _validScanAccount(String id, int generation) =>
-      mounted &&
-      _accountEpoch == generation &&
-      _account == id &&
-      widget.gateway.account == id;
 
   Future<void> _retryScan(ScanRecord record) async {
     final account = _account;
@@ -715,7 +882,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       if (!mounted || !_validScanAccount(account, generation)) return;
       setState(() {
         _scanBusy = false;
-        _scanMessage = 'The same pending attempt could not be retried. No new scan was created.';
+        _scanMessage =
+            'The same pending attempt could not be retried. No new scan was '
+            'created.';
       });
       await _refreshScanRecords(account);
     }
@@ -776,7 +945,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     } catch (_) {
       if (!_validScanAccount(account, generation)) return;
       setState(() {
-        _scanMessage = 'Offline preparation could not be verified. Existing evidence is retained.';
+        _scanMessage =
+            'Offline preparation could not be verified. Existing evidence is '
+            'retained.';
       });
     } finally {
       if (_validScanAccount(account, generation)) {
@@ -839,7 +1010,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           if (gateway.activePreparation == null) {
             _invalidateOffline();
             setState(() {
-              _scanMessage = 'Offline capture context expired or became unsafe. Reconnect and prepare again. Saved claims are retained.';
+              _scanMessage =
+                  'Offline capture context expired or became unsafe. Reconnect '
+                  'and prepare again. Saved claims are retained.';
             });
           } else {
             setState(() {});
@@ -920,7 +1093,12 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       final studentId = await Navigator.of(context).push<String>(
         MaterialPageRoute(
           builder: (_) =>
-              widget.scannerPageBuilder?.call() ?? const StudentQrScannerPage(),
+              widget.scannerPageBuilder?.call() ??
+              StudentQrScannerPage(
+                contextTitle: preparation.title,
+                contextSubtitle:
+                    '${checkpoint.label} (${checkpoint.direction}) · Offline',
+              ),
         ),
       );
       if (studentId == null ||
@@ -936,13 +1114,26 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           scrollable: true,
           content: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('Event: ${preparation.title}'),
-              Text('Checkpoint: ${checkpoint.label} (${checkpoint.direction})'),
-              Text('Student ID: ${maskStudentId(studentId)}'),
-              const Text(
-                'Save locally as unverified evidence, not attendance.',
+              DashSummaryBox(
+                children: [
+                  DashKeyValueRow(
+                    label: 'Student ID',
+                    value: maskStudentId(studentId),
+                    highlight: true,
+                  ),
+                  DashKeyValueRow(label: 'Event', value: preparation.title),
+                  DashKeyValueRow(
+                    label: 'Checkpoint',
+                    value: '${checkpoint.label} (${checkpoint.direction})',
+                  ),
+                ],
+              ),
+              const SizedBox(height: DashSpace.md),
+              Text(
+                'Save locally as unverified evidence, not finalized attendance.',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
           ),
@@ -974,7 +1165,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       );
       if (!_validScanAccount(account, generation)) return;
       setState(() {
-        _scanMessage = 'Saved locally — unverified offline claim. No upload or attendance acceptance was performed.';
+        _scanMessage =
+            'Saved locally — unverified offline claim. No upload or '
+            'attendance acceptance was performed.';
       });
       await _refreshScanRecords(account);
     } on OfflineCaptureException catch (error) {
@@ -983,7 +1176,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     } catch (_) {
       if (!_validScanAccount(account, generation)) return;
       setState(() {
-        _scanMessage = 'The offline claim could not be saved securely. Existing evidence is retained; reload before retrying.';
+        _scanMessage =
+            'The offline claim could not be saved securely. Existing evidence '
+            'is retained; reload before retrying.';
       });
       await _refreshScanRecords(account);
     } finally {
@@ -1184,7 +1379,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     } catch (_) {
       if (!_validScanAccount(account, generation)) return;
       setState(() {
-        _scanMessage = 'Sync interrupted. No unconfirmed claim was removed. Reload and retry explicitly.';
+        _scanMessage =
+            'Sync interrupted. No unconfirmed claim was removed. Reload and '
+            'retry explicitly.';
       });
       await _refreshScanRecords(account);
     } finally {
@@ -1212,29 +1409,13 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     }
   }
 
-  Widget _offlineRecordCard(OfflineClaim claim) {
-    final received = claim.receivedAt;
-    final status = switch (claim.status) {
-      OfflineClaimStatus.queued => 'LOCALLY QUEUED — unverified',
-      OfflineClaimStatus.submitted => 'SUBMITTED — awaiting review',
-      OfflineClaimStatus.blocked => 'BLOCKED — contact support',
-    };
-    return Card(
-      child: ListTile(
-        title: Text(status),
-        subtitle: Text(
-          'Student ID: ${maskStudentId(claim.studentId)}\n'
-          'Claimed: ${manilaTime(claim.claimedAt)} (untrusted)\n'
-          '${received == null ? '' : 'Server received: ${manilaTime(received)}\n'}'
-          'Preparation UUID: ${claim.preparationId}\n'
-          'Capture UUID: ${claim.id}',
-        ),
-        isThreeLine: true,
-      ),
-    );
-  }
-
-  Future<void> _openV2Assignments({String? organizationId}) async {
+  Future<void> _openV2Assignments({
+    String? organizationId,
+    V2AssignedEvent? initialEvent,
+    String? initialPreparationId,
+    bool autoResumeCapture = false,
+    bool focusedMode = false,
+  }) async {
     final account = _account;
     final gateway = widget.gateway;
     final scanGateway = widget.scanGateway;
@@ -1249,11 +1430,12 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         gateway.account != account) {
       return;
     }
-    // A pending legacy list/detail read must not delay successor recovery.
-    // Fence its presentation continuation before acquiring the route lease.
+    // Fence any pending legacy or discovery continuation before leasing store.
     _epoch++;
+    _v2DiscoveryEpoch++;
     setState(() {
       _busy = false;
+      _v2Loading = false;
       _scanBusy = true;
       _scanMessage = null;
     });
@@ -1278,6 +1460,11 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                   discovery: discovery,
                   accountChanges: gateway.authChanges,
                   organizationId: organizationId,
+                  initialEvent: initialEvent,
+                  initialPreparationId: initialPreparationId,
+                  initialOrganizationNames: _mergedOrganizationNames,
+                  autoResumeCapture: autoResumeCapture,
+                  focusedMode: focusedMode,
                 ),
               ),
             ) ==
@@ -1288,7 +1475,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     } catch (_) {
       if (_validScanAccount(account, generation)) {
         setState(() {
-          _scanMessage = 'Policy-2 workspace unavailable. Evidence retained.';
+          _scanMessage = 'Event operations unavailable. Evidence retained.';
         });
       }
     } finally {
@@ -1298,9 +1485,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         if (uncertainExit && _validScanAccount(account, generation)) {
           setState(() {
             _scanMessage =
-                'Policy 2 operation outcome may be unknown. Original '
-                'evidence is retained; reenter Activity to check status or '
-                'retry only the original saved request.';
+                'Operation outcome may be unknown. Original evidence is '
+                'retained; open Sync to check status or retry only the '
+                'original saved request.';
           });
         }
       }
@@ -1332,7 +1519,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     try {
       await widget.scanGateway?.close();
     } catch (_) {
-      // Keep the UI cleared and continue signing out.
+      // Keep UI cleared and continue signing out.
     }
     if (mounted) setState(() => _busy = true);
     try {
@@ -1347,178 +1534,23 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     }
   }
 
-  String _statusLabel(ScanStatus status) => switch (status) {
-    ScanStatus.pending => 'PENDING — no Backend receipt',
-    ScanStatus.accepted => 'ACCEPTED — evidence received',
-    ScanStatus.rejected => 'REJECTED — attempt recorded',
-    ScanStatus.duplicate => 'DUPLICATE — no new accepted capture',
-    ScanStatus.blocked => 'BLOCKED — contact support',
-    ScanStatus.legacy => 'LEGACY — unassigned',
-  };
-
-  Widget _scanRecordCard(ScanRecord record) {
-    final receipt = record.receivedAt;
-    final subtitle = record.status == ScanStatus.blocked
-        ? 'Student ID: ${maskStudentId(record.studentId)}\n'
-              'Terminal conflict — no retry. Contact support with scan UUID '
-              '${record.scanId}. Original evidence is preserved.'
-        : receipt == null
-        ? 'Student ID: ${maskStudentId(record.studentId)}\nNo authoritative receipt is stored.'
-        : 'Student ID: ${maskStudentId(record.studentId)}\n'
-              'Backend received: ${manilaTime(DateTime.parse(receipt))}'
-              '${record.replayed == true ? '\nOriginal receipt recovered' : ''}';
-    return Card(
-      child: ListTile(
-        title: Text(_statusLabel(record.status)),
-        subtitle: Text(subtitle),
-        isThreeLine: true,
-        trailing: record.status == ScanStatus.pending
-            ? TextButton(
-                onPressed: _scanBusy || _offlineMode
-                    ? null
-                    : () => _retryScan(record),
-                child: const Text('Retry'),
-              )
-            : null,
-      ),
-    );
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _epoch++;
     _scanEpoch++;
     _identityEpoch++;
+    _v2DiscoveryEpoch++;
     _auth?.cancel();
     _offlineTimer?.cancel();
     unawaited(widget.scanGateway?.close());
     super.dispose();
   }
 
-  List<Widget> _identityChildren(BuildContext context) {
-    if (widget.gateway is! AccountIdentityGateway ||
-        widget.gateway.account != _account) {
-      return [];
-    }
-    final identity = _identity;
-    final supportsV2 =
-        widget.gateway is SupabaseStaffGateway &&
-        widget.scanGateway is SupabaseStaffScanGateway;
-    final canOpenV2 =
-        supportsV2 && _scanStoreReady && !_scanBusy && _foreground;
-    return [
-      Text('Account', style: Theme.of(context).textTheme.headlineSmall),
-      if (_identityLoading) const Text('Checking verified account…'),
-      if (_identityUnavailable)
-        const Text(
-          'Online account context unavailable. Refresh when connected. '
-          'Original evidence and recovery remain separate.',
-        ),
-      if (identity != null) ...[
-        if (identity.studentName != null) Text(identity.studentName!),
-        Text(identity.email),
-        if (identity.studentName == null)
-          const Text(
-            'Student identity not linked. Use HNU DASH Web to recheck '
-            'your link. Assigned officer access is separate.',
-          ),
-        if (identity.affiliations.isEmpty)
-          const Text('No active organization affiliations reported.'),
-        for (final affiliation in identity.affiliations)
-          Card(
-            child: ListTile(
-              title: Text(
-                organizationLabel(
-                  affiliation.organizationId,
-                  identity.organizationNames,
-                ),
-              ),
-              subtitle: Text(
-                '${affiliation.role == 'leader' ? 'Head' : 'Officer'}'
-                '${supportsV2 ? ' · View organization assignments' : ''}',
-              ),
-              trailing: supportsV2 ? const Icon(Icons.chevron_right) : null,
-              onTap: canOpenV2
-                  ? () => _openV2Assignments(
-                      organizationId: affiliation.organizationId,
-                    )
-                  : null,
-            ),
-          ),
-      ],
-    ];
-  }
-
-  List<Widget> _settingsChildren(BuildContext context) {
-    return [
-      Text('Appearance', style: Theme.of(context).textTheme.headlineSmall),
-      const Text('Saved on this device only. Sign-in uses system theme.'),
-      const SizedBox(height: 16),
-      for (final mode in ThemeMode.values)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: Semantics(
-            selected: widget.appearance == mode,
-            child: OutlinedButton.icon(
-              onPressed:
-                  widget.appearanceBusy || widget.onAppearanceChanged == null
-                  ? null
-                  : () => widget.onAppearanceChanged?.call(mode),
-              icon: Icon(
-                widget.appearance == mode
-                    ? Icons.check_circle
-                    : Icons.circle_outlined,
-              ),
-              label: Text(switch (mode) {
-                ThemeMode.system => 'System',
-                ThemeMode.light => 'Light',
-                ThemeMode.dark => 'Dark',
-              }),
-              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
-            ),
-          ),
-        ),
-      if (widget.appearanceBusy) const LinearProgressIndicator(),
-      if (widget.onAppearanceChanged == null)
-        const Text('Appearance controls are unavailable.'),
-      if (widget.appearanceError != null)
-        Semantics(liveRegion: true, child: Text(widget.appearanceError!)),
-      const SizedBox(height: 24),
-      OutlinedButton.icon(
-        onPressed:
-            _busy ||
-                _scanBusy ||
-                _offlineMode ||
-                widget.gateway.account != _account
-            ? null
-            : _signOut,
-        icon: const Icon(Icons.logout),
-        label: const Text('Sign out'),
-        style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
-      ),
-    ];
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final signedIn = _account != null;
-    final root = signedIn ? _root : StaffRoot.events;
-    final canChangeRoot =
-        signedIn &&
-        !_busy &&
-        !_scanBusy &&
-        !_offlineMode &&
-        widget.gateway.account == _account;
-    final useRail =
-        signedIn &&
-        MediaQuery.sizeOf(context).width >= 700 &&
-        MediaQuery.textScalerOf(context).scale(14) <= 21;
-    final extendedRail = useRail && MediaQuery.sizeOf(context).width >= 900;
-    final legacyOrganizations = _events.map((e) => e.organizationId).toSet();
-    final eventIsOpen = _selected?.state == 'OPEN';
+  Widget _buildLegacyEventDetail(BuildContext context, StaffEvent event) {
+    final theme = Theme.of(context);
+    final eventIsOpen = event.state == 'OPEN';
     final canScan =
-        signedIn &&
         eventIsOpen &&
         !_offlineMode &&
         _selectedCheckpoint != null &&
@@ -1527,13 +1559,341 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         !_hasUnresolvedScans &&
         widget.scanGateway != null;
 
-    final bottomPadding = MediaQuery.paddingOf(context).bottom;
-    final signInPadding = EdgeInsets.fromLTRB(20, 20, 20, 20 + bottomPadding);
-    final errorColor = Theme.of(context).colorScheme.error;
+    return ListView(
+      padding: EdgeInsets.fromLTRB(
+        DashSpace.lg,
+        DashSpace.md,
+        DashSpace.lg,
+        DashSpace.xxl + MediaQuery.paddingOf(context).bottom,
+      ),
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: _scanBusy
+                ? null
+                : () => setState(() {
+                    _selected = null;
+                    _checkpoints = [];
+                    _selectedCheckpoint = null;
+                  }),
+            icon: const Icon(Icons.arrow_back_rounded, size: 18),
+            label: const Text('Back to events'),
+          ),
+        ),
+        const SizedBox(height: DashSpace.sm),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(DashSpace.lg),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: DashSpace.sm,
+                  runSpacing: DashSpace.xs,
+                  children: [
+                    DashStatusPill(
+                      status: eventIsOpen
+                          ? DashStatus.success
+                          : DashStatus.neutral,
+                      icon: eventIsOpen
+                          ? Icons.radio_button_checked_rounded
+                          : Icons.lock_outline_rounded,
+                      label: eventIsOpen ? 'Open' : event.state,
+                    ),
+                    if (event.offlineEnabled)
+                      const DashStatusPill(
+                        status: DashStatus.info,
+                        icon: Icons.offline_pin_outlined,
+                        label: 'Offline capable',
+                      ),
+                  ],
+                ),
+                const SizedBox(height: DashSpace.md),
+                Text(event.title, style: theme.textTheme.titleLarge),
+                const SizedBox(height: DashSpace.xs),
+                Text(
+                  manilaWindow(event.start, event.end),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: DashSpace.md),
+        if (!eventIsOpen)
+          const DashNotice(
+            status: DashStatus.warning,
+            icon: Icons.lock_outline_rounded,
+            title: 'Event is not open',
+            message: 'Last observed event is not OPEN. Refresh assignments.',
+          )
+        else
+          const DashNotice(
+            status: DashStatus.info,
+            icon: Icons.qr_code_scanner_rounded,
+            title: 'Choose a checkpoint',
+            message:
+                'Select a checkpoint below. The server validates each online '
+                'scan; received evidence is not finalized attendance.',
+          ),
+        if (_scanMessage != null) ...[
+          const SizedBox(height: DashSpace.md),
+          Semantics(
+            liveRegion: true,
+            child: DashNotice(
+              status: DashStatus.info,
+              icon: Icons.info_outline_rounded,
+              title: 'Scan update',
+              message: _scanMessage!,
+              action: SizedBox.shrink(key: const Key('scan-result-message')),
+            ),
+          ),
+        ],
+        const SizedBox(height: DashSpace.lg),
+        const DashSectionHeader(
+          title: 'Checkpoints',
+          trailing: 'Asia/Manila (PHT)',
+        ),
+        const SizedBox(height: DashSpace.sm),
+        if (_busy)
+          const DashSkeletonCard()
+        else if (_checkpoints.isEmpty)
+          const DashStateCard(
+            icon: Icons.pin_drop_outlined,
+            title: 'No checkpoints available',
+            message: 'This event does not have configured checkpoints yet.',
+          )
+        else
+          for (final checkpoint in _checkpoints)
+            Padding(
+              padding: const EdgeInsets.only(bottom: DashSpace.sm),
+              child: DashCheckpointCard(
+                label: checkpoint.label,
+                direction: checkpoint.direction,
+                windowLabel: manilaWindow(checkpoint.start, checkpoint.end),
+                selected: _selectedCheckpoint?.id == checkpoint.id,
+                onTap: _scanBusy
+                    ? null
+                    : () => setState(() {
+                        _selectedCheckpoint = checkpoint;
+                        _scanMessage = null;
+                      }),
+              ),
+            ),
+        if (_offlinePreparation?.eventId == event.id) ...[
+          const SizedBox(height: DashSpace.md),
+          DashNotice(
+            status: DashStatus.success,
+            icon: Icons.offline_pin_outlined,
+            title: 'Preparation saved',
+            message: 'Preparation saved. Open Sync to enter offline mode.',
+            action: OutlinedButton.icon(
+              onPressed: () => setState(() {
+                _selected = null;
+                _root = StaffRoot.sync;
+              }),
+              icon: const Icon(Icons.cloud_sync_outlined, size: 18),
+              label: const Text('Open Sync'),
+            ),
+          ),
+        ],
+        const SizedBox(height: DashSpace.lg),
+        if (canScan) ...[
+          FilledButton.icon(
+            onPressed: _startScan,
+            style: FilledButton.styleFrom(minimumSize: const Size(48, 52)),
+            icon: const Icon(Icons.qr_code_scanner_rounded),
+            label: const Text('Scan Student ID'),
+          ),
+          const SizedBox(height: DashSpace.sm),
+        ],
+        if (_offlineGateway != null &&
+            eventIsOpen &&
+            event.offlineEnabled &&
+            event.assignmentId != null &&
+            event.uploadCutoff != null &&
+            _checkpoints.isNotEmpty)
+          OutlinedButton.icon(
+            onPressed: _scanStoreReady && !_scanBusy && !_hasUnresolvedScans
+                ? _prepareOffline
+                : null,
+            icon: const Icon(Icons.download_for_offline_outlined, size: 18),
+            label: const Text('Prepare offline (online)'),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final signedIn = _account != null;
+    if (!signedIn) {
+      return Scaffold(
+        body: DashSignInView(busy: _busy, error: _error, onSignIn: _signIn),
+      );
+    }
+
+    final root = _root;
+    final canChangeRoot =
+        !_busy &&
+        !_scanBusy &&
+        !_offlineMode &&
+        widget.gateway.account == _account;
+    final useRail =
+        MediaQuery.sizeOf(context).width >= 700 &&
+        MediaQuery.textScalerOf(context).scale(14) <= 21;
+    final extendedRail = useRail && MediaQuery.sizeOf(context).width >= 900;
+    final badgeCount = _syncBadgeCount;
+    final showTopLinearProgress =
+        (root == StaffRoot.events &&
+            ((_v2Loading && (_v2Events.isNotEmpty || _v2LoadedOnce)) ||
+                (_busy && (_events.isNotEmpty || _legacyLoadedOnce)))) ||
+        (root != StaffRoot.account && _scanBusy);
+
+    Widget syncIcon(bool selected) {
+      final icon = Icon(
+        selected ? Icons.cloud_sync_rounded : Icons.cloud_sync_outlined,
+      );
+      if (badgeCount <= 0) return icon;
+      return Badge.count(count: badgeCount, child: icon);
+    }
+
+    final bodyContent = switch (root) {
+      StaffRoot.events =>
+        _selected != null
+            ? _buildLegacyEventDetail(context, _selected!)
+            : DashEventsTab(
+                supportsV2: _supportsV2,
+                v2Events: _v2Events,
+                v2Preparations: _v2Preparations,
+                v2Loading: _v2Loading,
+                v2LoadedOnce: _v2LoadedOnce,
+                v2Error: _v2Error,
+                legacyEvents: _events,
+                legacyBusy: _busy,
+                legacyLoadedOnce: _legacyLoadedOnce,
+                legacyError: _error,
+                organizationNames: _mergedOrganizationNames,
+                selectedOrganizationId: _selectedOrganizationId,
+                onSelectOrganization: (id) =>
+                    setState(() => _selectedOrganizationId = id),
+                lastUpdated: _lastUpdated,
+                hasBlockingOnlinePending: _hasUnresolvedScans,
+                scanStoreReady: _scanStoreReady,
+                scanStoreError: _scanStoreError,
+                scanBusy: _scanBusy,
+                scanMessage: _scanMessage,
+                onRefresh: _refresh,
+                onGoToSync: () {
+                  if (canChangeRoot) setState(() => _root = StaffRoot.sync);
+                },
+                onOpenV2Event: (event) =>
+                    _openV2Assignments(initialEvent: event, focusedMode: true),
+                onOpenV2Preparation: (prep, {bool autoResume = false}) =>
+                    _openV2Assignments(
+                      initialPreparationId: prep.saved.preparation.id,
+                      autoResumeCapture: autoResume,
+                      focusedMode: true,
+                    ),
+                onOpenLegacyEvent: _open,
+              ),
+      StaffRoot.sync => DashSyncTab(
+        scanGatewayAvailable: widget.scanGateway != null,
+        scanStoreReady: _scanStoreReady,
+        scanStoreError: _scanStoreError,
+        scanBusy: _scanBusy,
+        scanMessage: _scanMessage,
+        supportsV2: _supportsV2,
+        v2Preparations: _v2Preparations,
+        installationUnresolved: _installationUnresolved,
+        organizationNames: _mergedOrganizationNames,
+        onOpenV2Preparation: (prep, {bool autoResume = false}) =>
+            _openV2Assignments(
+              initialPreparationId: prep.saved.preparation.id,
+              autoResumeCapture: autoResume,
+              focusedMode: true,
+            ),
+        onOpenV2Workspace: () => _openV2Assignments(focusedMode: false),
+        supportsLegacyOffline: _offlineGateway != null,
+        offlineMode: _offlineMode,
+        offlinePreparation: _offlinePreparation,
+        offlineCheckpoint: _offlineCheckpoint,
+        offlineCounts: _offlineCounts,
+        offlineRecords: _offlineRecords,
+        offlineOffset: _offlineOffset,
+        offlineTotal: _offlineTotal,
+        offlineSyncGroups: _offlineSyncGroups,
+        syncPreparationId: _syncPreparationId,
+        preparations: _preparations,
+        preparationOffset: _preparationOffset,
+        statusPreparationId: _statusPreparationId,
+        selectedPreparation: _selectedPreparation,
+        preparationStatus: _preparationStatus,
+        canCaptureOffline: _canCaptureOffline,
+        mayComplete: _mayComplete,
+        hasUnresolvedScans: _hasUnresolvedScans,
+        scanRecords: _scanRecords,
+        busy: _busy,
+        onEnterOffline: _enterOffline,
+        onExitOffline: _exitOffline,
+        onSelectOfflineCheckpoint: (cp) =>
+            setState(() => _offlineCheckpoint = cp),
+        onStartOfflineCapture: _startOfflineCapture,
+        onSelectSyncPreparation: (id) =>
+            setState(() => _syncPreparationId = id),
+        onSyncOffline: _syncOffline,
+        onReloadLocalEvidence: () {
+          if (_account != null) unawaited(_refreshScanRecords(_account!));
+        },
+        onSelectStatusPreparation: (id) => setState(() {
+          _statusPreparationId = id;
+          _preparationStatus = null;
+        }),
+        onPagePreparations: _pagePreparations,
+        onCheckPreparationStatus: _checkPreparationStatus,
+        onCompleteSelectedPreparation: _completeSelectedPreparation,
+        onPageOfflineRecords: _pageOfflineRecords,
+        onRetryOnlineScan: _retryScan,
+      ),
+      StaffRoot.account => DashAccountView(
+        supportsIdentity:
+            widget.gateway is AccountIdentityGateway &&
+            widget.gateway.account == _account,
+        identity: _identity,
+        identityLoading: _identityLoading,
+        identityUnavailable: _identityUnavailable,
+        onRefreshIdentity: _busy || _scanBusy || _offlineMode
+            ? null
+            : () => unawaited(_refreshIdentity()),
+        canOpenOrganization: canChangeRoot,
+        onSelectOrganization: (orgId) {
+          setState(() {
+            _selectedOrganizationId = orgId;
+            _selected = null;
+            _root = StaffRoot.events;
+          });
+        },
+        appearance: widget.appearance,
+        appearanceBusy: widget.appearanceBusy,
+        appearanceError: widget.appearanceError,
+        onAppearanceChanged: widget.onAppearanceChanged,
+        canSignOut:
+            !_busy &&
+            !_scanBusy &&
+            !_offlineMode &&
+            widget.gateway.account == _account,
+        onSignOut: _signOut,
+      ),
+    };
+
     return PopScope<Object?>(
       canPop:
-          !signedIn ||
-          (!_offlineMode && (root == StaffRoot.events || !canChangeRoot)),
+          !_offlineMode &&
+          _selected == null &&
+          (root == StaffRoot.events || !canChangeRoot),
       onPopInvokedWithResult: (didPop, _) {
         if (didPop || !mounted) return;
         if (_offlineMode) {
@@ -1542,610 +1902,137 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
               content: Text('Exit offline capture mode before leaving.'),
             ),
           );
+        } else if (_selected != null && !_scanBusy) {
+          setState(() {
+            _selected = null;
+            _checkpoints = [];
+            _selectedCheckpoint = null;
+          });
         } else if (canChangeRoot) {
           setState(() => _root = StaffRoot.events);
         }
       },
       child: Scaffold(
         appBar: AppBar(
-          title: Text(
-            signedIn
-                ? switch (root) {
-                    StaffRoot.events => 'HNU DASH Staff',
-                    StaffRoot.activity => 'Activity',
-                    StaffRoot.settings => 'Settings',
-                  }
-                : 'HNU DASH',
+          title: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (root == StaffRoot.events) ...[
+                const DashLogoMark(size: 28, borderRadius: 7),
+                const SizedBox(width: DashSpace.sm + 2),
+              ],
+              Flexible(
+                child: Text(switch (root) {
+                  StaffRoot.events =>
+                    _selected != null ? 'Event Operations' : 'Events',
+                  StaffRoot.sync => 'Sync',
+                  StaffRoot.account => 'Account',
+                }, overflow: TextOverflow.ellipsis),
+              ),
+            ],
           ),
           actions: [
-            if (signedIn && root == StaffRoot.events)
+            if (root == StaffRoot.events && _selected == null)
               IconButton(
                 tooltip: 'Refresh assignments',
-                onPressed: _busy || _scanBusy || _offlineMode ? null : _refresh,
-                icon: const Icon(Icons.refresh),
+                onPressed: _busy || _v2Loading || _scanBusy || _offlineMode
+                    ? null
+                    : _refresh,
+                icon: const Icon(Icons.refresh_rounded),
+              ),
+            if (root == StaffRoot.sync && badgeCount > 0)
+              Padding(
+                padding: const EdgeInsets.only(right: DashSpace.md),
+                child: DashStatusPill(
+                  status: DashStatus.warning,
+                  icon: Icons.pending_outlined,
+                  label: '$badgeCount unresolved',
+                ),
               ),
           ],
         ),
-        bottomNavigationBar: signedIn && !useRail
-            ? NavigationBar(
-                selectedIndex: root.index,
-                onDestinationSelected: canChangeRoot
-                    ? (index) => setState(() => _root = StaffRoot.values[index])
-                    : null,
-                destinations: const [
-                  NavigationDestination(
-                    key: Key('root-events'),
-                    icon: Icon(Icons.event_outlined),
-                    label: 'Events',
+        bottomNavigationBar: !useRail
+            ? DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border(
+                    top: BorderSide(
+                      color: Theme.of(context).colorScheme.outlineVariant,
+                    ),
                   ),
-                  NavigationDestination(
-                    key: Key('root-activity'),
-                    icon: Icon(Icons.history_outlined),
-                    label: 'Activity',
-                  ),
-                  NavigationDestination(
-                    key: Key('root-settings'),
-                    icon: Icon(Icons.settings_outlined),
-                    label: 'Settings',
-                  ),
-                ],
+                ),
+                child: NavigationBar(
+                  selectedIndex: root.index,
+                  onDestinationSelected: canChangeRoot
+                      ? (index) => setState(() {
+                          _root = StaffRoot.values[index];
+                          if (_root != StaffRoot.events) _selected = null;
+                        })
+                      : null,
+                  destinations: [
+                    const NavigationDestination(
+                      key: Key('root-events'),
+                      icon: Icon(Icons.event_outlined),
+                      selectedIcon: Icon(Icons.event_rounded),
+                      label: 'Events',
+                    ),
+                    NavigationDestination(
+                      key: const Key('root-sync'),
+                      icon: syncIcon(false),
+                      selectedIcon: syncIcon(true),
+                      label: 'Sync',
+                    ),
+                    const NavigationDestination(
+                      key: Key('root-account'),
+                      icon: Icon(Icons.person_outline_rounded),
+                      selectedIcon: Icon(Icons.person_rounded),
+                      label: 'Account',
+                    ),
+                  ],
+                ),
               )
             : null,
         body: Row(
           children: [
-            if (useRail)
+            if (useRail) ...[
               NavigationRail(
                 selectedIndex: root.index,
                 extended: extendedRail,
                 onDestinationSelected: canChangeRoot
-                    ? (index) => setState(() => _root = StaffRoot.values[index])
+                    ? (index) => setState(() {
+                        _root = StaffRoot.values[index];
+                        if (_root != StaffRoot.events) _selected = null;
+                      })
                     : null,
                 labelType: extendedRail
                     ? NavigationRailLabelType.none
                     : NavigationRailLabelType.all,
-                destinations: const [
-                  NavigationRailDestination(
+                destinations: [
+                  const NavigationRailDestination(
                     icon: Icon(Icons.event_outlined),
+                    selectedIcon: Icon(Icons.event_rounded),
                     label: Text('Events', key: Key('root-events')),
                   ),
                   NavigationRailDestination(
-                    icon: Icon(Icons.history_outlined),
-                    label: Text('Activity', key: Key('root-activity')),
+                    icon: syncIcon(false),
+                    selectedIcon: syncIcon(true),
+                    label: const Text('Sync', key: Key('root-sync')),
                   ),
-                  NavigationRailDestination(
-                    icon: Icon(Icons.settings_outlined),
-                    label: Text('Settings', key: Key('root-settings')),
+                  const NavigationRailDestination(
+                    icon: Icon(Icons.person_outline_rounded),
+                    selectedIcon: Icon(Icons.person_rounded),
+                    label: Text('Account', key: Key('root-account')),
                   ),
                 ],
               ),
+              const VerticalDivider(width: 1),
+            ],
             Expanded(
-              child: RefreshIndicator(
-                onRefresh: signedIn && root == StaffRoot.events
-                    ? _refresh
-                    : () async {},
-                child: ListView(
-                  padding: signedIn ? const EdgeInsets.all(20) : signInPadding,
-                  children: [
-                    if (!signedIn) ...[
-                      const DashBrand(subtitle: 'Attendance management'),
-                      const SizedBox(height: 16),
-                      Text(
-                        'Staff sign-in',
-                        style: Theme.of(context).textTheme.headlineSmall,
-                      ),
-                      const SizedBox(height: 8),
-                      const Text(
-                        'Use your verified @hnu.edu.ph Google account. Ask your organizer about staff access.',
-                      ),
-                      const SizedBox(height: 24),
-                      const DashNotice(
-                        status: DashStatus.warning,
-                        icon: Icons.science_outlined,
-                        title: evaluationTitle,
-                        message: developmentOnlyMessage,
-                      ),
-                      const SizedBox(height: 24),
-                      FilledButton(
-                        onPressed: _busy ? null : _signIn,
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size(48, 48),
-                        ),
-                        child: const Text('Continue with Google'),
-                      ),
-                      if (_busy)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          child: Semantics(
-                            liveRegion: true,
-                            child: const Text('Starting Google sign-in…'),
-                          ),
-                        ),
-                    ] else if (root == StaffRoot.events) ...[
-                      if (_selected == null && !_offlineMode)
-                        const DashNotice(
-                          status: DashStatus.warning,
-                          icon: Icons.science_outlined,
-                          title: evaluationTitle,
-                          message: developmentOnlyMessage,
-                        )
-                      else
-                        const Card(
-                          child: ListTile(
-                            leading: Icon(Icons.science_outlined),
-                            title: Text(evaluationTitle),
-                            subtitle: Text(developmentOnlyMessage),
-                          ),
-                        ),
-                      if (!_offlineMode) ...[
-                        if (widget.gateway is SupabaseStaffGateway &&
-                            widget.scanGateway is SupabaseStaffScanGateway)
-                          FilledButton(
-                            onPressed:
-                                _scanStoreReady && !_scanBusy && _foreground
-                                ? _openV2Assignments
-                                : null,
-                            child: const Text('Offline-ready events'),
-                          ),
-                        ..._identityChildren(context),
-                        if (widget.gateway is SupabaseStaffGateway)
-                          const Text(
-                            'Use Activity for saved evidence and recovery. '
-                            'Organization links above filter assigned events.',
-                          ),
-                        Text(
-                          widget.gateway is SupabaseStaffGateway
-                              ? 'Other assigned events'
-                              : 'Assigned events',
-                          style: Theme.of(context).textTheme.headlineSmall,
-                        ),
-                        const Text('Last loaded assignments • Asia/Manila'),
-                      ],
-                    ] else if (root == StaffRoot.activity) ...[
-                      const DashNotice(
-                        status: DashStatus.warning,
-                        icon: Icons.science_outlined,
-                        title: evaluationTitle,
-                        message: developmentOnlyMessage,
-                      ),
-                      const SizedBox(height: 16),
-                      Text(
-                        'Activity',
-                        style: Theme.of(context).textTheme.headlineSmall,
-                      ),
-                      const Text('Recent attempts and account-scoped recovery'),
-                      if (widget.scanGateway == null)
-                        const Text(
-                          'Secure activity is unavailable in this configuration.',
-                        ),
-                      if (widget.gateway is SupabaseStaffGateway &&
-                          widget.scanGateway is SupabaseStaffScanGateway)
-                        OutlinedButton(
-                          onPressed:
-                              _scanStoreReady && !_scanBusy && _foreground
-                              ? _openV2Assignments
-                              : null,
-                          child: const Text('Saved offline scans and recovery'),
-                        ),
-                    ] else if (root == StaffRoot.settings) ...[
-                      ..._settingsChildren(context),
-                    ],
-                    if (_busy && root == StaffRoot.events)
-                      const Center(child: CircularProgressIndicator()),
-                    if (_error != null && root == StaffRoot.events) ...[
-                      if (signedIn)
-                        Text(_error!, key: const Key('workspace-error'))
-                      else
-                        Semantics(
-                          liveRegion: true,
-                          child: Text(
-                            _error!,
-                            key: const Key('workspace-error'),
-                            style: TextStyle(color: errorColor),
-                          ),
-                        ),
-                      if (signedIn)
-                        TextButton(
-                          onPressed: _refresh,
-                          child: const Text('Retry'),
-                        ),
-                    ],
-                    if (signedIn &&
-                        root == StaffRoot.events &&
-                        !_busy &&
-                        _error == null &&
-                        _events.isEmpty)
-                      Text(
-                        widget.gateway is SupabaseStaffGateway
-                            ? 'No other events are assigned to you.'
-                            : 'No events are assigned to you. Ask your organizer to check your assignment.',
-                      ),
-                    if (signedIn && root == StaffRoot.events && !_offlineMode)
-                      for (final organization in legacyOrganizations) ...[
-                        if (organization != null)
-                          Text(
-                            organizationLabel(
-                              organization,
-                              _identity?.organizationNames ?? const {},
-                            ),
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                        for (final event in _events)
-                          if (event.organizationId == organization)
-                            Card(
-                              child: ListTile(
-                                title: Text(event.title),
-                                subtitle: Text(
-                                  '${manilaTime(event.start)} – ${manilaTime(event.end)}\nLast observed state: ${event.state}',
-                                ),
-                                isThreeLine: true,
-                                selected: _selected?.id == event.id,
-                                onTap: _scanBusy ? null : () => _open(event),
-                              ),
-                            ),
-                      ],
-                    if (signedIn &&
-                        root == StaffRoot.events &&
-                        !_offlineMode &&
-                        _selected != null &&
-                        !_busy) ...[
-                      Text(
-                        'Checkpoints — ${_selected!.title}',
-                        style: const TextStyle(fontSize: 20),
-                      ),
-                      Text('Last observed event state: ${_selected!.state}'),
-                      if (!eventIsOpen)
-                        const Text(
-                          'Last observed event is not OPEN. Refresh assignments.',
-                        ),
-                      if (eventIsOpen)
-                        const Text(
-                          'Choose a checkpoint. The server validates each scan.',
-                        ),
-                      if (_checkpoints.isEmpty)
-                        const Text('No checkpoints available.'),
-                      for (final checkpoint in _checkpoints)
-                        Card(
-                          child: ListTile(
-                            title: Text(checkpoint.label),
-                            subtitle: Text(
-                              '${checkpoint.direction} • ${manilaTime(checkpoint.start)} – ${manilaTime(checkpoint.end)}',
-                            ),
-                            selected: _selectedCheckpoint?.id == checkpoint.id,
-                            trailing: _selectedCheckpoint?.id == checkpoint.id
-                                ? const Icon(Icons.check_circle)
-                                : const Icon(Icons.circle_outlined),
-                            onTap: _scanBusy
-                                ? null
-                                : () => setState(() {
-                                    _selectedCheckpoint = checkpoint;
-                                    _scanMessage = null;
-                                  }),
-                          ),
-                        ),
-                      if (_offlineGateway != null &&
-                          eventIsOpen &&
-                          _selected!.offlineEnabled &&
-                          _selected!.assignmentId != null &&
-                          _selected!.uploadCutoff != null &&
-                          _checkpoints.isNotEmpty)
-                        OutlinedButton(
-                          onPressed:
-                              _scanStoreReady &&
-                                  !_scanBusy &&
-                                  !_hasUnresolvedScans
-                              ? _prepareOffline
-                              : null,
-                          child: const Text('Prepare offline (online)'),
-                        ),
-                      if (_offlinePreparation?.eventId == _selected!.id)
-                        const Text(
-                          'Preparation saved. Open Activity to enter offline mode.',
-                        ),
-                      if (canScan)
-                        FilledButton.icon(
-                          onPressed: _startScan,
-                          icon: const Icon(Icons.qr_code_scanner),
-                          label: const Text('Scan Student ID'),
-                        ),
-                    ],
-                    if (signedIn && root != StaffRoot.settings && _scanBusy)
-                      const LinearProgressIndicator(),
-                    if (signedIn &&
-                        root != StaffRoot.settings &&
-                        _scanMessage != null)
-                      Semantics(
-                        liveRegion: true,
-                        child: Text(
-                          _scanMessage!,
-                          key: const Key('scan-result-message'),
-                        ),
-                      ),
-                    if (signedIn &&
-                        root == StaffRoot.activity &&
-                        _scanStoreReady &&
-                        _offlineGateway != null) ...[
-                      const SizedBox(height: 16),
-                      const Text(
-                        'Legacy policy 1 — offline evidence',
-                        style: TextStyle(fontSize: 20),
-                      ),
-                      Semantics(
-                        liveRegion: true,
-                        child: Text(
-                          'Locally queued: ${_offlineCounts.queued} • '
-                          'Submitted for review: ${_offlineCounts.submitted} • '
-                          'Blocked: ${_offlineCounts.blocked}',
-                          key: const Key('offline-queue-counts'),
-                        ),
-                      ),
-                      const Text(
-                        'Account-wide counts, not official attendance. '
-                        'Queued claims have no saved server acknowledgement.',
-                      ),
-                      if (_offlinePreparation != null && !_offlineMode) ...[
-                        Text('Prepared: ${_offlinePreparation!.title}'),
-                        OutlinedButton(
-                          onPressed: _scanBusy || _busy || _hasUnresolvedScans
-                              ? null
-                              : _enterOffline,
-                          child: const Text('Enter offline capture mode'),
-                        ),
-                        const Text('Requires an online status check.'),
-                      ],
-                      if (_offlineMode && _offlinePreparation != null) ...[
-                        Text('OFFLINE MODE — ${_offlinePreparation!.title}'),
-                        Text(
-                          'Preparation expires: ${manilaTime(_offlinePreparation!.expires)}',
-                        ),
-                        const Text(
-                          'Saved locally only. The server must still review evidence.',
-                        ),
-                        for (final checkpoint
-                            in _offlinePreparation!.checkpoints)
-                          ListTile(
-                            title: Text(checkpoint.label),
-                            subtitle: Text(
-                              '${checkpoint.direction} • ${manilaTime(checkpoint.opens)} – ${manilaTime(checkpoint.closes)}',
-                            ),
-                            selected: _offlineCheckpoint?.id == checkpoint.id,
-                            trailing: _offlineCheckpoint?.id == checkpoint.id
-                                ? const Icon(Icons.check_circle)
-                                : const Icon(Icons.circle_outlined),
-                            onTap: _scanBusy
-                                ? null
-                                : () => setState(
-                                    () => _offlineCheckpoint = checkpoint,
-                                  ),
-                          ),
-                        if (_offlineCheckpoint != null && !_canCaptureOffline)
-                          const Text(
-                            'Capture is unavailable until the checkpoint and lease bounds are safely established.',
-                          ),
-                        FilledButton.icon(
-                          onPressed: _canCaptureOffline
-                              ? _startOfflineCapture
-                              : null,
-                          icon: const Icon(Icons.qr_code_scanner),
-                          label: const Text(
-                            closedAlpha
-                                ? 'Scan HNU ID offline'
-                                : 'Scan synthetic ID offline',
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: _exitOffline,
-                          child: const Text('Exit offline capture mode'),
-                        ),
-                      ],
-                      if (_offlineSyncGroups.isNotEmpty) ...[
-                        const Text(
-                          'Select one preparation. Sync only uploads its queued claims.',
-                        ),
-                        DropdownButton<String>(
-                          key: const Key('offline-sync-preparation'),
-                          isExpanded: true,
-                          value: _syncPreparationId,
-                          hint: const Text('Select preparation to sync'),
-                          items: [
-                            for (final group in _offlineSyncGroups)
-                              DropdownMenuItem(
-                                value: group.id,
-                                child: Text(
-                                  '${group.title} • ${group.queued} queued\n${group.id}',
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                          ],
-                          onChanged: _scanBusy
-                              ? null
-                              : (id) => setState(() => _syncPreparationId = id),
-                        ),
-                      ],
-                      if (_syncPreparationId != null)
-                        Text('Selected sync preparation: $_syncPreparationId'),
-                      OutlinedButton(
-                        onPressed: _scanBusy || _syncPreparationId == null
-                            ? null
-                            : _syncOffline,
-                        child: const Text('Sync queued claims (online)'),
-                      ),
-                      TextButton(
-                        onPressed: _scanBusy
-                            ? null
-                            : () => _refreshScanRecords(_account!),
-                        child: const Text('Reload local evidence'),
-                      ),
-                      if (_preparations.isNotEmpty) ...[
-                        const Text('Complete or recover a legacy preparation'),
-                        DropdownButton<String>(
-                          key: const Key('offline-status-preparation'),
-                          isExpanded: true,
-                          value: _statusPreparationId,
-                          hint: const Text('Select preparation for status'),
-                          items: [
-                            for (final item in _preparations)
-                              DropdownMenuItem(
-                                value: item.preparation.id,
-                                child: Text(
-                                  '${item.preparation.title}\n${item.preparation.id}',
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                          ],
-                          onChanged: _scanBusy
-                              ? null
-                              : (id) => setState(() {
-                                  _statusPreparationId = id;
-                                  _preparationStatus = null;
-                                }),
-                        ),
-                        Wrap(
-                          children: [
-                            TextButton(
-                              onPressed: _scanBusy || _preparationOffset == 0
-                                  ? null
-                                  : () => _pagePreparations(
-                                      _preparationOffset - 10,
-                                    ),
-                              child: const Text('Previous preparations'),
-                            ),
-                            TextButton(
-                              onPressed: _scanBusy || _preparations.length < 10
-                                  ? null
-                                  : () => _pagePreparations(
-                                      _preparationOffset + 10,
-                                    ),
-                              child: const Text('Next preparations'),
-                            ),
-                          ],
-                        ),
-                        if (_selectedPreparation case final item?) ...[
-                          Text(item.preparation.title),
-                          Text('Preparation: ${item.preparation.id}'),
-                          Text(
-                            'Local: ${item.counts.queued} queued, '
-                            '${item.counts.blocked} blocked, ${item.counts.submitted} submitted',
-                          ),
-                          if (item.intent != null)
-                            Text(
-                              'Saved declaration: ${item.intent} acknowledged claims',
-                            ),
-                          if (item.intent != null && item.accounting == null)
-                            const Text(
-                              'Completion unconfirmed — capture stopped.',
-                            ),
-                          if (item.accounting != null)
-                            Text(
-                              'Retained server accounting: ${item.accounting!.disposition}; '
-                              '${item.accounting!.uploaded} uploaded',
-                            ),
-                          if (item.accounting != null &&
-                              item.accounting!.declared !=
-                                  item.counts.submitted)
-                            const Text(
-                              'Accounting differs from local evidence. Contact support.',
-                            ),
-                          if (_preparationStatus case final status?)
-                            Text(
-                              'Last checked server status: ${status.eventState}; '
-                              '${status.uploaded} durable claims; '
-                              '${status.accounting?.disposition ?? "unaccounted"}'
-                              '${status.sealedAt != null ? " — sealed" : ""}',
-                            )
-                          else
-                            const Text(
-                              'Server status not checked for this selection.',
-                            ),
-                          OutlinedButton(
-                            onPressed: _scanBusy
-                                ? null
-                                : _checkPreparationStatus,
-                            child: const Text('Check server status (online)'),
-                          ),
-                          OutlinedButton(
-                            onPressed: _scanBusy || !_mayComplete
-                                ? null
-                                : _completeSelectedPreparation,
-                            child: Text(
-                              item.intent == null
-                                  ? 'Complete preparation (online)'
-                                  : 'Retry saved declaration (online)',
-                            ),
-                          ),
-                        ],
-                      ],
-                      if (_offlineRecords.isNotEmpty) ...[
-                        Text(
-                          'Offline claims ${_offlineOffset + 1}–'
-                          '${_offlineOffset + _offlineRecords.length} of $_offlineTotal '
-                          '(blocked first)',
-                        ),
-                        for (final claim in _offlineRecords)
-                          _offlineRecordCard(claim),
-                        Wrap(
-                          children: [
-                            TextButton(
-                              onPressed: _scanBusy || _offlineOffset == 0
-                                  ? null
-                                  : () => _pageOfflineRecords(
-                                      _offlineOffset - 10,
-                                    ),
-                              child: const Text('Previous claims'),
-                            ),
-                            TextButton(
-                              onPressed:
-                                  _scanBusy ||
-                                      _offlineOffset + 10 >= _offlineTotal
-                                  ? null
-                                  : () => _pageOfflineRecords(
-                                      _offlineOffset + 10,
-                                    ),
-                              child: const Text('Next claims'),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ],
-                    if (signedIn &&
-                        root != StaffRoot.settings &&
-                        _scanStoreError != null)
-                      Text(
-                        _scanStoreError!,
-                        key: const Key('scan-store-error'),
-                      ),
-                    if (signedIn &&
-                        root != StaffRoot.settings &&
-                        widget.scanGateway != null &&
-                        !_scanStoreReady &&
-                        _scanStoreError == null)
-                      const Text('Opening encrypted attendance storage…'),
-                    if (signedIn &&
-                        root == StaffRoot.activity &&
-                        _hasUnresolvedScans)
-                      const Text(
-                        'Retry the pending attempt before scanning another ID. Blocked conflicts remain saved for support; only unrelated captures may continue.',
-                      ),
-                    if (signedIn &&
-                        root == StaffRoot.activity &&
-                        _scanStoreReady &&
-                        _scanRecords.isNotEmpty) ...[
-                      const SizedBox(height: 16),
-                      const Text(
-                        'Recent scan attempts',
-                        style: TextStyle(fontSize: 20),
-                      ),
-                      for (final record in _scanRecords)
-                        _scanRecordCard(record),
-                    ],
-                    if (signedIn &&
-                        root == StaffRoot.activity &&
-                        _scanStoreReady &&
-                        _scanRecords.isEmpty)
-                      const Text('No recent scan attempts for this account.'),
-                  ],
-                ),
+              child: Column(
+                children: [
+                  if (root != StaffRoot.account) const DashAlphaStrip(),
+                  if (showTopLinearProgress) const LinearProgressIndicator(),
+                  Expanded(child: bodyContent),
+                ],
               ),
             ),
           ],

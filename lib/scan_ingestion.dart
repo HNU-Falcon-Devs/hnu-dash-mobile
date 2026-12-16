@@ -8,6 +8,14 @@ import 'offline_v2_gateway.dart';
 import 'secure_attendance_store.dart';
 import 'secure_value_store.dart';
 
+/// Account-scoped read-only snapshot of a saved Policy-2 preparation.
+class V2PreparationSummary {
+  const V2PreparationSummary({required this.saved, required this.counts});
+
+  final V2SavedPreparation saved;
+  final V2Counts counts;
+}
+
 class ScanAttemptResult {
   const ScanAttemptResult({
     required this.record,
@@ -264,6 +272,27 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
     });
     _opening = opening.then<void>((_) {}, onError: (Object _) {});
     await opening;
+  }
+
+  /// Read-only account-scoped snapshot of saved Policy-2 preparations so
+  /// Events and Sync can display local readiness without holding the exclusive
+  /// workspace mutation lease.
+  List<V2PreparationSummary> readV2Preparations() {
+    _ensureCurrentAccount();
+    final store = _store!;
+    return [
+      for (final saved in store.savedV2Preparations())
+        V2PreparationSummary(
+          saved: saved,
+          counts: store.v2Counts(saved.preparation.id),
+        ),
+    ];
+  }
+
+  /// Read-only installation-wide unresolved count (development guard).
+  int readInstallationUnresolved() {
+    _ensureCurrentAccount();
+    return _store!.installationUnresolvedCount();
   }
 
   /// Exclusive lease for the ordinary policy-2 route; legacy operations
