@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'development_scan_policy.dart';
 import 'entry_v2.dart';
 import 'offline_capture.dart';
+import 'offline_roster_metadata.dart';
 import 'offline_v2.dart';
 import 'scan_ingestion.dart';
 import 'secure_attendance_store.dart';
@@ -65,6 +66,7 @@ class OfflineV2Controller {
     required CurrentStaffSession liveSession,
     required bool Function() foreground,
     required V2RpcCall rpc,
+    RosterMetadataRpc? rosterRpc,
     V2Clock clock = observeAndroidClock,
   }) => OfflineV2Controller._(
     store,
@@ -73,6 +75,7 @@ class OfflineV2Controller {
     liveSession,
     foreground,
     rpc,
+    rosterRpc,
     clock,
   );
 
@@ -83,6 +86,7 @@ class OfflineV2Controller {
     this._liveSession,
     this._foreground,
     this._rpc,
+    this._rosterRpc,
     this._clock,
   ) : _owner = _store.staffUserId,
       _ownerEpoch = _accountEpoch();
@@ -95,6 +99,7 @@ class OfflineV2Controller {
   final CurrentStaffSession _liveSession;
   final bool Function() _foreground;
   final V2RpcCall _rpc;
+  final RosterMetadataRpc? _rosterRpc;
   final V2Clock _clock;
 
   V2Scope? _scope;
@@ -395,7 +400,92 @@ class OfflineV2Controller {
     );
     _selected = preparation.id;
     _prepareAllowed = false;
+    final saved = _store.readV2Preparation(preparation.id);
+    if (saved.canCapture && _rosterRpc != null) {
+      await _refreshRosterMetadataInOp(saved, epoch);
+    }
   });
+
+  Future<RosterDownloadOutcome> _refreshRosterMetadataInOp(
+    V2SavedPreparation saved,
+    int epoch,
+  ) async {
+    final rpc = _rosterRpc;
+    if (rpc == null || !saved.canCapture) {
+      return RosterDownloadOutcome.transportOrInterrupted;
+    }
+    final frozenAt = offlineInstant(
+      saved.preparation.receipt['roster_frozen_at'],
+    );
+    return downloadAndSaveRosterMetadata(
+      store: _store,
+      policyVersion: 2,
+      preparationId: saved.preparation.id,
+      eventId: saved.scope.eventId,
+      assignmentId: saved.scope.assignmentId,
+      staffUserId: _owner,
+      expectedRosterFrozenAt: frozenAt,
+      session: _liveSession,
+      shouldContinue: () =>
+          accountAvailable && _foreground() && epoch == _networkEpoch,
+      rpc: rpc,
+      clock: _clock,
+    );
+  }
+
+  /// Online revalidation of display-only roster metadata for the selected
+  /// active Policy-2 preparation. Replaces only metadata/deadline; never
+  /// renews the preparation or capture clock anchor.
+  Future<RosterDownloadOutcome> revalidateRosterMetadata() async {
+    if (_rosterRpc == null) return RosterDownloadOutcome.transportOrInterrupted;
+    return _exclusive((epoch) async {
+      final id = _selectedId();
+      final saved = _store.readV2Preparation(id);
+      if (!saved.canCapture) {
+        _store.clearRosterMetadata(policyVersion: 2, preparationId: id);
+        return RosterDownloadOutcome.revokedOrUnavailable;
+      }
+      return _refreshRosterMetadataInOp(saved, epoch);
+    });
+  }
+
+  /// Exact display-only frozen student identity lookup for scanner
+  /// confirmation. Nonblocking: returns null on missing, expired, rebooted,
+  /// or uncertain-clock state without affecting capture authority.
+  Future<OfflineRosterStudent?> lookupRosterStudent(
+    String studentId, {
+    V2Observation? clockNow,
+  }) async {
+    if (!accountAvailable || !_foreground() || !_collecting) return null;
+    final id = _selected;
+    if (id == null) return null;
+    try {
+      final saved = _store.readV2Preparation(id);
+      if (!saved.canCapture) return null;
+      if (_store.readRosterMetadataHeader(
+            policyVersion: 2,
+            preparationId: id,
+          ) ==
+          null) {
+        return null;
+      }
+      final now = clockNow ?? await _clock();
+      if (!accountAvailable ||
+          !_foreground() ||
+          !_collecting ||
+          _selected != id) {
+        return null;
+      }
+      return _store.lookupRosterMetadata(
+        policyVersion: 2,
+        preparationId: id,
+        studentId: studentId,
+        clockNow: now,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// Resume only the stored, originally authorized context. Offline recovery
   /// cannot refresh privileges or establish a new anchor. Backend may have
@@ -541,6 +631,12 @@ class OfflineV2Controller {
       );
       final status = V2Status.parse(raw, id);
       _store.recordV2Status(id, status);
+      if (status.permitsCapture && _rosterRpc != null) {
+        final saved = _store.readV2Preparation(id);
+        if (saved.canCapture) {
+          await _refreshRosterMetadataInOp(saved, epoch);
+        }
+      }
       return status;
     } on PostgrestException catch (error) {
       _ensureNetwork(epoch);

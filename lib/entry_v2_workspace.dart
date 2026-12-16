@@ -143,6 +143,19 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
           _verifiedPreparationId = null;
         });
       }
+      return;
+    }
+    if (mounted &&
+        !_busy &&
+        !controller.collecting &&
+        controller.accountAvailable &&
+        controller.selected?.canCapture == true) {
+      unawaited(
+        controller.revalidateRosterMetadata().then<void>(
+          (_) {},
+          onError: (_) {},
+        ),
+      );
     }
   }
 
@@ -312,6 +325,13 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         controller.selectRegistered(detail);
         setState(() => _detail = detail);
         if (_taskScroll.hasClients) _taskScroll.jumpTo(0);
+        if (controller.selected?.canCapture == true) {
+          try {
+            await controller.revalidateRosterMetadata();
+          } catch (_) {
+            // Display metadata revalidation is strictly nonblocking.
+          }
+        }
       });
 
   Future<void> _prepare() => _run('Preparation', (epoch) async {
@@ -471,6 +491,10 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         onObserve: (studentId) async {
           final pending = await controller.observeQr(studentId);
           activePending = pending;
+          final student = await controller.lookupRosterStudent(
+            pending.studentId,
+            clockNow: pending.observation,
+          );
           final cp = saved.preparation.checkpoints.singleWhere(
             (c) => c.id == pending.checkpointId,
           );
@@ -483,6 +507,8 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
           return ScannerObservation(
             studentId: pending.studentId,
             maskedStudentId: maskStudentId(pending.studentId),
+            studentFullName: student?.fullName,
+            studentYearLevel: student?.yearLevelLabel,
             checkpointLabel: cp.label,
             checkpointDirection: cp.direction,
             warningTitle: pending.warning != null ? 'Schedule warning' : null,

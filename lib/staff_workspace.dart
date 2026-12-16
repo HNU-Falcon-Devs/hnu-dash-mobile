@@ -560,9 +560,18 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     });
   }
 
+  void _clearRosterMetadataOnAccountChange() {
+    final scan = widget.scanGateway;
+    if (scan is OfflineRosterMetadataGateway) {
+      (scan as OfflineRosterMetadataGateway)
+          .clearRosterMetadataForAccountChange();
+    }
+  }
+
   void _onAuth(String? id) {
     if (!mounted) return;
     if (id != _account) {
+      _clearRosterMetadataOnAccountChange();
       _account = id;
       _clear();
       widget.onSessionChanged?.call(id != null);
@@ -573,6 +582,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         unawaited(widget.scanGateway?.close());
       }
     } else if (id == null) {
+      _clearRosterMetadataOnAccountChange();
       _clear();
       widget.onSessionChanged?.call(false);
       unawaited(widget.scanGateway?.close());
@@ -1466,6 +1476,12 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           !isApprovedDevelopmentStudentId(studentId)) {
         return;
       }
+      OfflineRosterStudent? rosterStudent;
+      if (gateway is OfflineRosterMetadataGateway) {
+        rosterStudent = await (gateway as OfflineRosterMetadataGateway)
+            .lookupOfflineRosterStudent(preparation.id, studentId);
+      }
+      if (!mounted || !valid()) return;
       final confirmation = DialogRoute<bool>(
         context: context,
         builder: (context) => AlertDialog(
@@ -1477,10 +1493,25 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             children: [
               DashSummaryBox(
                 children: [
+                  if (rosterStudent != null) ...[
+                    DashKeyValueRow(
+                      label: 'Student',
+                      value: rosterStudent.fullName,
+                      highlight: true,
+                    ),
+                    DashKeyValueRow(
+                      label: 'Year level',
+                      value: rosterStudent.yearLevelLabel,
+                    ),
+                  ] else
+                    const DashKeyValueRow(
+                      label: 'Student details',
+                      value: 'Student details unavailable',
+                    ),
                   DashKeyValueRow(
                     label: 'Student ID',
                     value: maskStudentId(studentId),
-                    highlight: true,
+                    highlight: rosterStudent == null,
                   ),
                   DashKeyValueRow(label: 'Event', value: preparation.title),
                   DashKeyValueRow(
@@ -1875,6 +1906,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   }
 
   Future<void> _signOut() async {
+    _clearRosterMetadataOnAccountChange();
     _account = null;
     _clear();
     widget.onSessionChanged?.call(false);

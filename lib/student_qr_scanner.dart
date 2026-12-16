@@ -277,6 +277,9 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
     _warningAcknowledged = false;
     _toastTimer?.cancel();
     _setDetectionActive(false);
+    if (popRoute && mounted) {
+      setState(() {});
+    }
     if (hadPending || _session != null) {
       try {
         _session?.onCancel();
