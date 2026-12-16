@@ -15,9 +15,11 @@ flutter build apk --release --no-pub --target=lib/main.dart \
 python3 scripts/verify_unsigned_release.py apk build/app/outputs/flutter-apk/app-release.apk
 ```
 
-[Participant testing is paused](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/24#issuecomment-7731581718). The previously qualified owner APK used debug mode and the existing debug signer. The command above produces an unsigned APK. Any separately authorized in-place update must retain `dev.hnudash.hnu_dash_mobile` and the installed signing certificate, and preserve encrypted attendance evidence and account associations. Verify the candidate and installed APK before installation. Distribution signing remains deferred. Physical QR qualification remains pending.
+[Participant testing is paused](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/24#issuecomment-7731581718). The previously qualified owner APK used debug mode and the existing debug signer. The command above produces an unsigned APK. Any separately authorized in-place update must retain `dev.hnudash.hnu_dash_mobile` and the installed signing certificate, and preserve encrypted attendance evidence and account associations. Verify the candidate and installed APK before installation. Distribution signing remains deferred. Device qualification remains pending for the current main, including Google OAuth callback and session recovery, physical camera and permission behavior, offline/clock recovery, and preservation of the existing encrypted evidence during an in-place update.
 
-Flutter Android companion for HNU DASH. As of 2026-11-26, M4.3A/B synthetic offline capture, upload and preparation accounting are merged; [post-merge CI](https://github.com/HNU-Falcon-Devs/hnu-dash-mobile/actions/runs/45547158608) passed 91 tests, APK build and SQLCipher ABI verification. The existing M2.5 **development-only online workflow** remains:
+The Flutter Android Staff app organizes assigned events and saved preparations in **Events**, unresolved evidence and explicit transfers in **Sync**, and profile, organization filters and appearance in **Account**. The continuous camera scanner pauses for explicit inline confirmation and re-arms between captures. Schedule warnings require acknowledgement when applicable. An unresolved online attempt blocks new capture, and sync retains the original account, UUID and payload.
+
+The online workflow is:
 
 1. Select an assigned event whose Backend state is `OPEN`.
 2. Select one of that event's configured IN/OUT checkpoints.
