@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Seamless dark-mode DASH launch mark (no white background or squircle). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="216"
+    android:viewportHeight="216">
+    <path
+        android:fillColor="#A87AFB"
+        android:pathData="M86,62 H136 C145.94,62 154,70.06 154,80 V136 C154,145.94 145.94,154 136,154 H108 V132 H132 V84 H86 Z" />
+    <path
+        android:fillColor="#A87AFB"
+        android:pathData="M62,84 H86 V108 H62 Z" />
+    <path
+        android:fillColor="#A87AFB"
+        android:pathData="M86,108 H110 V132 H86 Z" />
+    <path
+        android:fillColor="#F5E7FF"
+        android:pathData="M62,132 H86 V154 H62 Z" />
+</vector>

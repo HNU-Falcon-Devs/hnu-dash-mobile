@@ -4,6 +4,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'development_scan_policy.dart';
 import 'offline_capture.dart';
 import 'offline_completion.dart';
+import 'offline_roster_metadata.dart';
+import 'offline_v2.dart';
 import 'offline_v2_gateway.dart';
 import 'secure_attendance_store.dart';
 import 'secure_value_store.dart';
@@ -85,6 +87,20 @@ abstract interface class OfflineScanGateway {
   });
 }
 
+/// Optional display-only roster metadata boundary implemented by the
+/// SQLCipher-backed scan gateway (DASH-MOBILE-UX2-ROSTER-INTEGRATION-001).
+abstract interface class OfflineRosterMetadataGateway {
+  Future<OfflineRosterStudent?> lookupOfflineRosterStudent(
+    String preparationId,
+    String studentId,
+  );
+  Future<RosterDownloadOutcome> revalidateOfflineRosterMetadata(
+    String preparationId,
+    bool Function() shouldContinue,
+  );
+  void clearRosterMetadataForAccountChange();
+}
+
 typedef CurrentStaffId = String? Function();
 
 /// Immutable identity and bearer token captured for one RPC submission.
@@ -150,7 +166,11 @@ typedef AttendanceStoreOpener = Future<SecureAttendanceStore> Function(
   String staffUserId,
 );
 
-class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
+class SupabaseStaffScanGateway
+    implements
+        StaffScanGateway,
+        OfflineScanGateway,
+        OfflineRosterMetadataGateway {
   SupabaseStaffScanGateway.forSupabase(
     SupabaseClient client, {
     required SecureValueStore secureValues,
@@ -176,6 +196,9 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
              completePinnedOfflineRpc(client, parameters, token),
          v2Rpc: (operation, parameters, token) =>
              pinnedV2Rpc(client, operation, parameters, token),
+         rosterRpc: (name, parameters, token) =>
+             pinnedRosterMetadataRpc(client, name, parameters, token),
+         rosterClock: observeAndroidClock,
          openStore: (staffUserId) => SecureAttendanceStore.openOnDevice(
            staffUserId: staffUserId,
            keyStore: secureValues,
@@ -193,6 +216,8 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
     AttendanceScanRpc? status,
     AttendanceScanRpc? complete,
     V2RpcCall? v2Rpc,
+    RosterMetadataRpc? rosterRpc,
+    V2Clock rosterClock = observeAndroidClock,
   }) : this._(
          currentStaffId: currentStaffId,
          currentSession: currentSession,
@@ -202,6 +227,8 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
          status: status,
          complete: complete,
          v2Rpc: v2Rpc,
+         rosterRpc: rosterRpc,
+         rosterClock: rosterClock,
          openStore: openStore,
        );
 
@@ -215,6 +242,8 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
     required this._complete,
     required this._openStore,
     required this._v2Rpc,
+    required this._rosterRpc,
+    required this._rosterClock,
   });
 
   final CurrentStaffId _currentStaffId;
@@ -223,6 +252,8 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
   final AttendanceScanRpc? _prepare, _upload, _status, _complete;
   final AttendanceStoreOpener _openStore;
   final V2RpcCall? _v2Rpc;
+  final RosterMetadataRpc? _rosterRpc;
+  final V2Clock _rosterClock;
   OfflineV2Controller? _v2Workspace;
   SecureAttendanceStore? _store;
   String? _staffUserId;
@@ -311,6 +342,8 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
       liveSession: _currentSession,
       foreground: foreground,
       rpc: rpc,
+      rosterRpc: _rosterRpc,
+      clock: _rosterClock,
     );
     _v2Workspace = controller;
     _operation = controller;
@@ -323,6 +356,99 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
     _v2Workspace = null;
     if (identical(_operation, controller)) _operation = null;
   }
+
+  @override
+  void clearRosterMetadataForAccountChange() {
+    final store = _store;
+    if (store == null) return;
+    try {
+      store.clearAllRosterMetadataForOwner();
+    } catch (_) {
+      // Store may already be closed; evidence tables are never modified.
+    }
+  }
+
+  Future<RosterDownloadOutcome> _downloadPolicy1Roster(
+    SecureAttendanceStore store,
+    String staff,
+    OfflinePreparation prep,
+    bool Function() shouldContinue,
+  ) async {
+    final rpc = _rosterRpc;
+    if (rpc == null) return RosterDownloadOutcome.transportOrInterrupted;
+    return downloadAndSaveRosterMetadata(
+      store: store,
+      policyVersion: 1,
+      preparationId: prep.id,
+      eventId: prep.eventId,
+      assignmentId: prep.assignmentId,
+      staffUserId: staff,
+      expectedLeaseExpiry: prep.expires,
+      session: _currentSession,
+      shouldContinue: () =>
+          shouldContinue() &&
+          identical(_store, store) &&
+          _staffUserId == staff &&
+          _currentStaffId() == staff,
+      rpc: rpc,
+      clock: _rosterClock,
+    );
+  }
+
+  @override
+  Future<OfflineRosterStudent?> lookupOfflineRosterStudent(
+    String preparationId,
+    String studentId,
+  ) async {
+    final store = _store;
+    final staff = _staffUserId;
+    if (store == null ||
+        staff == null ||
+        _currentStaffId() != staff ||
+        !_captureReady ||
+        _offlineGuard?.preparation.id != preparationId) {
+      return null;
+    }
+    try {
+      final now = await _rosterClock();
+      if (!identical(_store, store) ||
+          _staffUserId != staff ||
+          _currentStaffId() != staff ||
+          !_captureReady ||
+          _offlineGuard?.preparation.id != preparationId) {
+        return null;
+      }
+      return store.lookupRosterMetadata(
+        policyVersion: 1,
+        preparationId: preparationId,
+        studentId: studentId,
+        clockNow: now,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<RosterDownloadOutcome> revalidateOfflineRosterMetadata(
+    String preparationId,
+    bool Function() shouldContinue,
+  ) => _exclusive(() async {
+    _ensureCurrentAccount();
+    final store = _store!;
+    final staff = _staffUserId!;
+    final summary = store.preparationSummary(preparationId);
+    if (summary.captureStopped) {
+      store.clearRosterMetadata(policyVersion: 1, preparationId: preparationId);
+      return RosterDownloadOutcome.revokedOrUnavailable;
+    }
+    return _downloadPolicy1Roster(
+      store,
+      staff,
+      summary.preparation,
+      shouldContinue,
+    );
+  });
 
   @override
   Future<void> close() async {
@@ -622,6 +748,14 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
           !parsed.replayed &&
           captureEpoch == _captureEpoch &&
           !store.preparationSummary(parsed.id).captureStopped;
+      if (_captureReady && _rosterRpc != null) {
+        await _downloadPolicy1Roster(
+          store,
+          staff,
+          parsed,
+          () => captureEpoch == _captureEpoch && _offlineEpoch == epoch,
+        );
+      }
       return 'Offline preparation saved. Enter offline capture mode explicitly.';
     } on PostgrestException catch (error) {
       ensureContext();
@@ -674,6 +808,11 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
   }
 
   void _stopPreparation(String id, {bool terminal = false}) {
+    if (terminal) {
+      try {
+        _store?.clearRosterMetadata(policyVersion: 1, preparationId: id);
+      } catch (_) {}
+    }
     if (_offlineGuard?.preparation.id != id) return;
     suspendOffline();
     if (terminal) _offlineGuard = null;
@@ -725,8 +864,21 @@ class SupabaseStaffScanGateway implements StaffScanGateway, OfflineScanGateway {
       if (status.accounting != null) {
         store.recordAccounting(id, status.accounting!);
       }
-      if (!status.permitsCapture) _stopPreparation(id, terminal: true);
+      if (!status.permitsCapture) {
+        _stopPreparation(id, terminal: true);
+      } else if (_rosterRpc != null) {
+        await _downloadPolicy1Roster(store, staff, prep, shouldContinue);
+      }
       return status;
+    } on PostgrestException catch (error) {
+      _ensureBoundAccount(store, staff);
+      if (error.code == '42501' || error.code == '55000') {
+        try {
+          store.clearRosterMetadata(policyVersion: 1, preparationId: id);
+        } catch (_) {}
+      }
+      _stopPreparation(id);
+      rethrow;
     } catch (_) {
       _ensureBoundAccount(store, staff);
       _stopPreparation(id);

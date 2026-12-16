@@ -1581,7 +1581,7 @@ void main() {
         );
         await store.close();
         final after = raw();
-        expect(after.select('PRAGMA user_version;').single.values.single, 4);
+        expect(after.select('PRAGMA user_version;').single.values.single, 5);
         expect(snapshot(after), before);
         after.close();
         // Another account's v2 claim can coexist, but the guard counts both.
@@ -1721,21 +1721,31 @@ void main() {
         expect(requests, contains('my_account_identity'));
         expect(requests, contains('list_assigned_events_v2'));
         expect(requests, contains('organizations'));
-        // Direct Policy-2 events and legacy events are visible on Events tab.
+        // Organization-first Home surfaces joined organizations and upcoming
+        // assigned events; Events lists all direct Policy-2, legacy, and local
+        // preparations cleanly.
+        expect(find.text('Engineering'), findsOneWidget);
+        expect(find.text('Student Council'), findsOneWidget);
+        expect(find.text('Registered assembly'), findsWidgets);
+
+        await tester.tap(find.byKey(const Key('open-drawer-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('drawer-events')));
+        await tester.pumpAndSettle();
         expect(find.text('Registered assembly'), findsOneWidget);
         expect(find.text('Other registered assembly'), findsOneWidget);
         expect(find.text('Legacy assembly'), findsOneWidget);
         // Saved offline preparation is independently available on Events.
         expect(find.text('Synthetic assembly'), findsOneWidget);
 
-        // Account tab houses verified identity and organization links.
-        await tester.tap(find.byKey(const Key('root-account')));
+        // Profile avatar opens verified Account dialog with organization links.
+        await tester.tap(find.byKey(const Key('open-account-button')));
         await tester.pumpAndSettle();
         expect(find.text('officer@hnu.edu.ph'), findsOneWidget);
-        expect(find.text('Engineering'), findsOneWidget);
-        await tester.tap(find.text('Student Council'));
+        expect(find.text('Engineering'), findsWidgets);
+        await tester.tap(find.text('Student Council').last);
         await tester.pumpAndSettle();
-        // Selecting an organization filters Events cleanly.
+        // Selecting an organization opens its dedicated workspace cleanly.
         expect(find.text('Registered assembly'), findsOneWidget);
         expect(find.text('Other registered assembly'), findsNothing);
         await tester.tap(find.text('Registered assembly'));
@@ -1744,11 +1754,15 @@ void main() {
         expect(backend.calls, [V2Rpc.prepare]);
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
 
-        // Sync tab retains account-scoped saved recovery even if discovery
-        // fails and legacy loading is pending.
+        // Sync and recovery retains account-scoped saved recovery even if
+        // discovery fails and legacy loading is pending.
         denyDiscovery = true;
-        await tester.tap(find.byKey(const Key('root-sync')));
+        await tester.tap(find.byKey(const Key('open-drawer-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('drawer-sync')));
         await tester.pumpAndSettle();
         gateway.pendingLegacy = Completer<List<StaffEvent>>();
         final binding = tester.binding;

@@ -4,25 +4,90 @@ import 'package:flutter/services.dart';
 import '../dash_theme.dart';
 import 'dash_components.dart';
 
-/// Branded Google-only sign-in screen for verified @hnu.edu.ph Staff accounts.
-class DashSignInView extends StatelessWidget {
+/// Animated minimalist Google-only sign-in screen matching the accepted UX2
+/// design: the seamless DASH mark pans upward from the splash position while
+/// the single Google sign-in button appears in the center, with meaningful
+/// authentication error feedback anchored cleanly beneath it.
+class DashSignInView extends StatefulWidget {
   const DashSignInView({
     super.key,
     required this.busy,
     required this.onSignIn,
+    this.errorTitle,
     this.error,
+    this.animateEntrance = true,
   });
 
   final bool busy;
   final VoidCallback onSignIn;
+  final String? errorTitle;
   final String? error;
+  final bool animateEntrance;
+
+  @override
+  State<DashSignInView> createState() => _DashSignInViewState();
+}
+
+class _DashSignInViewState extends State<DashSignInView>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final Animation<double> _logoSlide;
+  late final Animation<double> _logoScale;
+  late final Animation<double> _actionFade;
+  late final Animation<double> _actionSlide;
+  bool _started = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 680),
+    );
+    final curve = CurvedAnimation(
+      parent: _controller,
+      curve: Curves.easeOutCubic,
+    );
+    _logoSlide = Tween<double>(begin: 1.0, end: 0.0).animate(curve);
+    _logoScale = Tween<double>(begin: 1.12, end: 1.0).animate(curve);
+    _actionFade = CurvedAnimation(
+      parent: _controller,
+      curve: const Interval(0.32, 1.0, curve: Curves.easeOut),
+    );
+    _actionSlide = Tween<double>(begin: 24.0, end: 0.0).animate(
+      CurvedAnimation(
+        parent: _controller,
+        curve: const Interval(0.24, 1.0, curve: Curves.easeOutCubic),
+      ),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    final disableAnim =
+        !widget.animateEntrance || MediaQuery.disableAnimationsOf(context);
+    if (disableAnim) {
+      _controller.value = 1.0;
+    } else {
+      _controller.forward();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final dark = scheme.brightness == Brightness.dark;
-    final topTint = dark ? const Color(0xFF1F1833) : const Color(0xFFF3EEFE);
+    final canvas = theme.scaffoldBackgroundColor;
     final overlayStyle =
         (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
             .copyWith(
@@ -33,219 +98,146 @@ class DashSignInView extends StatelessWidget {
                   : Brightness.dark,
             );
 
+    final buttonBg = dark ? const Color(0xFF23212D) : Colors.white;
+    final buttonBorder = dark
+        ? const Color(0xFF3B384C)
+        : const Color(0xFFD8D5E6);
+
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: overlayStyle,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            stops: const [0.0, 0.38, 1.0],
-            colors: [
-              topTint,
-              theme.scaffoldBackgroundColor,
-              theme.scaffoldBackgroundColor,
-            ],
-          ),
-        ),
+      child: ColoredBox(
+        color: canvas,
         child: SafeArea(
           child: LayoutBuilder(
             builder: (context, constraints) {
+              final compactHeight = constraints.maxHeight < 520;
+              final topSpacer = compactHeight
+                  ? DashSpace.xl
+                  : (constraints.maxHeight * 0.24).clamp(48.0, 210.0);
+              final panDistance = compactHeight ? 32.0 : 84.0;
+
               return SingleChildScrollView(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: DashSpace.xxl,
+                  horizontal: DashSpace.xxl + 4,
                   vertical: DashSpace.xl,
                 ),
                 child: Center(
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
-                      maxWidth: 440,
-                      minHeight: constraints.maxHeight - (DashSpace.xl * 2),
+                      maxWidth: 400,
+                      minHeight: (constraints.maxHeight - (DashSpace.xl * 2))
+                          .clamp(0.0, double.infinity),
                     ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                    child: AnimatedBuilder(
+                      animation: _controller,
+                      builder: (context, _) {
+                        return Column(
+                          mainAxisAlignment: MainAxisAlignment.start,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            const SizedBox(height: DashSpace.lg),
-                            const DashLogoMark(
-                              size: 64,
-                              borderRadius: DashRadius.lg,
-                            ),
-                            const SizedBox(height: DashSpace.lg),
-                            Text(
-                              'HNU DASH',
-                              style: theme.textTheme.labelMedium?.copyWith(
-                                color: scheme.primary,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0.8,
+                            SizedBox(height: topSpacer),
+                            Center(
+                              child: Transform.translate(
+                                offset: Offset(
+                                  0,
+                                  _logoSlide.value * panDistance,
+                                ),
+                                child: Transform.scale(
+                                  scale: _logoScale.value,
+                                  child: const DashSplashMark(size: 96),
+                                ),
                               ),
                             ),
-                            const SizedBox(height: DashSpace.xs),
-                            Text(
-                              'Staff Attendance',
-                              style: theme.textTheme.headlineMedium,
+                            SizedBox(
+                              height: compactHeight
+                                  ? DashSpace.xxl
+                                  : DashSpace.xxxl + 16,
                             ),
-                            const SizedBox(height: DashSpace.sm),
-                            Text(
-                              'Prepare assigned events, scan student IDs offline, '
-                              'and sync evidence securely.',
-                              style: theme.textTheme.bodyLarge?.copyWith(
-                                color: scheme.onSurfaceVariant,
+                            Opacity(
+                              opacity: _actionFade.value,
+                              child: Transform.translate(
+                                offset: Offset(0, _actionSlide.value),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    FilledButton(
+                                      key: const Key('google-sign-in-button'),
+                                      onPressed: widget.busy
+                                          ? null
+                                          : widget.onSignIn,
+                                      style: FilledButton.styleFrom(
+                                        minimumSize: const Size(48, 54),
+                                        backgroundColor: buttonBg,
+                                        foregroundColor: scheme.onSurface,
+                                        disabledBackgroundColor: buttonBg
+                                            .withValues(alpha: 0.72),
+                                        disabledForegroundColor:
+                                            scheme.onSurfaceVariant,
+                                        side: BorderSide(color: buttonBorder),
+                                        elevation: dark ? 0 : 1,
+                                        shadowColor: Colors.black.withValues(
+                                          alpha: 0.14,
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (widget.busy)
+                                            SizedBox(
+                                              width: 20,
+                                              height: 20,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2.2,
+                                                color: scheme.primary,
+                                              ),
+                                            )
+                                          else
+                                            const GoogleGMark(size: 18),
+                                          const SizedBox(width: DashSpace.md),
+                                          const Flexible(
+                                            child: Text('Continue with Google'),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    if (widget.busy) ...[
+                                      const SizedBox(height: DashSpace.md),
+                                      Semantics(
+                                        liveRegion: true,
+                                        child: Text(
+                                          'Starting Google sign-in…',
+                                          textAlign: TextAlign.center,
+                                          style: theme.textTheme.bodySmall,
+                                        ),
+                                      ),
+                                    ],
+                                    if (widget.error != null) ...[
+                                      const SizedBox(height: DashSpace.lg),
+                                      Semantics(
+                                        liveRegion: true,
+                                        child: DashNotice(
+                                          status: DashStatus.error,
+                                          icon: Icons.error_outline_rounded,
+                                          title:
+                                              widget.errorTitle ??
+                                              'Sign-in unavailable',
+                                          message: widget.error!,
+                                          action: const SizedBox.shrink(
+                                            key: Key('workspace-error'),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
                               ),
                             ),
                           ],
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(
-                            vertical: DashSpace.xxl,
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Card(
-                                child: Padding(
-                                  padding: const EdgeInsets.all(DashSpace.xl),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      Text(
-                                        'Staff sign-in',
-                                        style: theme.textTheme.titleMedium
-                                            ?.copyWith(
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                      ),
-                                      const SizedBox(height: DashSpace.md),
-                                      DecoratedBox(
-                                        decoration: BoxDecoration(
-                                          color: scheme.surfaceContainer,
-                                          borderRadius: BorderRadius.circular(
-                                            DashRadius.md,
-                                          ),
-                                        ),
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: DashSpace.md,
-                                            vertical: DashSpace.md - 2,
-                                          ),
-                                          child: Row(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Padding(
-                                                padding: const EdgeInsets.only(
-                                                  top: 1,
-                                                ),
-                                                child: Icon(
-                                                  Icons.verified_user_outlined,
-                                                  size: 18,
-                                                  color: scheme.primary,
-                                                ),
-                                              ),
-                                              const SizedBox(
-                                                width: DashSpace.sm,
-                                              ),
-                                              Expanded(
-                                                child: Text(
-                                                  'Use your verified '
-                                                  '@hnu.edu.ph Google account.',
-                                                  style: theme
-                                                      .textTheme
-                                                      .bodySmall
-                                                      ?.copyWith(
-                                                        color: scheme.onSurface,
-                                                      ),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(height: DashSpace.lg),
-                                      FilledButton(
-                                        onPressed: busy ? null : onSignIn,
-                                        style: FilledButton.styleFrom(
-                                          minimumSize: const Size(48, 52),
-                                        ),
-                                        child: Row(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.center,
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            if (busy)
-                                              const SizedBox(
-                                                width: 20,
-                                                height: 20,
-                                                child:
-                                                    CircularProgressIndicator(
-                                                      strokeWidth: 2.2,
-                                                      color: Colors.white,
-                                                    ),
-                                              )
-                                            else
-                                              const GoogleGMark(size: 18),
-                                            const SizedBox(width: DashSpace.md),
-                                            const Flexible(
-                                              child: Text(
-                                                'Continue with Google',
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      if (busy) ...[
-                                        const SizedBox(height: DashSpace.md),
-                                        Semantics(
-                                          liveRegion: true,
-                                          child: Text(
-                                            'Starting Google sign-in…',
-                                            textAlign: TextAlign.center,
-                                            style: theme.textTheme.bodySmall,
-                                          ),
-                                        ),
-                                      ],
-                                      if (error != null) ...[
-                                        const SizedBox(height: DashSpace.md),
-                                        Semantics(
-                                          liveRegion: true,
-                                          child: DashNotice(
-                                            status: DashStatus.error,
-                                            icon: Icons.error_outline_rounded,
-                                            title: 'Sign-in unavailable',
-                                            message: error!,
-                                            action: SizedBox.shrink(
-                                              key: const Key('workspace-error'),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: DashSpace.lg),
-                              const DashNotice(
-                                status: DashStatus.warning,
-                                icon: Icons.science_outlined,
-                                title: evaluationTitle,
-                                message: developmentOnlyMessage,
-                              ),
-                            ],
-                          ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: DashSpace.sm),
-                          child: Text(
-                            'Need event staff access? Ask your organization Head.',
-                            textAlign: TextAlign.center,
-                            style: theme.textTheme.bodySmall,
-                          ),
-                        ),
-                      ],
+                        );
+                      },
                     ),
                   ),
                 ),

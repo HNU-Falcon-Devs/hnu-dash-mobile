@@ -213,8 +213,7 @@ void main() {
 
       await tap('Synthetic Assembly');
       await tap('Prepare offline (online)');
-      await tester.tap(find.byKey(const Key('root-sync')));
-      await tester.pumpAndSettle();
+      await tap('Open Sync');
       await tap('Select preparation for status');
       await tester.tap(find.text('Synthetic Assembly\n$preparationA').last);
       await tester.pumpAndSettle();
@@ -304,8 +303,7 @@ void main() {
       findsOneWidget,
     );
     expect(scans.saved, 0);
-    await tester.tap(find.byKey(const Key('root-sync')));
-    await tester.pumpAndSettle();
+    await tap('Open Sync');
     await tap('Enter offline capture mode');
     await tester.binding.handlePopRoute();
     await tester.pump(const Duration(milliseconds: 500));
@@ -429,8 +427,7 @@ void main() {
 
     await tap('Synthetic Assembly');
     await tap('Prepare offline (online)');
-    await tester.tap(find.byKey(const Key('root-sync')));
-    await tester.pumpAndSettle();
+    await tap('Open Sync');
     await tap('Enter offline capture mode');
     await tap('Entrance');
     await tap(

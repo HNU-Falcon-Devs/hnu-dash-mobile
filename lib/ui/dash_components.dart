@@ -971,3 +971,410 @@ class DashKeyValueRow extends StatelessWidget {
     );
   }
 }
+
+/// Computes compact 1-2 character uppercase initials from a display name or email.
+String dashInitials(String? name, {String fallback = 'H'}) {
+  final source = (name ?? '').trim();
+  if (source.isEmpty) return fallback;
+  final isEmail = source.contains('@') && !source.contains(' ');
+  final raw = isEmail ? source.split('@').first : source;
+  final parts = raw
+      .split(RegExp(r'[\s._-]+'))
+      .where((p) => p.isNotEmpty)
+      .toList();
+  if (parts.isEmpty) return fallback;
+  if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
+  return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+}
+
+/// Seamless transparent-background DASH mark for launch splash and minimalist
+/// sign-in (eliminates any white squircle/box around the dark logo).
+class DashSplashMark extends StatelessWidget {
+  const DashSplashMark({super.key, this.size = 104});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Semantics(
+      label: 'HNU DASH',
+      child: CustomPaint(
+        size: Size.square(size),
+        painter: _DashSplashMarkPainter(dark: dark),
+      ),
+    );
+  }
+}
+
+class _DashSplashMarkPainter extends CustomPainter {
+  const _DashSplashMarkPainter({required this.dark});
+
+  final bool dark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final scale = math.min(size.width, size.height) / 120.0;
+    canvas.save();
+    canvas.scale(scale, scale);
+
+    final primary = Paint()
+      ..color = dark ? const Color(0xFFA87AFB) : const Color(0xFF6D28D9)
+      ..style = PaintingStyle.fill;
+    final accent = Paint()
+      ..color = dark ? const Color(0xFFF5E7FF) : const Color(0xFFA78BFA)
+      ..style = PaintingStyle.fill;
+
+    // Outer pixelated D stem with rounded right corners.
+    final dPath = Path()
+      ..moveTo(38, 14)
+      ..lineTo(88, 14)
+      ..arcToPoint(const Offset(106, 32), radius: const Radius.circular(18))
+      ..lineTo(106, 88)
+      ..arcToPoint(const Offset(88, 106), radius: const Radius.circular(18))
+      ..lineTo(60, 106)
+      ..lineTo(60, 84)
+      ..lineTo(84, 84)
+      ..lineTo(84, 36)
+      ..lineTo(38, 36)
+      ..close();
+
+    canvas.drawPath(dPath, primary);
+    canvas.drawRect(const Rect.fromLTWH(14, 36, 24, 24), primary);
+    canvas.drawRect(const Rect.fromLTWH(38, 60, 24, 24), primary);
+    canvas.drawRect(const Rect.fromLTWH(14, 84, 24, 24), accent);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashSplashMarkPainter oldDelegate) =>
+      oldDelegate.dark != dark;
+}
+
+/// Compact non-blocking offline indicator strip visually distinct from
+/// [DashAlphaStrip] when stacked beneath the AppBar.
+class DashOfflineStrip extends StatelessWidget {
+  const DashOfflineStrip({
+    super.key,
+    this.message = 'Offline · Same-session data retained · Local scan ready',
+  });
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final warning = dashStatusColors(scheme, DashStatus.warning);
+    return Semantics(
+      liveRegion: true,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHigh,
+          border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: DashSpace.lg,
+            vertical: DashSpace.sm,
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.wifi_off_rounded, size: 16, color: warning.foreground),
+              const SizedBox(width: DashSpace.sm),
+              Expanded(
+                child: Text(
+                  message,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Top-right circular profile avatar button (>= 48dp touch target) opening
+/// the Account interface.
+class DashAvatarButton extends StatelessWidget {
+  const DashAvatarButton({
+    super.key,
+    required this.initials,
+    required this.onPressed,
+    this.tooltip = 'Open account',
+  });
+
+  final String initials;
+  final VoidCallback? onPressed;
+  final String tooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: onPressed,
+      icon: Container(
+        width: 34,
+        height: 34,
+        decoration: BoxDecoration(
+          color: scheme.primaryContainer,
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: scheme.primary.withValues(alpha: 0.36),
+            width: 1.5,
+          ),
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          initials,
+          style: theme.textTheme.labelMedium?.copyWith(
+            color: scheme.onPrimaryContainer,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Deterministic neutral generated organization banner (D04: zero dynamic
+/// branding infrastructure, consistent neutral palette preserving DASH
+/// violet and semantic status accents).
+class DashOrgBanner extends StatelessWidget {
+  const DashOrgBanner({
+    super.key,
+    required this.organizationId,
+    required this.title,
+    this.roleLabel,
+    this.isHead = false,
+    this.leadingMeta,
+    this.trailingMeta,
+    this.minHeight = 104,
+    this.borderRadius,
+  });
+
+  final String organizationId;
+  final String title;
+  final String? roleLabel;
+  final bool isHead;
+  final String? leadingMeta;
+  final String? trailingMeta;
+  final double minHeight;
+  final BorderRadius? borderRadius;
+
+  int get _variant {
+    var hash = 0;
+    for (final code in organizationId.codeUnits) {
+      hash = (hash * 31 + code) & 0x7fffffff;
+    }
+    return hash % 4;
+  }
+
+  List<Color> get _gradientColors => switch (_variant) {
+    0 => const [Color(0xFF2B2D38), Color(0xFF3F4354), Color(0xFF242630)],
+    1 => const [Color(0xFF27292E), Color(0xFF3D4047), Color(0xFF202226)],
+    2 => const [Color(0xFF32302E), Color(0xFF4A4744), Color(0xFF262523)],
+    _ => const [Color(0xFF2C3034), Color(0xFF43494F), Color(0xFF232629)],
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final child = ConstrainedBox(
+      constraints: BoxConstraints(minHeight: minHeight),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  stops: const [0.0, 0.56, 1.0],
+                  colors: _gradientColors,
+                ),
+              ),
+            ),
+          ),
+          Positioned.fill(
+            child: IgnorePointer(
+              child: CustomPaint(painter: _OrgBannerPatternPainter(_variant)),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(DashSpace.lg),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        title,
+                        style:
+                            (minHeight >= 118
+                                    ? theme.textTheme.titleLarge
+                                    : theme.textTheme.titleMedium)
+                                ?.copyWith(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.24,
+                                ),
+                        softWrap: true,
+                      ),
+                    ),
+                    if (roleLabel != null) ...[
+                      const SizedBox(width: DashSpace.sm),
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: isHead
+                              ? const Color(0x47A78BFA)
+                              : const Color(0x29FFFFFF),
+                          borderRadius: BorderRadius.circular(DashRadius.pill),
+                          border: Border.all(
+                            color: isHead
+                                ? const Color(0x61DDD6FE)
+                                : const Color(0x38FFFFFF),
+                          ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 3,
+                          ),
+                          child: Text(
+                            roleLabel!,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                if (leadingMeta != null || trailingMeta != null) ...[
+                  const SizedBox(height: DashSpace.md),
+                  Wrap(
+                    spacing: DashSpace.md,
+                    runSpacing: DashSpace.xs,
+                    alignment: WrapAlignment.spaceBetween,
+                    children: [
+                      if (leadingMeta != null)
+                        Text(
+                          leadingMeta!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: Colors.white.withValues(alpha: 0.84),
+                          ),
+                        ),
+                      if (trailingMeta != null)
+                        Text(
+                          trailingMeta!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: Colors.white.withValues(alpha: 0.84),
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (borderRadius != null) {
+      return ClipRRect(borderRadius: borderRadius!, child: child);
+    }
+    return child;
+  }
+}
+
+class _OrgBannerPatternPainter extends CustomPainter {
+  const _OrgBannerPatternPainter(this.variant);
+
+  final int variant;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final stroke = Paint()
+      ..color = Colors.white.withValues(alpha: 0.22)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0;
+    final fill = Paint()
+      ..color = Colors.white.withValues(alpha: 0.08)
+      ..style = PaintingStyle.fill;
+
+    switch (variant) {
+      case 0:
+        final startX = size.width * 0.50;
+        const step = 34.0;
+        for (var x = startX; x <= size.width; x += step) {
+          canvas.drawLine(Offset(x, 0), Offset(x, size.height), stroke);
+        }
+        for (var y = 24.0; y <= size.height; y += step) {
+          canvas.drawLine(
+            Offset(startX - 24, y),
+            Offset(size.width, y),
+            stroke,
+          );
+        }
+        canvas.drawRect(Rect.fromLTWH(startX + step, 24, step, step), fill);
+        canvas.drawRect(
+          Rect.fromLTWH(startX + step * 2, 24 + step, step, step),
+          fill,
+        );
+        break;
+      case 1:
+        final center = Offset(size.width * 0.88, size.height * 0.80);
+        for (final r in [34.0, 62.0, 92.0, 124.0]) {
+          canvas.drawCircle(center, r, stroke);
+        }
+        break;
+      case 2:
+        for (var i = 0; i < 6; i++) {
+          final x = size.width * 0.48 + i * 28;
+          canvas.drawLine(Offset(x, size.height), Offset(x + 96, 0), stroke);
+        }
+        final tri = Path()
+          ..moveTo(size.width * 0.76, 22)
+          ..lineTo(size.width * 0.90, 22)
+          ..lineTo(size.width * 0.83, 66)
+          ..close();
+        canvas.drawPath(tri, fill);
+        break;
+      default:
+        final r1 = RRect.fromRectAndRadius(
+          Rect.fromLTWH(size.width * 0.58, 16, 44, 44),
+          const Radius.circular(8),
+        );
+        final r2 = RRect.fromRectAndRadius(
+          Rect.fromLTWH(size.width * 0.67, 40, 54, 54),
+          const Radius.circular(10),
+        );
+        final r3 = RRect.fromRectAndRadius(
+          Rect.fromLTWH(size.width * 0.79, 12, 58, 58),
+          const Radius.circular(12),
+        );
+        canvas.drawRRect(r2, fill);
+        canvas.drawRRect(r1, stroke);
+        canvas.drawRRect(r2, stroke);
+        canvas.drawRRect(r3, stroke);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _OrgBannerPatternPainter oldDelegate) =>
+      oldDelegate.variant != variant;
+}

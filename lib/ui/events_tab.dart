@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../account_identity.dart';
 import '../dash_theme.dart';
 import '../entry_v2.dart';
+import '../organization_reads.dart';
 import '../scan_ingestion.dart';
 import '../staff_workspace.dart';
 import 'dash_components.dart';
@@ -37,6 +38,8 @@ class DashEventsTab extends StatelessWidget {
     required this.onOpenV2Event,
     required this.onOpenV2Preparation,
     required this.onOpenLegacyEvent,
+    this.unassignedSummaries = const [],
+    this.onOpenUnassignedSummary,
   });
 
   final bool supportsV2;
@@ -68,6 +71,8 @@ class DashEventsTab extends StatelessWidget {
   final void Function(V2PreparationSummary prep, {bool autoResume})
   onOpenV2Preparation;
   final void Function(StaffEvent event) onOpenLegacyEvent;
+  final List<OrganizationEventSummary> unassignedSummaries;
+  final ValueChanged<OrganizationEventSummary>? onOpenUnassignedSummary;
 
   V2PreparationSummary? _findPrep(V2AssignedEvent event) {
     for (final p in v2Preparations) {
@@ -131,6 +136,7 @@ class DashEventsTab extends StatelessWidget {
       for (final p in v2Preparations) p.saved.scope.organizationId,
       for (final e in legacyEvents)
         if (e.organizationId != null) e.organizationId!,
+      for (final s in unassignedSummaries) s.organizationId,
     }.toList();
 
     final filteredV2 = selectedOrganizationId == null
@@ -144,6 +150,20 @@ class DashEventsTab extends StatelessWidget {
         : legacyEvents
               .where((e) => e.organizationId == selectedOrganizationId)
               .toList();
+
+    final assignedEventIds = {
+      for (final e in v2Events) e.eventId,
+      for (final e in legacyEvents) e.id,
+      for (final p in v2Preparations) p.saved.scope.eventId,
+    };
+    final filteredUnassigned = unassignedSummaries.where((s) {
+      if (s.assigned || assignedEventIds.contains(s.eventId)) return false;
+      if (selectedOrganizationId != null &&
+          s.organizationId != selectedOrganizationId) {
+        return false;
+      }
+      return true;
+    }).toList();
 
     // Local preparations not matched in currently visible discovered events
     // (critical when offline or when discovery fails/lags).
@@ -393,13 +413,45 @@ class DashEventsTab extends StatelessWidget {
                 ),
             ],
 
+            // Read-only unassigned organization summaries (D01).
+            if (filteredUnassigned.isNotEmpty) ...[
+              const SizedBox(height: DashSpace.sm),
+              const DashSectionHeader(
+                title: 'Organization events',
+                trailing: 'Read-only',
+              ),
+              const SizedBox(height: DashSpace.sm),
+              for (final summary in filteredUnassigned)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: DashSpace.md),
+                  child: DashEventCard(
+                    title: summary.title,
+                    organization: organizationLabel(
+                      summary.organizationId,
+                      organizationNames,
+                    ),
+                    schedule: manilaWindow(summary.startsAt, summary.endsAt),
+                    primaryPill: _v2StatePill(summary.state),
+                    secondaryPill: const DashStatusPill(
+                      status: DashStatus.neutral,
+                      icon: Icons.visibility_outlined,
+                      label: 'Not assigned · View only',
+                    ),
+                    onTap: scanBusy || onOpenUnassignedSummary == null
+                        ? null
+                        : () => onOpenUnassignedSummary!(summary),
+                  ),
+                ),
+            ],
+
             // Empty states
             if (supportsV2 &&
                 v2LoadedOnce &&
                 v2Error == null &&
                 filteredV2.isEmpty &&
                 filteredLegacy.isEmpty &&
-                standaloneLocalPreps.isEmpty)
+                standaloneLocalPreps.isEmpty &&
+                filteredUnassigned.isEmpty)
               DashStateCard(
                 icon: Icons.event_available_outlined,
                 useBrandIcon: true,

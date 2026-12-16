@@ -15,6 +15,7 @@ import 'offline_v2.dart';
 import 'secure_value_store.dart';
 
 part 'secure_attendance_v2.dart';
+part 'secure_roster_metadata.dart';
 
 enum ScanStatus { pending, accepted, rejected, duplicate, blocked, legacy }
 
@@ -111,6 +112,7 @@ class SecureAttendanceStore {
       _createSchema(database);
 
       final store = SecureAttendanceStore._(database, staffUserId);
+      store.clearOtherAccountRosterMetadata();
       await store._migrateLegacy(legacyFile);
       return store;
     } catch (_) {
@@ -155,7 +157,7 @@ class SecureAttendanceStore {
         .single
         .values
         .single;
-    if (version is! int || version < 0 || version > 4) {
+    if (version is! int || version < 0 || version > 5) {
       throw StateError('Unsupported encrypted attendance schema.');
     }
     database.execute('PRAGMA foreign_keys = ON;');
@@ -176,7 +178,7 @@ class SecureAttendanceStore {
         if (!tables.contains('offline_accounting')) {
           throw StateError('Encrypted accounting schema is incomplete.');
         }
-        if (version == 4) {
+        if (version >= 4) {
           if (!tables.containsAll({
             'offline_v2_requests',
             'offline_v2_preparations',
@@ -184,7 +186,17 @@ class SecureAttendanceStore {
           })) {
             throw StateError('Encrypted successor schema is incomplete.');
           }
-          return;
+          if (version == 5) {
+            if (!tables.containsAll({
+              'offline_roster_metadata',
+              'offline_roster_entries',
+            })) {
+              throw StateError(
+                'Encrypted roster metadata schema is incomplete.',
+              );
+            }
+            return;
+          }
         }
       }
     }
@@ -282,7 +294,8 @@ class SecureAttendanceStore {
         );
       ''');
       _createV2Schema(database);
-      database.execute('PRAGMA user_version = 4;');
+      _createRosterMetadataSchema(database);
+      database.execute('PRAGMA user_version = 5;');
       database.execute('COMMIT;');
     } catch (_) {
       database.execute('ROLLBACK;');
@@ -894,6 +907,7 @@ class SecureAttendanceStore {
           [preparationId, staffUserId, summary.preparation.eventId, count],
         );
       }
+      _deleteRosterMetadataInTx(1, preparationId);
       _database.execute('COMMIT;');
     } catch (_) {
       _database.execute('ROLLBACK;');
@@ -921,6 +935,7 @@ class SecureAttendanceStore {
           [preparationId, staffUserId, summary.preparation.eventId, terminal],
         );
       }
+      _deleteRosterMetadataInTx(1, preparationId);
       _database.execute('COMMIT;');
     } catch (_) {
       _database.execute('ROLLBACK;');

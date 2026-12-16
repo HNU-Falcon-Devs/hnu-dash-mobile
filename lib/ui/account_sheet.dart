@@ -1,0 +1,405 @@
+import 'package:flutter/material.dart';
+
+import '../account_identity.dart';
+import '../dash_theme.dart';
+import 'dash_components.dart';
+import 'dash_drawer.dart';
+
+/// Profile-avatar modal Account interface matching the accepted UX2 design
+/// (single verified @hnu.edu.ph session, organizations list, unresolved local
+/// evidence reassurance, Settings shortcut, and Sign out).
+class DashAccountDialog extends StatelessWidget {
+  const DashAccountDialog({
+    super.key,
+    required this.supportsIdentity,
+    required this.identity,
+    required this.identityLoading,
+    required this.identityUnavailable,
+    required this.organizations,
+    required this.unresolvedCount,
+    required this.offline,
+    required this.onRefreshIdentity,
+    required this.canOpenOrganization,
+    required this.onSelectOrganization,
+    required this.onOpenSettings,
+    required this.canSignOut,
+    required this.onSignOut,
+  });
+
+  final bool supportsIdentity;
+  final AccountIdentity? identity;
+  final bool identityLoading;
+  final bool identityUnavailable;
+  final List<DashOrgEntry> organizations;
+  final int unresolvedCount;
+  final bool offline;
+  final VoidCallback? onRefreshIdentity;
+  final bool canOpenOrganization;
+  final ValueChanged<String> onSelectOrganization;
+  final VoidCallback? onOpenSettings;
+  final bool canSignOut;
+  final VoidCallback onSignOut;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final initials = dashInitials(
+      identity?.studentName ?? identity?.email,
+      fallback: 'H',
+    );
+
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(
+        horizontal: DashSpace.lg,
+        vertical: DashSpace.xxl,
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(DashRadius.xl),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  DashSpace.sm,
+                  DashSpace.sm,
+                  DashSpace.sm,
+                  DashSpace.xs,
+                ),
+                child: Row(
+                  children: [
+                    IconButton(
+                      tooltip: 'Close account',
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                    Expanded(
+                      child: Text(
+                        'HNU DASH Account',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 48),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  DashSpace.lg,
+                  DashSpace.xs,
+                  DashSpace.lg,
+                  DashSpace.lg,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (supportsIdentity) ...[
+                      if (identityLoading && identity == null)
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainer,
+                            borderRadius: BorderRadius.circular(DashRadius.lg),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(DashSpace.lg),
+                            child: Row(
+                              children: [
+                                const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.2,
+                                  ),
+                                ),
+                                const SizedBox(width: DashSpace.md),
+                                Expanded(
+                                  child: Text(
+                                    'Checking verified account…',
+                                    style: theme.textTheme.bodyMedium,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      else if (identity != null)
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainer,
+                            borderRadius: BorderRadius.circular(DashRadius.lg),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(DashSpace.lg),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Container(
+                                      width: 48,
+                                      height: 48,
+                                      decoration: BoxDecoration(
+                                        color: scheme.primaryContainer,
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: scheme.primary.withValues(
+                                            alpha: 0.35,
+                                          ),
+                                          width: 1.5,
+                                        ),
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: Text(
+                                        initials,
+                                        style: theme.textTheme.titleMedium
+                                            ?.copyWith(
+                                              color: scheme.onPrimaryContainer,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: DashSpace.md),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          if (identity!.studentName != null)
+                                            Text(
+                                              identity!.studentName!,
+                                              style: theme.textTheme.titleMedium
+                                                  ?.copyWith(
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                            ),
+                                          Text(
+                                            identity!.email,
+                                            style: identity!.studentName == null
+                                                ? theme.textTheme.titleSmall
+                                                : theme.textTheme.bodySmall,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: DashSpace.md),
+                                Wrap(
+                                  spacing: DashSpace.sm,
+                                  runSpacing: DashSpace.xs,
+                                  children: [
+                                    const DashStatusPill(
+                                      status: DashStatus.success,
+                                      icon: Icons.verified_outlined,
+                                      label: 'Verified HNU account',
+                                    ),
+                                    if (identity!.studentName != null)
+                                      const DashStatusPill(
+                                        status: DashStatus.neutral,
+                                        icon:
+                                            Icons.check_circle_outline_rounded,
+                                        label: 'Student ID linked',
+                                      )
+                                    else
+                                      const DashStatusPill(
+                                        status: DashStatus.neutral,
+                                        icon: Icons.link_off_rounded,
+                                        label: 'Student ID not linked',
+                                      ),
+                                  ],
+                                ),
+                                if (identity!.studentName == null) ...[
+                                  const SizedBox(height: DashSpace.sm),
+                                  Text(
+                                    'Student identity not linked. Use HNU DASH '
+                                    'Web to recheck your link. Assigned staff '
+                                    'access is separate.',
+                                    style: theme.textTheme.bodySmall,
+                                  ),
+                                ],
+                                if (offline) ...[
+                                  const SizedBox(height: DashSpace.sm),
+                                  Text(
+                                    'Offline · Showing same-session account '
+                                    'context.',
+                                    style: theme.textTheme.bodySmall,
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        )
+                      else if (identityUnavailable)
+                        DashNotice(
+                          status: DashStatus.warning,
+                          icon: Icons.cloud_off_rounded,
+                          title: 'Online account context unavailable',
+                          message:
+                              'Online account context unavailable. Refresh '
+                              'when connected. Original evidence and recovery '
+                              'remain separate.',
+                          action: onRefreshIdentity == null
+                              ? null
+                              : OutlinedButton.icon(
+                                  onPressed: onRefreshIdentity,
+                                  icon: const Icon(
+                                    Icons.refresh_rounded,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Retry'),
+                                ),
+                        ),
+                      const SizedBox(height: DashSpace.lg),
+                    ],
+                    Text(
+                      'ORGANIZATIONS (${organizations.length})',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                    const SizedBox(height: DashSpace.sm),
+                    if (organizations.isEmpty)
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          border: Border.all(color: scheme.outlineVariant),
+                          borderRadius: BorderRadius.circular(DashRadius.md),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(DashSpace.md),
+                          child: Text(
+                            'No active organization affiliations reported.',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ),
+                      )
+                    else
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          border: Border.all(color: scheme.outlineVariant),
+                          borderRadius: BorderRadius.circular(DashRadius.lg),
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(DashRadius.lg),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              for (
+                                var i = 0;
+                                i < organizations.length;
+                                i++
+                              ) ...[
+                                InkWell(
+                                  onTap: canOpenOrganization
+                                      ? () {
+                                          Navigator.of(context).pop();
+                                          onSelectOrganization(
+                                            organizations[i].organizationId,
+                                          );
+                                        }
+                                      : null,
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      minHeight: 48,
+                                    ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: DashSpace.md + 2,
+                                        vertical: DashSpace.sm + 2,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              organizations[i].name,
+                                              style: theme.textTheme.bodyMedium
+                                                  ?.copyWith(
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                            ),
+                                          ),
+                                          if (organizations[i]
+                                                  .roleDisplayLabel !=
+                                              null) ...[
+                                            const SizedBox(width: DashSpace.sm),
+                                            DashStatusPill(
+                                              status: organizations[i].isHead
+                                                  ? DashStatus.info
+                                                  : DashStatus.neutral,
+                                              useBrand: organizations[i].isHead,
+                                              icon: organizations[i].isHead
+                                                  ? Icons.shield_outlined
+                                                  : Icons.badge_outlined,
+                                              label: organizations[i]
+                                                  .roleDisplayLabel!,
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                if (i < organizations.length - 1)
+                                  const Divider(),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (unresolvedCount > 0) ...[
+                      const SizedBox(height: DashSpace.md),
+                      DashNotice(
+                        status: DashStatus.warning,
+                        icon: Icons.lock_outline_rounded,
+                        title: 'Local evidence preserved',
+                        message:
+                            '$unresolvedCount local '
+                            '${unresolvedCount == 1 ? 'record stays' : 'records stay'} '
+                            'encrypted and bound to this account if you sign out.',
+                      ),
+                    ],
+                    const SizedBox(height: DashSpace.lg),
+                    if (onOpenSettings != null) ...[
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.of(context).pop();
+                          onOpenSettings!();
+                        },
+                        icon: const Icon(Icons.settings_outlined, size: 18),
+                        label: const Text('Appearance & settings'),
+                      ),
+                      const SizedBox(height: DashSpace.sm),
+                    ],
+                    OutlinedButton.icon(
+                      key: const Key('account-sign-out'),
+                      onPressed: canSignOut
+                          ? () {
+                              Navigator.of(context).pop();
+                              onSignOut();
+                            }
+                          : null,
+                      icon: const Icon(Icons.logout_rounded, size: 18),
+                      label: const Text('Sign out'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: scheme.error,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

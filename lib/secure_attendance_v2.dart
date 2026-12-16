@@ -608,11 +608,14 @@ extension OfflineV2Store on SecureAttendanceStore {
 
   void stopV2Capture(String id) {
     readV2Preparation(id);
-    _database.execute(
-      'UPDATE offline_v2_preparations SET capture_closed = 1 '
-      'WHERE preparation_id = ? AND staff_user_id = ?;',
-      [id, staffUserId],
-    );
+    _v2Transaction(() {
+      _database.execute(
+        'UPDATE offline_v2_preparations SET capture_closed = 1 '
+        'WHERE preparation_id = ? AND staff_user_id = ?;',
+        [id, staffUserId],
+      );
+      _deleteRosterMetadataInTx(2, id);
+    });
   }
 
   // Discovery has no status count, seal or deadline. Only retain observed
@@ -632,7 +635,12 @@ extension OfflineV2Store on SecureAttendanceStore {
           previous == 'SYNCING' ||
           previous == 'FINALIZED';
       if (state == 'DRAFT' && knownOpen) {
-        stopV2Capture(id);
+        _database.execute(
+          'UPDATE offline_v2_preparations SET capture_closed = 1 '
+          'WHERE preparation_id = ? AND staff_user_id = ?;',
+          [id, staffUserId],
+        );
+        _deleteRosterMetadataInTx(2, id);
         return false;
       }
       if (state == 'OPEN' && (previous == null || previous == 'DRAFT')) {
@@ -700,6 +708,13 @@ extension OfflineV2Store on SecureAttendanceStore {
           staffUserId,
         ],
       );
+      if (!status.permitsCapture ||
+          status.disposition != null ||
+          status.sealed ||
+          status.state == 'SYNCING' ||
+          status.state == 'FINALIZED') {
+        _deleteRosterMetadataInTx(2, id);
+      }
     });
   }
 
@@ -722,6 +737,7 @@ extension OfflineV2Store on SecureAttendanceStore {
         ''',
         [count, id, staffUserId],
       );
+      _deleteRosterMetadataInTx(2, id);
     });
   }
 
@@ -753,6 +769,7 @@ extension OfflineV2Store on SecureAttendanceStore {
         ''',
         [count, jsonEncode(receipt), id, staffUserId],
       );
+      _deleteRosterMetadataInTx(2, id);
     });
   }
 }
