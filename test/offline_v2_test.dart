@@ -1581,7 +1581,7 @@ void main() {
         );
         await store.close();
         final after = raw();
-        expect(after.select('PRAGMA user_version;').single.values.single, 4);
+        expect(after.select('PRAGMA user_version;').single.values.single, 5);
         expect(snapshot(after), before);
         after.close();
         // Another account's v2 claim can coexist, but the guard counts both.

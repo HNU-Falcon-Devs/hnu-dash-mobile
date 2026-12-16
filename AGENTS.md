@@ -32,7 +32,7 @@
 
 - New scan records live in SQLCipher-encrypted SQLite using `sqlite3` 3.x and its SQLCipher build hook. Generate a cryptographically random key and store it separately in Android Keystore-backed `flutter_secure_storage`; never hardcode or store the key beside the database.
 - Bind each active store handle to the authenticated Supabase user UUID. Scope every read/write/retry to that UUID. Close the handle and clear in-memory state on account changes/sign-out; never delete unresolved records on sign-out.
-- Do not cache the student roster or save camera images. QR scanning is camera-only and QR-format-only.
+- Do not cache general student rosters or save camera images. QR scanning is camera-only and QR-format-only. The sole approved roster exception is the preparation-scoped, display-only offline confirmation projection documented below (`DASH-MOBILE-UX2-ROSTER-INTEGRATION-001`).
 - Migrate any existing plaintext `hnu_dash_scans.db` records into encrypted storage as legacy/unassigned unless Staff and checkpoint attribution is provable. Never assign legacy rows to the first account that signs in and never upload them. Verify encrypted copies before deleting the plaintext database and sidecars. If migration, key verification, or plaintext cleanup fails, preserve source data and disable new capture.
 - Supabase Flutter remains on v2.18.3. Implement both v2 `FlutterAuthClientOptions.localStorage` and `pkceAsyncStorage` using secure storage. Migrate only the old project session key and PKCE verifier, verify secure copies before removing those exact old keys, and preserve unrelated preferences.
 - Android app backups must exclude database and secure-storage material. Do not add backup/export behavior without explicit approval.
@@ -41,7 +41,7 @@
 
 - Use fictional IDs for tests. The closed-alpha exception requires S00 acceptance, verified Backend admission and owner authorization before use with consenting participants. It grants no institutional attendance, device installation, production or distribution approval. Keep legacy unassigned evidence isolated and non-submittable in every build.
 - Never ship Backend service-role keys, Google client secrets, commit credentials, proxy HNU MIS passwords, or implement client-only authorization.
-- Do not read or cache frozen rosters, decide local eligibility, infer rejected reasons, or mutate event lifecycle.
+- Do not read or cache general frozen rosters, decide local eligibility, infer rejected reasons, or mutate event lifecycle. Only the approved preparation-scoped display-only confirmation projection below is permitted.
 - Do not purge pending/legacy records because a session ends, an event closes, an upload fails, or a user signs out. Follow an approved recovery and retention policy.
 
 ## Development procedure
@@ -79,3 +79,34 @@ resume locally until a known terminal state or completion intent. No new
 upload during collection, no local attendance verdict, no replay re-anchor,
 no automatic deletion or reattribution. Physical clock/device and coordinated
 activation acceptance remain separate.
+
+## Approved narrow offline roster metadata exception (`DASH-MOBILE-UX2-ROSTER-INTEGRATION-001`)
+
+S00 release (`Mobile #39`) and Backend `dc5adf375c0c9b4d191b7c6a67e68b7f35cc0b3e`
+(`docs/integration/offline-roster-metadata.md`) authorize a narrow,
+display-only exception solely for offline scanner confirmation:
+
+- Read only through `list_offline_preparation_roster` (Policy 1) and
+  `list_offline_preparation_roster_v2` (Policy 2) with pinned authenticated
+  bearer tokens, 100 rows/page, binary C-collation cursors, and strict
+  scope/snapshot/count/order validation. Commit only a complete exact-count
+  dataset (1–1,000 rows per preparation) atomically in the existing encrypted
+  account-scoped SQLCipher store (`offline_roster_metadata` /
+  `offline_roster_entries`, max 3 cached preparations and 3,000 rows per
+  installation).
+- Anchor the display deadline conservatively to monotonic elapsed time and boot
+  ID at the first request dispatch (Policy 1 original lease; Policy 2 24 hours).
+  Later pages must never extend the deadline; a fresh authorized complete
+  download may replace only the metadata deadline, never a preparation or
+  capture anchor. Uncertain elapsed time, reboot, or expiry fails closed.
+- Clear cached metadata only on completion intent, terminal state, known
+  revocation, sign-out, or account switch; hide visible identity on
+  backgrounding and revalidate online when authenticated connectivity returns.
+  Always preserve unresolved evidence and recovery.
+- Exact scanned `student_id` lookup displays frozen `full_name` and `year_level`
+  only during confirmation. Missing, partial, expired, or unmatched metadata is
+  nonblocking (`Student details unavailable`) and is never eligibility
+  authority. Never copy name/year metadata into evidence, receipts, history,
+  logs, or analytics, and never disclose raw full Student IDs in UI or logs.
+  Synthetic qualification only; no institutional or real-data activation is
+  inferred.
