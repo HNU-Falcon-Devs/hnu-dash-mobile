@@ -436,7 +436,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       if (_current(epoch)) {
         setState(
           () => _message = clock['anomaly'] == 'none'
-              ? 'Saved locally. No upload or attendance decision.'
+              ? 'Scan saved on this device. Sync after collection closes.'
               : 'Saved locally with uncertain timing. No attendance decision.',
         );
       }
@@ -522,7 +522,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
           }
         },
         child: Scaffold(
-          appBar: AppBar(title: const Text('Offline-first • Policy 2')),
+          appBar: AppBar(title: const Text('Offline attendance')),
           body: ListView(
             controller: _taskScroll,
             padding: const EdgeInsets.all(16),
@@ -865,19 +865,19 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                 ),
                 OutlinedButton(
                   onPressed: _busy || _loading ? null : _refresh,
-                  child: const Text('Refresh policy 2 assignments'),
+                  child: const Text('Refresh assignments'),
                 ),
                 if (_loading) const LinearProgressIndicator(),
                 if (_discoveryError != null) Text(_discoveryError!),
                 if (!_loading && !_discovered && _discoveryError == null)
                   const Text(
-                    'Online assignments not loaded. Refresh explicitly.',
+                    'Connect to the internet and tap Refresh assignments.',
                   ),
                 if (_discovered && visibleEvents.isEmpty)
                   Text(
                     widget.organizationId == null
-                        ? 'No registered policy 2 assignments.'
-                        : 'No registered policy 2 assignments in this organization.',
+                        ? 'No offline-ready events are assigned to you. Ask your organizer to check your assignment.'
+                        : 'No offline-ready events are assigned to you in this organization.',
                   ),
                 for (final organization in organizations) ...[
                   Text(organizationLabel(organization, _organizationNames)),

@@ -551,7 +551,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       if (!_valid(version, id)) return;
       setState(() {
         _busy = false;
-        _error = 'Could not load events. Check your session, permissions, and connection.';
+        _error = 'Could not load events. Check your connection and tap Retry.';
       });
     }
   }
@@ -1635,13 +1635,13 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        'Use your verified HNU Google account. Staff access is assigned by HNU DASH.',
+                        'Use your verified @hnu.edu.ph Google account. Ask your organizer about staff access.',
                       ),
                       const SizedBox(height: 24),
                       const DashNotice(
                         status: DashStatus.warning,
                         icon: Icons.science_outlined,
-                        title: 'DEVELOPMENT ONLY',
+                        title: evaluationTitle,
                         message: developmentOnlyMessage,
                       ),
                       const SizedBox(height: 24),
@@ -1665,14 +1665,14 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                         const DashNotice(
                           status: DashStatus.warning,
                           icon: Icons.science_outlined,
-                          title: 'DEVELOPMENT ONLY',
+                          title: evaluationTitle,
                           message: developmentOnlyMessage,
                         )
                       else
                         const Card(
                           child: ListTile(
                             leading: Icon(Icons.science_outlined),
-                            title: Text('DEVELOPMENT ONLY'),
+                            title: Text(evaluationTitle),
                             subtitle: Text(developmentOnlyMessage),
                           ),
                         ),
@@ -1684,7 +1684,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                                 _scanStoreReady && !_scanBusy && _foreground
                                 ? _openV2Assignments
                                 : null,
-                            child: const Text('Policy 2 — assigned events'),
+                            child: const Text('Offline-ready events'),
                           ),
                         ..._identityChildren(context),
                         if (widget.gateway is SupabaseStaffGateway)
@@ -1694,7 +1694,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                           ),
                         Text(
                           widget.gateway is SupabaseStaffGateway
-                              ? 'Legacy policy 1 — assigned events'
+                              ? 'Other assigned events'
                               : 'Assigned events',
                           style: Theme.of(context).textTheme.headlineSmall,
                         ),
@@ -1704,7 +1704,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                       const DashNotice(
                         status: DashStatus.warning,
                         icon: Icons.science_outlined,
-                        title: 'DEVELOPMENT ONLY',
+                        title: evaluationTitle,
                         message: developmentOnlyMessage,
                       ),
                       const SizedBox(height: 16),
@@ -1724,9 +1724,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                               _scanStoreReady && !_scanBusy && _foreground
                               ? _openV2Assignments
                               : null,
-                          child: const Text(
-                            'Policy 2 — saved evidence and recovery',
-                          ),
+                          child: const Text('Saved offline scans and recovery'),
                         ),
                     ] else if (root == StaffRoot.settings) ...[
                       ..._settingsChildren(context),
@@ -1758,8 +1756,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                         _events.isEmpty)
                       Text(
                         widget.gateway is SupabaseStaffGateway
-                            ? 'No legacy assigned events are currently available.'
-                            : 'No assigned events are currently available.',
+                            ? 'No other events are assigned to you.'
+                            : 'No events are assigned to you. Ask your organizer to check your assignment.',
                       ),
                     if (signedIn && root == StaffRoot.events && !_offlineMode)
                       for (final organization in legacyOrganizations) ...[

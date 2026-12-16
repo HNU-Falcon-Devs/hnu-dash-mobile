@@ -87,8 +87,10 @@ class DashStatusColors {
   final Color foreground;
 }
 
+const evaluationTitle = closedAlpha ? 'Closed alpha' : 'DEVELOPMENT ONLY';
+
 const developmentOnlyMessage = closedAlpha
-    ? 'Closed alpha only. Scan consenting participants only. No official attendance.'
+    ? 'Simulated attendance for consenting participants only.'
     : 'Synthetic Student IDs only. '
           'Real attendance collection is not authorized.';
 
@@ -286,7 +288,7 @@ class DashBrand extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Image.asset(
-          'assets/logo-placeholder.png',
+          'assets/dash-logo.png',
           width: 48,
           height: 48,
           excludeFromSemantics: true,

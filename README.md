@@ -1,5 +1,11 @@
 # HNU DASH Mobile
 
+## Hosted closed alpha
+
+The [accepted hosted environment](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/24#issuecomment-7731517065) uses Google sign-in for five consenting HNU accounts and simulated attendance. The default Flutter entrypoint uses Google OAuth with `dev.hnudash.mobile://login-callback`. Build privately with the hosted public Supabase configuration and `DASH_CLOSED_ALPHA=true`. The default scan policy remains synthetic. Local password-based QA uses separate harness entrypoints and an isolated local Backend.
+
+[Participant testing is paused](https://github.com/HNU-Falcon-Devs/hnu-dash-backend/issues/24#issuecomment-7731581718). The private APK uses the existing debug signer and application ID. Release signing is deferred. Before any separately authorized installation, verify the installed signature and preserve device evidence. Physical QR and OAuth acceptance remain pending.
+
 Flutter Android companion for HNU DASH. As of 2026-11-26, M4.3A/B synthetic offline capture, upload and preparation accounting are merged; [post-merge CI](https://github.com/HNU-Falcon-Devs/hnu-dash-mobile/actions/runs/45547158608) passed 91 tests, APK build and SQLCipher ABI verification. The existing M2.5 **development-only online workflow** remains:
 
 1. Select an assigned event whose Backend state is `OPEN`.

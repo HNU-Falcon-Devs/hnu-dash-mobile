@@ -1,3 +1,5 @@
+import 'package:hnu_dash_mobile/development_scan_policy.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -250,7 +252,10 @@ void main() {
     addTearDown(gateway.changes.close);
     await tester.pumpWidget(HnuDashMobileApp(gateway: gateway));
     expect(find.text('Staff sign-in'), findsOneWidget);
-    expect(find.text('DEVELOPMENT ONLY'), findsOneWidget);
+    expect(
+      find.text(closedAlpha ? 'Closed alpha' : 'DEVELOPMENT ONLY'),
+      findsOneWidget,
+    );
     final action = find.widgetWithText(FilledButton, 'Continue with Google');
     expect(tester.getSize(action).height, greaterThanOrEqualTo(48));
     await tester.tap(action);
@@ -336,7 +341,9 @@ void main() {
     expect(find.text('Sign-in and scanning unavailable'), findsOneWidget);
     expect(find.textContaining('Existing local records'), findsOneWidget);
     expect(find.text('Continue with Google'), findsNothing);
-    final warning = find.text('DEVELOPMENT ONLY');
+    final warning = find.text(
+      closedAlpha ? 'Closed alpha' : 'DEVELOPMENT ONLY',
+    );
     await tester.scrollUntilVisible(warning, 100);
     await tester.pumpAndSettle();
     expect(warning.hitTestable(), findsOneWidget);
