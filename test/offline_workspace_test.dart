@@ -213,7 +213,7 @@ void main() {
 
       await tap('Synthetic Assembly');
       await tap('Prepare offline (online)');
-      await tester.tap(find.byKey(const Key('root-activity')));
+      await tester.tap(find.byKey(const Key('root-sync')));
       await tester.pumpAndSettle();
       await tap('Select preparation for status');
       await tester.tap(find.text('Synthetic Assembly\n$preparationA').last);
@@ -231,10 +231,7 @@ void main() {
       await tester.tap(find.text('Declare completion'));
       await tester.pumpAndSettle();
       expect(scans.completionCalls, 1);
-      expect(
-        find.textContaining('Retained server accounting: completed'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('completed (0 uploaded)'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
     },
@@ -299,15 +296,15 @@ void main() {
     await tap('Prepare offline (online)');
     expect(scans.preparationCalls, 1);
     await tester.scrollUntilVisible(
-      find.text('Preparation saved. Open Activity to enter offline mode.'),
+      find.text('Preparation saved. Open Sync to enter offline mode.'),
       100,
     );
     expect(
-      find.text('Preparation saved. Open Activity to enter offline mode.'),
+      find.text('Preparation saved. Open Sync to enter offline mode.'),
       findsOneWidget,
     );
     expect(scans.saved, 0);
-    await tester.tap(find.byKey(const Key('root-activity')));
+    await tester.tap(find.byKey(const Key('root-sync')));
     await tester.pumpAndSettle();
     await tap('Enter offline capture mode');
     await tester.binding.handlePopRoute();
@@ -327,7 +324,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Confirm offline capture'), findsOneWidget);
-    expect(find.text('Student ID: ••••3456'), findsOneWidget);
+    expect(find.text('••••3456'), findsOneWidget);
     expect(scans.saved, 0);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
@@ -344,7 +341,15 @@ void main() {
     expect(scans.saved, 1);
     expect(scans.captures, isEmpty);
     expect(scans.syncCalls, 0);
-    expect(find.textContaining('Locally queued: 1'), findsOneWidget);
+    expect(find.byKey(const Key('offline-queue-counts')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('offline-queue-counts')),
+        matching: find.text('1'),
+      ),
+      findsOneWidget,
+    );
+    await tap('Exit offline capture mode');
     await tester.scrollUntilVisible(
       find.text('Sync queued claims (online)'),
       150,
@@ -365,7 +370,7 @@ void main() {
     await tester.pumpAndSettle();
     await tap('Sync queued claims (online)');
     expect(scans.syncCalls, 1);
-    expect(find.textContaining('Submitted for review: 1'), findsOneWidget);
+    expect(find.text('Submitted claims await review.'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
   });
@@ -424,7 +429,7 @@ void main() {
 
     await tap('Synthetic Assembly');
     await tap('Prepare offline (online)');
-    await tester.tap(find.byKey(const Key('root-activity')));
+    await tester.tap(find.byKey(const Key('root-sync')));
     await tester.pumpAndSettle();
     await tap('Enter offline capture mode');
     await tap('Entrance');

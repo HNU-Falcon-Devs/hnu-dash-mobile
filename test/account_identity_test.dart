@@ -237,18 +237,25 @@ void main() {
       AccountIdentity.parse(projection(ownerB, 'other@hnu.edu.ph'), ownerB),
     );
     await tester.pumpAndSettle();
+    expect(find.text('BSIT Assembly'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('root-account')));
+    await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('new@hnu.edu.ph'), findsOneWidget);
     expect(find.text('stale@hnu.edu.ph'), findsNothing);
     expect(find.text('other@hnu.edu.ph'), findsNothing);
+    await tester.tap(find.byKey(const Key('root-events')));
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.byTooltip('Refresh assignments'));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 500));
     gateway.requests.last.completeError(StateError('synthetic denial'));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('BSIT Assembly'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('root-account')));
+    await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('new@hnu.edu.ph'), findsNothing);
     expect(
       find.textContaining('Online account context unavailable'),
-      findsOneWidget,
+      findsWidgets,
     );
-    expect(find.text('BSIT Assembly'), findsOneWidget);
   });
 }

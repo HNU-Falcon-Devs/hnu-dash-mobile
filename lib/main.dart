@@ -47,7 +47,9 @@ Future<void> main() async {
         secureValues: secureValues,
       );
     } catch (_) {
-      configurationError = 'Could not open secure storage. Sign-in and scanning are unavailable. Contact your coordinator before changing app storage.';
+      configurationError =
+          'Could not open secure storage. Sign-in and scanning are '
+          'unavailable. Contact your coordinator before changing app storage.';
     }
   }
 
@@ -161,6 +163,7 @@ class _HnuDashMobileAppState extends State<HnuDashMobileApp> {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'HNU DASH Mobile',
+      debugShowCheckedModeBanner: false,
       theme: dashTheme(Brightness.light),
       darkTheme: dashTheme(Brightness.dark),
       themeMode: _signedIn && widget.gateway?.account != null
@@ -193,33 +196,39 @@ class ConfigurationScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(title: const Text('HNU DASH')),
       body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(24),
-          children: [
-            const DashBrand(subtitle: 'Attendance management'),
-            const SizedBox(height: 16),
-            Text(
-              'Configuration unavailable',
-              style: Theme.of(context).textTheme.headlineSmall,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: ListView(
+              padding: const EdgeInsets.all(DashSpace.xxl),
+              children: [
+                const DashBrand(subtitle: 'Staff Attendance'),
+                const SizedBox(height: DashSpace.xxl),
+                Text(
+                  'Configuration unavailable',
+                  style: theme.textTheme.headlineSmall,
+                ),
+                const SizedBox(height: DashSpace.lg),
+                DashNotice(
+                  status: DashStatus.error,
+                  icon: Icons.error_outline_rounded,
+                  title: 'Sign-in and scanning unavailable',
+                  message: error ?? _missingConfigurationMessage,
+                ),
+                const SizedBox(height: DashSpace.lg),
+                const DashNotice(
+                  status: DashStatus.warning,
+                  icon: Icons.science_outlined,
+                  title: evaluationTitle,
+                  message: developmentOnlyMessage,
+                ),
+              ],
             ),
-            const SizedBox(height: 16),
-            DashNotice(
-              status: DashStatus.error,
-              icon: Icons.error_outline,
-              title: 'Sign-in and scanning unavailable',
-              message: error ?? _missingConfigurationMessage,
-            ),
-            const SizedBox(height: 16),
-            const DashNotice(
-              status: DashStatus.warning,
-              icon: Icons.science_outlined,
-              title: evaluationTitle,
-              message: developmentOnlyMessage,
-            ),
-          ],
+          ),
         ),
       ),
     );

@@ -11,9 +11,10 @@ import 'offline_v2.dart';
 import 'offline_v2_gateway.dart';
 import 'secure_attendance_store.dart';
 import 'student_qr_scanner.dart';
+import 'ui/dash_components.dart';
 
-/// Ordinary assigned-event navigation and original encrypted recovery.
-/// No arbitrary event ID entry or fixture selector.
+/// Policy-2 Event Operations, offline capture, explicit synchronization and
+/// account-scoped recovery workspace.
 class EntryV2Workspace extends StatefulWidget {
   const EntryV2Workspace({
     super.key,
@@ -22,6 +23,11 @@ class EntryV2Workspace extends StatefulWidget {
     required this.accountChanges,
     this.scannerBuilder,
     this.organizationId,
+    this.initialEvent,
+    this.initialPreparationId,
+    this.initialOrganizationNames = const {},
+    this.autoResumeCapture = false,
+    this.focusedMode = false,
   });
 
   final OfflineV2Controller controller;
@@ -29,6 +35,11 @@ class EntryV2Workspace extends StatefulWidget {
   final Stream<String?> accountChanges;
   final ScannerSurfaceBuilder? scannerBuilder;
   final String? organizationId;
+  final V2AssignedEvent? initialEvent;
+  final String? initialPreparationId;
+  final Map<String, String> initialOrganizationNames;
+  final bool autoResumeCapture;
+  final bool focusedMode;
 
   @override
   State<EntryV2Workspace> createState() => _EntryV2WorkspaceState();
@@ -48,6 +59,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
   int _epoch = 0;
   bool _busy = false;
   String? _message;
+  DashStatus _messageStatus = DashStatus.info;
   Route<dynamic>? _activeRoute;
   V2Status? _verifiedStatus;
   String? _verifiedPreparationId;
@@ -67,6 +79,9 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _organizationNames = Map<String, String>.from(
+      widget.initialOrganizationNames,
+    );
     _auth = widget.accountChanges.listen((_) {
       if (!controller.accountAvailable) {
         controller.detach();
@@ -74,6 +89,8 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         if (mounted) {
           _dismissActiveRoute();
           setState(() {
+            _events = [];
+            _detail = null;
             _message = null;
             _organizationNames = const {};
             _verifiedStatus = null;
@@ -82,7 +99,29 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         }
       }
     });
-    unawaited(_refresh());
+
+    if (widget.initialPreparationId != null) {
+      try {
+        controller.selectSaved(widget.initialPreparationId!);
+        if (widget.autoResumeCapture && controller.canResume) {
+          controller.resume();
+          final checkpoints =
+              controller.selected?.preparation.checkpoints ?? [];
+          if (checkpoints.length == 1) {
+            controller.selectCheckpoint(checkpoints.first.id);
+          }
+        }
+      } catch (_) {
+        // Handled cleanly in build if saved scope cannot be opened.
+      }
+      if (!widget.focusedMode) {
+        unawaited(_refresh(clearExistingSelection: false));
+      }
+    } else if (widget.initialEvent != null) {
+      unawaited(_open(widget.initialEvent!));
+    } else {
+      unawaited(_refresh());
+    }
   }
 
   @override
@@ -136,7 +175,10 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       await action(epoch);
     } catch (error) {
       if (_current(epoch)) {
-        setState(() => _message = _failure(operation, error));
+        setState(() {
+          _message = _failure(operation, error);
+          _messageStatus = DashStatus.error;
+        });
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -192,7 +234,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
   bool _current(int epoch) =>
       mounted && _foreground && controller.accountAvailable && epoch == _epoch;
 
-  Future<void> _refresh() async {
+  Future<void> _refresh({bool clearExistingSelection = true}) async {
     if (_busy ||
         _loading ||
         !_foreground ||
@@ -202,18 +244,19 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     }
     final epoch = ++_epoch;
     setState(() {
-      _events = [];
-      _organizationNames = const {};
-      _discovered = false;
       _loading = true;
       _discoveryError = null;
-      _detail = null;
-      _message = null;
-      _verifiedStatus = null;
-      _verifiedPreparationId = null;
+      if (clearExistingSelection) {
+        _detail = null;
+        _message = null;
+        _verifiedStatus = null;
+        _verifiedPreparationId = null;
+      }
     });
     try {
-      controller.clearSelection();
+      if (clearExistingSelection) {
+        controller.clearSelection();
+      }
       final events = await widget.discovery.list(() => _current(epoch));
       if (!_current(epoch)) return;
       for (final event in events) {
@@ -227,7 +270,11 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         events.map((event) => event.organizationId).toSet(),
         () => _current(epoch),
       );
-      if (_current(epoch)) setState(() => _organizationNames = names);
+      if (_current(epoch) && names.isNotEmpty) {
+        setState(() {
+          _organizationNames = {..._organizationNames, ...names};
+        });
+      }
     } catch (error) {
       if (_current(epoch)) {
         setState(
@@ -281,11 +328,14 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     if (!_current(epoch)) return;
     final saved = controller.selected;
     if (saved == null) return;
-    setState(
-      () => _message = saved.canCapture
-          ? 'Original preparation saved. Start explicitly.'
-          : 'Original preparation saved. Capture is closed.',
-    );
+    setState(() {
+      _messageStatus = saved.canCapture
+          ? DashStatus.success
+          : DashStatus.warning;
+      _message = saved.canCapture
+          ? 'Event prepared for offline scanning. Start local collection when ready.'
+          : 'Original preparation saved. Capture is closed for this event.';
+    });
   });
 
   Future<void> _recover(String id) => _run('Saved recovery', (_) {
@@ -331,8 +381,6 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       _leavePromptOpen = false;
     }
     if (confirmed != true || !mounted || controller.collecting) return;
-    // The controller fences every network continuation after await and every
-    // local clock continuation before writing to the owner-bound store.
     _epoch++;
     controller.detach();
     _dismissActiveRoute();
@@ -373,94 +421,886 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     }
   }
 
-  Future<void> _scan(int epoch) async {
-    V2PendingQr? observation;
+  Future<void> _openContinuousScanner(int epoch) async {
+    final saved = controller.selected;
+    final checkpointId = controller.selectedCheckpoint;
+    if (saved == null || checkpointId == null || !controller.collecting) {
+      return;
+    }
+    final eventTitle = saved.preparation.receipt['event_title'] as String;
+    final orgName = organizationLabel(
+      saved.scope.organizationId,
+      _organizationNames,
+    );
+    final options = [
+      for (final cp in saved.preparation.checkpoints)
+        ScannerCheckpointOption(
+          id: cp.id,
+          label: cp.label,
+          direction: cp.direction,
+          windowLabel: manilaWindow(cp.opens, cp.closes),
+        ),
+    ];
+
+    V2PendingQr? activePending;
+    final initialQueued = controller.counts?.queued ?? 0;
+
     try {
-      final route = MaterialPageRoute<String>(
+      final session = ScannerSessionConfig(
+        eventTitle: eventTitle,
+        organizationLabel: orgName,
+        checkpoints: options,
+        initialCheckpointId: checkpointId,
+        initialSavedCount: initialQueued,
+        isLocalOnly: true,
+        confirmTitle: 'Confirm local capture',
+        confirmActionLabel: 'Save & next',
+        confirmNotice:
+            'Saves to encrypted storage on this device. Backend verifies '
+            'eligibility after sync — not finalized attendance.',
+        savedCountLabel: 'queued',
+        accountChanges: widget.accountChanges,
+        isSessionValid: () =>
+            _current(epoch) &&
+            controller.collecting &&
+            controller.selected != null,
+        onSelectCheckpoint: (id) {
+          controller.selectCheckpoint(id);
+          if (mounted) setState(() {});
+        },
+        onObserve: (studentId) async {
+          final pending = await controller.observeQr(studentId);
+          activePending = pending;
+          final cp = saved.preparation.checkpoints.singleWhere(
+            (c) => c.id == pending.checkpointId,
+          );
+          final warningDesc = switch (pending.warning) {
+            V2Warning.early => 'Before the planned checkpoint window. Continue collecting unverified local evidence?',
+            V2Warning.late => 'At or after the planned checkpoint end. Continue collecting unverified local evidence?',
+            V2Warning.unknown => 'The observation clock is unavailable. Continue collecting unverified local evidence?',
+            null => null,
+          };
+          return ScannerObservation(
+            studentId: pending.studentId,
+            maskedStudentId: maskStudentId(pending.studentId),
+            checkpointLabel: cp.label,
+            checkpointDirection: cp.direction,
+            warningTitle: pending.warning != null ? 'Schedule warning' : null,
+            warningMessage: warningDesc,
+            requiresWarningAck: pending.warning != null,
+          );
+        },
+        onAcknowledgeWarning: () {
+          final pending = activePending;
+          if (pending == null) {
+            throw StateError('No pending observation.');
+          }
+          controller.continueAfterWarning(pending);
+        },
+        onConfirm: () async {
+          final pending = activePending;
+          if (pending == null) {
+            throw StateError('No pending observation.');
+          }
+          final claim = await controller.confirm(pending);
+          activePending = null;
+          final clock = claim.parameters['p_clock'] as Map;
+          final counts = controller.counts;
+          final uncertain = clock['anomaly'] != 'none';
+          final masked = maskStudentId(pending.studentId);
+          if (_current(epoch)) {
+            setState(() {
+              _messageStatus = uncertain
+                  ? DashStatus.warning
+                  : DashStatus.success;
+              _message = uncertain
+                  ? 'Saved locally ($masked) with uncertain timing. Not finalized attendance.'
+                  : 'Scan saved locally ($masked). Sync after collection closes.';
+            });
+          }
+          return ScannerCommitResult(
+            feedbackMessage: uncertain
+                ? 'Saved locally · $masked (timing uncertain)'
+                : 'Saved locally · $masked',
+            savedCount: counts?.queued,
+            isWarning: uncertain,
+          );
+        },
+        onCancel: () {
+          activePending = null;
+          controller.cancelQr();
+        },
+      );
+
+      final route = MaterialPageRoute<void>(
         builder: (_) => StudentQrScannerPage(
           scannerBuilder: widget.scannerBuilder,
-          onObservation: (id) async {
-            observation = await controller.observeQr(id);
-          },
+          session: session,
         ),
       );
       _activeRoute = route;
-      final result = await Navigator.of(
-        context,
-        rootNavigator: true,
-      ).push(route);
+      await Navigator.of(context, rootNavigator: true).push(route);
       if (identical(_activeRoute, route)) _activeRoute = null;
-      final pending = observation;
-      if (!_current(epoch) ||
-          result == null ||
-          pending == null ||
-          result != pending.studentId) {
-        return;
-      }
-      if (pending.warning != null) {
-        final description = switch (pending.warning!) {
-          V2Warning.early => 'Before the planned checkpoint window.',
-          V2Warning.late => 'At or after the planned checkpoint end.',
-          V2Warning.unknown => 'The observation clock is unavailable.',
-        };
-        if (!await _confirm(
-          'Schedule warning',
-          '$description Continue collecting unverified evidence?',
-          'Continue',
-        )) {
-          return;
-        }
-        controller.continueAfterWarning(pending);
-      }
-      final saved = controller.selected!;
-      final checkpoint = saved.preparation.checkpoints.singleWhere(
-        (c) => c.id == pending.checkpointId,
-      );
-      final organization = organizationLabel(
-        saved.scope.organizationId,
-        _organizationNames,
-      );
-      if (!await _confirm(
-        'Confirm local capture',
-        '${saved.preparation.receipt['event_title']}\n'
-            '$organization\n'
-            '${checkpoint.label} (${checkpoint.direction})\n'
-            'Student ID: ${maskStudentId(pending.studentId)}\n'
-            'Save locally only. The server has not verified this evidence.',
-        'Save locally',
-      )) {
-        return;
-      }
-      final claim = await controller.confirm(pending);
-      final clock = claim.parameters['p_clock'] as Map;
-      if (_current(epoch)) {
-        setState(
-          () => _message = clock['anomaly'] == 'none'
-              ? 'Scan saved on this device. Sync after collection closes.'
-              : 'Saved locally with uncertain timing. No attendance decision.',
-        );
-      }
     } finally {
+      activePending = null;
       controller.cancelQr();
     }
+  }
+
+  Widget _statePill(String state) {
+    return switch (state) {
+      'OPEN' => const DashStatusPill(
+        status: DashStatus.success,
+        icon: Icons.radio_button_checked_rounded,
+        label: 'Open',
+      ),
+      'SYNCING' => const DashStatusPill(
+        status: DashStatus.info,
+        icon: Icons.cloud_upload_outlined,
+        label: 'Sync open',
+      ),
+      'FINALIZED' => const DashStatusPill(
+        status: DashStatus.neutral,
+        icon: Icons.verified_outlined,
+        label: 'Finalized',
+      ),
+      _ => const DashStatusPill(
+        status: DashStatus.neutral,
+        icon: Icons.edit_calendar_outlined,
+        label: 'Draft',
+      ),
+    };
+  }
+
+  DashNotice _statusGuidanceNotice({
+    required V2SavedPreparation saved,
+    required V2Counts counts,
+    required V2Status? currentStatus,
+    required bool completionEligible,
+  }) {
+    if (currentStatus?.state == 'FINALIZED') {
+      return const DashNotice(
+        status: DashStatus.neutral,
+        icon: Icons.verified_outlined,
+        title: 'Event finalized',
+        message:
+            'No new uploads or declarations are accepted. Retained unresolved '
+            'evidence stays preserved for support.',
+      );
+    }
+    if (saved.disposition == 'completed') {
+      return const DashNotice(
+        status: DashStatus.success,
+        icon: Icons.task_alt_rounded,
+        title: 'Preparation accounted as completed',
+        message:
+            'This preparation is accounted as completed. Other preparations '
+            'and final attendance are decided separately by your Head.',
+      );
+    }
+    if (saved.disposition != null) {
+      return const DashNotice(
+        status: DashStatus.warning,
+        icon: Icons.info_outline_rounded,
+        title: 'Terminal accounting recorded',
+        message:
+            'This preparation has terminal accounting. Retain local evidence '
+            'and contact the owning event Head or support.',
+      );
+    }
+    if (counts.blocked > 0) {
+      return DashNotice(
+        status: DashStatus.error,
+        icon: Icons.gpp_bad_outlined,
+        title: 'Blocked evidence retained',
+        message:
+            '${counts.blocked} ${counts.blocked == 1 ? "scan is" : "scans are"} '
+            'blocked by a server conflict. Do not create replacement scans; '
+            'share the Preparation ID below with support.',
+      );
+    }
+    if (counts.unresolved == 0 &&
+        currentStatus?.state == 'SYNCING' &&
+        currentStatus?.disposition == null &&
+        currentStatus?.count != counts.submitted) {
+      return const DashNotice(
+        status: DashStatus.error,
+        icon: Icons.sync_problem_rounded,
+        title: 'Completion paused',
+        message:
+            'Local acknowledgements and server counts differ. Contact the '
+            'owning event Head or support.',
+      );
+    }
+    if (saved.intent != null && saved.completionReceipt == null) {
+      return DashNotice(
+        status: DashStatus.warning,
+        icon: Icons.pending_actions_rounded,
+        title: 'Completion declaration unconfirmed',
+        message:
+            'Original completion receipt is not saved (${saved.intent} '
+            '${saved.intent == 1 ? "scan" : "scans"}). The server may already '
+            'have recorded it. Check status or retry the original count.',
+      );
+    }
+    if (currentStatus?.state == 'OPEN' || currentStatus?.state == 'DRAFT') {
+      return const DashNotice(
+        status: DashStatus.info,
+        icon: Icons.hourglass_bottom_rounded,
+        title: 'Collection still open on server',
+        message:
+            'Wait for the event Head to close collection before syncing. '
+            'Reconnecting alone does not enable new uploads or completion.',
+      );
+    }
+    if (currentStatus?.sealed == true) {
+      return const DashNotice(
+        status: DashStatus.warning,
+        icon: Icons.lock_clock_outlined,
+        title: 'Uploads are sealed',
+        message:
+            'New uploads are sealed. Completion may still be declared if all '
+            'original scans are acknowledged and server counts agree.',
+      );
+    }
+    if (currentStatus?.permitsNewUpload == true) {
+      return DashNotice(
+        status: DashStatus.info,
+        icon: Icons.cloud_upload_outlined,
+        title: 'Sync open on server',
+        message: completionEligible
+            ? 'All local scans are acknowledged by the server. You can declare '
+                  'completion for this preparation; your Head still reconciles '
+                  'and finalizes attendance.'
+            : 'Last check: SYNCING, uploads open. Sync explicitly; the server '
+                  'rechecks eligibility and deadline. Check status again before '
+                  'completing.',
+      );
+    }
+    return const DashNotice(
+      status: DashStatus.neutral,
+      icon: Icons.help_outline_rounded,
+      title: 'Server status not checked yet',
+      message:
+          'Current eligibility is unknown. Stop collecting and check server '
+          'status before uploading or declaring completion.',
+    );
+  }
+
+  Widget _buildDetailBeforePrep(
+    BuildContext context,
+    V2AssignedEvent detail,
+    V2Status? detailStatus,
+  ) {
+    final theme = Theme.of(context);
+    final effectiveState = detailStatus?.state ?? detail.state;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(DashSpace.lg),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: DashSpace.sm,
+                  runSpacing: DashSpace.xs,
+                  children: [
+                    _statePill(effectiveState),
+                    if (detail.canPrepare)
+                      const DashStatusPill(
+                        status: DashStatus.warning,
+                        icon: Icons.download_for_offline_outlined,
+                        label: 'Needs prep',
+                      ),
+                  ],
+                ),
+                const SizedBox(height: DashSpace.md),
+                Text(
+                  detail.title,
+                  style: theme.textTheme.titleLarge,
+                  softWrap: true,
+                ),
+                const SizedBox(height: DashSpace.sm),
+                Text(
+                  organizationLabel(detail.organizationId, _organizationNames),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  softWrap: true,
+                ),
+                const SizedBox(height: DashSpace.xs),
+                Text(
+                  manilaWindow(detail.starts, detail.ends),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (effectiveState == 'DRAFT') ...[
+          const SizedBox(height: DashSpace.md),
+          const DashNotice(
+            status: DashStatus.info,
+            icon: Icons.info_outline_rounded,
+            title: 'Event is still in Draft',
+            message:
+                'Preparing saves the event context ahead of time, but does not '
+                'open attendance. Backend validates actual opening and timing.',
+          ),
+        ],
+        if ((detail.checkpoints ?? []).isNotEmpty) ...[
+          const SizedBox(height: DashSpace.lg),
+          const DashSectionHeader(
+            title: 'Checkpoints',
+            trailing: 'Advisory windows',
+          ),
+          const SizedBox(height: DashSpace.sm),
+          for (final cp in detail.checkpoints!)
+            Padding(
+              padding: const EdgeInsets.only(bottom: DashSpace.sm),
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(DashSpace.lg),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: DashSpace.sm,
+                        runSpacing: DashSpace.xs,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            cp.label,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          DashDirectionBadge(direction: cp.direction),
+                        ],
+                      ),
+                      const SizedBox(height: DashSpace.xs),
+                      Text(
+                        manilaWindow(cp.opens, cp.closes),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+        const SizedBox(height: DashSpace.lg),
+        if (controller.canPrepare)
+          FilledButton.icon(
+            onPressed: _busy ? null : _prepare,
+            icon: const Icon(Icons.download_for_offline_outlined),
+            label: Text(
+              detail.preparationExists
+                  ? 'Recover original preparation receipt'
+                  : 'Prepare offline',
+            ),
+          )
+        else if (detail.preparationExists)
+          const DashNotice(
+            status: DashStatus.error,
+            icon: Icons.error_outline_rounded,
+            title: 'Original local preparation unavailable',
+            message:
+                'Contact support; do not prepare a replacement for this event.',
+          )
+        else
+          const DashNotice(
+            status: DashStatus.neutral,
+            icon: Icons.block_rounded,
+            title: 'Preparation unavailable',
+            message: 'Preparation is not currently available for this event.',
+          ),
+      ],
+    );
+  }
+
+  Widget _buildSavedPreparationPanel({
+    required BuildContext context,
+    required V2SavedPreparation saved,
+    required V2Counts counts,
+    required bool collecting,
+    required V2Status? currentStatus,
+    required bool newUploadEligible,
+    required bool hasAttempted,
+    required bool completionEligible,
+  }) {
+    final theme = Theme.of(context);
+    final title = saved.preparation.receipt['event_title'] as String;
+    final orgName = organizationLabel(
+      saved.scope.organizationId,
+      _organizationNames,
+    );
+
+    final statusPill = collecting
+        ? const DashStatusPill(
+            status: DashStatus.warning,
+            icon: Icons.qr_code_scanner_rounded,
+            label: 'Collecting locally',
+          )
+        : saved.disposition == 'completed'
+        ? const DashStatusPill(
+            status: DashStatus.success,
+            icon: Icons.task_alt_rounded,
+            label: 'Completed',
+          )
+        : counts.blocked > 0
+        ? const DashStatusPill(
+            status: DashStatus.error,
+            icon: Icons.gpp_bad_outlined,
+            label: 'Blocked',
+          )
+        : currentStatus?.state == 'SYNCING'
+        ? const DashStatusPill(
+            status: DashStatus.info,
+            icon: Icons.cloud_upload_outlined,
+            label: 'Sync open',
+          )
+        : saved.canCapture
+        ? const DashStatusPill(
+            status: DashStatus.success,
+            icon: Icons.offline_pin_outlined,
+            label: 'Ready offline',
+          )
+        : const DashStatusPill(
+            status: DashStatus.neutral,
+            icon: Icons.lock_outline_rounded,
+            label: 'Capture closed',
+          );
+
+    final checkStatusAction = OutlinedButton.icon(
+      onPressed: _busy
+          ? null
+          : () => _run('Status check', (epoch) async {
+              final status = await controller.checkStatus();
+              if (_current(epoch)) {
+                setState(() {
+                  _verifiedStatus = status;
+                  _verifiedPreparationId = controller.selected?.preparation.id;
+                  _message = null;
+                });
+              }
+            }),
+      icon: const Icon(Icons.sync_rounded, size: 18),
+      label: const Text('Check server status'),
+    );
+
+    final syncLabel = hasAttempted && !newUploadEligible
+        ? 'Recover original attempted uploads'
+        : counts.queued > 0
+        ? 'Sync ${counts.queued} queued ${counts.queued == 1 ? "scan" : "scans"}'
+        : 'Synchronize preparation';
+
+    Future<void> triggerSync() => _run(
+      'Synchronization',
+      (_) => controller.sync(recoveryOnly: !newUploadEligible),
+    );
+
+    Future<void> triggerComplete() => _run('Completion', (epoch) async {
+      final count = counts.submitted;
+      final acknowledged = count == 1
+          ? '1 scan has been acknowledged by the server.'
+          : '$count scans have been acknowledged by the server.';
+      final countLabel = '$count ${count == 1 ? "scan" : "scans"}';
+      final intent = saved.intent;
+      final retryNotice = intent == null
+          ? ''
+          : 'Retry the original saved declaration of '
+                '$intent ${intent == 1 ? "scan" : "scans"}. ';
+      if (await _confirm(
+        'Complete preparation?',
+        '$title\n'
+            'Preparation: ${saved.preparation.id}\n'
+            '$acknowledged '
+            '$retryNotice'
+            'Completing this preparation permanently ends '
+            'collection for it. The Head still needs to '
+            'reconcile and finalize attendance.',
+        intent == null
+            ? 'Complete with $countLabel'
+            : 'Retry declaration ($countLabel)',
+      )) {
+        if (!_current(epoch)) return;
+        await controller.complete(count);
+        if (_current(epoch)) {
+          setState(() {
+            _messageStatus = DashStatus.success;
+            _message =
+                'Preparation completed ($countLabel acknowledged). '
+                'Final attendance is determined by your Head.';
+          });
+        }
+      }
+    });
+
+    final completeLabel =
+        saved.intent == null || saved.completionReceipt != null
+        ? 'Complete preparation'
+        : 'Retry saved declaration';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Event header & live tabular metric strip
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(DashSpace.lg),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: DashSpace.sm,
+                  runSpacing: DashSpace.xs,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    statusPill,
+                    if (currentStatus != null)
+                      _statePill(currentStatus.state)
+                    else if (_detail != null)
+                      _statePill(_detail!.state),
+                  ],
+                ),
+                const SizedBox(height: DashSpace.md),
+                Text(title, style: theme.textTheme.titleLarge, softWrap: true),
+                const SizedBox(height: DashSpace.xs),
+                Text(
+                  orgName,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  softWrap: true,
+                ),
+                if (currentStatus != null) ...[
+                  const SizedBox(height: DashSpace.sm),
+                  Text(
+                    'Server acknowledged: ${currentStatus.count} · '
+                    '${currentStatus.sealed ? "Uploads sealed" : "Uploads open"}'
+                    '${currentStatus.deadline != null ? "\nSync deadline: ${manilaTime(offlineInstant(currentStatus.deadline))}" : ""}',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: DashSpace.lg),
+                Semantics(
+                  liveRegion: true,
+                  label:
+                      'Queued locally: ${counts.queued}, '
+                      'Upload unconfirmed: ${counts.attempted}, '
+                      'Submitted for review: ${counts.submitted}, '
+                      'Blocked: ${counts.blocked}',
+                  child: DashMetricStrip(
+                    items: [
+                      DashMetricItem(
+                        label: 'Queued',
+                        count: counts.queued,
+                        status: DashStatus.warning,
+                      ),
+                      DashMetricItem(
+                        label: 'Retry',
+                        count: counts.attempted,
+                        status: DashStatus.warning,
+                      ),
+                      DashMetricItem(
+                        label: 'Submitted',
+                        count: counts.submitted,
+                        status: DashStatus.success,
+                      ),
+                      DashMetricItem(
+                        label: 'Blocked',
+                        count: counts.blocked,
+                        status: DashStatus.error,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: DashSpace.sm),
+                Text(
+                  'Queued = local only · Submitted = acknowledged for review, '
+                  'not finalized attendance.',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: DashSpace.lg),
+
+        // Active collection panel OR idle operational actions
+        if (collecting) ...[
+          const DashSectionHeader(
+            title: 'Select checkpoint',
+            trailing: 'Advisory windows',
+          ),
+          const SizedBox(height: DashSpace.sm),
+          for (final cp in saved.preparation.checkpoints)
+            Padding(
+              padding: const EdgeInsets.only(bottom: DashSpace.sm),
+              child: DashCheckpointCard(
+                label: cp.label,
+                direction: cp.direction,
+                windowLabel: manilaWindow(cp.opens, cp.closes),
+                selected: controller.selectedCheckpoint == cp.id,
+                onTap: _busy
+                    ? null
+                    : () => setState(() => controller.selectCheckpoint(cp.id)),
+              ),
+            ),
+          const SizedBox(height: DashSpace.sm),
+          DashNotice(
+            status: DashStatus.info,
+            icon: Icons.offline_pin_outlined,
+            title: 'Local capture mode',
+            message: currentStatus == null
+                ? 'Server status unknown. Scans save encrypted on this device. '
+                      'Stop collecting and check status before syncing.'
+                : 'Last checked state: ${currentStatus.state}. Scans save '
+                      'locally only; stop collecting and check status before sync.',
+          ),
+          const SizedBox(height: DashSpace.lg),
+          FilledButton.icon(
+            onPressed: _busy || controller.selectedCheckpoint == null
+                ? null
+                : () => _run('Local capture', _openContinuousScanner),
+            style: FilledButton.styleFrom(minimumSize: const Size(48, 52)),
+            icon: const Icon(Icons.qr_code_scanner_rounded),
+            label: Text(
+              controller.selectedCheckpoint == null
+                  ? 'Select a checkpoint to scan'
+                  : 'Scan QR',
+            ),
+          ),
+          const SizedBox(height: DashSpace.sm),
+          OutlinedButton.icon(
+            onPressed: _busy
+                ? null
+                : () => setState(() {
+                    controller.stop();
+                    _message = null;
+                  }),
+            icon: const Icon(Icons.stop_circle_outlined),
+            label: const Text('Stop collecting'),
+          ),
+          if (_message != null) ...[
+            const SizedBox(height: DashSpace.md),
+            Semantics(
+              liveRegion: true,
+              child: DashNotice(
+                status: _messageStatus,
+                icon: _messageStatus == DashStatus.error
+                    ? Icons.error_outline_rounded
+                    : _messageStatus == DashStatus.warning
+                    ? Icons.warning_amber_rounded
+                    : Icons.check_circle_outline_rounded,
+                title: 'Last scan',
+                message: _message!,
+              ),
+            ),
+          ],
+        ] else ...[
+          if (hasAttempted) ...[
+            DashNotice(
+              status: DashStatus.warning,
+              icon: Icons.sync_problem_rounded,
+              title: 'Upload acknowledgement unconfirmed',
+              message:
+                  'Original upload acknowledgement is unconfirmed: '
+                  '${counts.attempted} '
+                  '${counts.attempted == 1 ? "scan" : "scans"}. '
+                  'The server may already have received this evidence. '
+                  'Retry the same saved evidence; never replace it.',
+            ),
+            const SizedBox(height: DashSpace.md),
+          ],
+          _statusGuidanceNotice(
+            saved: saved,
+            counts: counts,
+            currentStatus: currentStatus,
+            completionEligible: completionEligible,
+          ),
+          if (_message != null) ...[
+            const SizedBox(height: DashSpace.md),
+            Semantics(
+              liveRegion: true,
+              child: DashNotice(
+                status: _messageStatus,
+                icon: _messageStatus == DashStatus.error
+                    ? Icons.error_outline_rounded
+                    : _messageStatus == DashStatus.warning
+                    ? Icons.warning_amber_rounded
+                    : Icons.check_circle_outline_rounded,
+                title: _messageStatus == DashStatus.error
+                    ? 'Action required'
+                    : 'Update',
+                message: _message!,
+              ),
+            ),
+          ],
+          const SizedBox(height: DashSpace.lg),
+          // Prioritized primary action + secondary actions
+          if (hasAttempted && !newUploadEligible) ...[
+            FilledButton.icon(
+              key: const Key('v2-sync-action'),
+              onPressed: _busy ? null : triggerSync,
+              icon: const Icon(Icons.restore_rounded),
+              label: Text(syncLabel),
+            ),
+            const SizedBox(height: DashSpace.sm),
+            checkStatusAction,
+          ] else if (newUploadEligible) ...[
+            FilledButton.icon(
+              key: const Key('v2-sync-action'),
+              onPressed: _busy ? null : triggerSync,
+              icon: const Icon(Icons.cloud_upload_outlined),
+              label: Text(syncLabel),
+            ),
+            const SizedBox(height: DashSpace.sm),
+            checkStatusAction,
+            const SizedBox(height: DashSpace.sm),
+            OutlinedButton.icon(
+              key: const Key('v2-complete-action'),
+              onPressed: _busy || !completionEligible ? null : triggerComplete,
+              icon: const Icon(Icons.task_alt_rounded, size: 18),
+              label: Text(completeLabel),
+            ),
+            if (!completionEligible) ...[
+              const SizedBox(height: DashSpace.xs),
+              Text(
+                'Sync all queued scans before declaring completion.',
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+          ] else if (completionEligible) ...[
+            FilledButton.icon(
+              key: const Key('v2-complete-action'),
+              onPressed: _busy ? null : triggerComplete,
+              icon: const Icon(Icons.task_alt_rounded),
+              label: Text(completeLabel),
+            ),
+            const SizedBox(height: DashSpace.sm),
+            checkStatusAction,
+            if (controller.canResume) ...[
+              const SizedBox(height: DashSpace.sm),
+              OutlinedButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () => _run('Local recovery', (_) => controller.resume()),
+                icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                label: const Text('Resume local collection'),
+              ),
+            ],
+          ] else ...[
+            if (controller.canResume) ...[
+              FilledButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () => _run('Local recovery', (_) {
+                        controller.resume();
+                        final cps = saved.preparation.checkpoints;
+                        if (cps.length == 1) {
+                          controller.selectCheckpoint(cps.first.id);
+                        }
+                      }),
+                icon: const Icon(Icons.qr_code_scanner_rounded),
+                label: const Text('Resume local collection'),
+              ),
+              const SizedBox(height: DashSpace.sm),
+            ],
+            checkStatusAction,
+            const SizedBox(height: DashSpace.sm),
+            OutlinedButton.icon(
+              key: const Key('v2-sync-action'),
+              onPressed: null,
+              icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+              label: Text(syncLabel),
+            ),
+            const SizedBox(height: DashSpace.sm),
+            OutlinedButton.icon(
+              key: const Key('v2-complete-action'),
+              onPressed: null,
+              icon: const Icon(Icons.task_alt_rounded, size: 18),
+              label: Text(completeLabel),
+            ),
+          ],
+        ],
+        const SizedBox(height: DashSpace.lg),
+        DashTechnicalDisclosure(
+          initiallyExpanded: counts.blocked > 0,
+          rows: [
+            (
+              label: 'Preparation ID',
+              value: saved.preparation.id,
+              copyable: true,
+            ),
+            (
+              label: 'State at issuance (historical)',
+              value: '${saved.preparation.receipt['prepared_event_state']}',
+              copyable: false,
+            ),
+            (
+              label: 'Retained accounting',
+              value: saved.disposition ?? 'Not declared',
+              copyable: false,
+            ),
+            if (saved.intent != null)
+              (
+                label: 'Saved completion declaration',
+                value: '${saved.intent} acknowledged',
+                copyable: false,
+              ),
+            (
+              label: 'Device unresolved claims',
+              value:
+                  '${controller.installationUnresolved} / 2,400 (development limit)',
+              copyable: false,
+            ),
+          ],
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     if (!controller.accountAvailable) {
       return const Scaffold(
-        body: Center(child: Text('Original Staff session unavailable.')),
+        body: Center(
+          child: Padding(
+            padding: EdgeInsets.all(DashSpace.xxl),
+            child: DashStateCard(
+              icon: Icons.person_off_outlined,
+              status: DashStatus.warning,
+              title: 'Original Staff session unavailable.',
+              message:
+                  'Sign back in with the original account to review retained '
+                  'local evidence.',
+            ),
+          ),
+        ),
       );
     }
+
     try {
       final saved = controller.selected;
       final counts = controller.counts;
       final collecting = controller.collecting;
-      final visibleEvents = _events.where(
-        (event) =>
-            widget.organizationId == null ||
-            event.organizationId == widget.organizationId,
-      );
+      final visibleEvents = _events
+          .where(
+            (event) =>
+                widget.organizationId == null ||
+                event.organizationId == widget.organizationId,
+          )
+          .toList();
       final organizations = visibleEvents.map((e) => e.organizationId).toSet();
       final currentStatus =
           saved != null && _verifiedPreparationId == saved.preparation.id
@@ -471,19 +1311,23 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
           widget.organizationId ??
           detail?.organizationId ??
           saved?.scope.organizationId;
-      final preparations = collecting
+      final preparations = collecting || widget.focusedMode
           ? const <V2SavedPreparation>[]
           : controller.savedPreparations;
-      final localPreparations = preparations.where(
-        (p) =>
-            focusOrganization == null ||
-            p.scope.organizationId == focusOrganization,
-      );
-      final otherPreparations = preparations.where(
-        (p) =>
-            focusOrganization != null &&
-            p.scope.organizationId != focusOrganization,
-      );
+      final localPreparations = preparations
+          .where(
+            (p) =>
+                focusOrganization == null ||
+                p.scope.organizationId == focusOrganization,
+          )
+          .toList();
+      final otherPreparations = preparations
+          .where(
+            (p) =>
+                focusOrganization != null &&
+                p.scope.organizationId != focusOrganization,
+          )
+          .toList();
       final detailStatus =
           detail != null &&
               saved != null &&
@@ -507,6 +1351,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
               (currentStatus?.state == 'SYNCING' &&
                   currentStatus?.disposition == null &&
                   currentStatus?.count == counts.submitted));
+
       return PopScope<bool>(
         canPop: _leaving || (!collecting && !_busy),
         onPopInvokedWithResult: (didPop, _) {
@@ -522,425 +1367,226 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
           }
         },
         child: Scaffold(
-          appBar: AppBar(title: const Text('Offline attendance')),
-          body: ListView(
-            controller: _taskScroll,
-            padding: const EdgeInsets.all(16),
+          appBar: AppBar(
+            title: Text(
+              widget.focusedMode ? 'Event Operations' : 'Offline attendance',
+            ),
+            actions: [
+              if (!collecting && !widget.focusedMode)
+                IconButton(
+                  tooltip: 'Refresh assignments',
+                  onPressed: _busy || _loading ? null : () => _refresh(),
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+            ],
+          ),
+          body: Column(
             children: [
-              const Text(developmentOnlyMessage),
-              const Text(
-                'Staff: collect → Head: close collection → Staff: sync and '
-                'complete → Head: seal, reconcile and finalize.',
-              ),
-              if (!collecting && _detail != null) ...[
-                if (saved == null) ...[
-                  Text(
-                    _detail!.title,
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  Text(
-                    organizationLabel(
-                      _detail!.organizationId,
-                      _organizationNames,
+              const DashAlphaStrip(),
+              if (_busy || _loading) const LinearProgressIndicator(),
+              Expanded(
+                child: SafeArea(
+                  top: false,
+                  child: ListView(
+                    controller: _taskScroll,
+                    padding: const EdgeInsets.fromLTRB(
+                      DashSpace.lg,
+                      DashSpace.lg,
+                      DashSpace.lg,
+                      DashSpace.xxl,
                     ),
-                  ),
-                  Text(
-                    '${manilaTime(_detail!.starts)} – '
-                    '${manilaTime(_detail!.ends)}',
-                  ),
-                ],
-                Text(
-                  detailStatus == null
-                      ? 'Last assignment detail state: ${_detail!.state}'
-                      : 'Latest checked preparation state: ${detailStatus.state}',
-                ),
-                if ((detailStatus?.state ?? _detail!.state) == 'DRAFT')
-                  const Text(
-                    'DRAFT is not an open event. Local evidence does not open '
-                    'attendance; Backend validates actual opening and timing.',
-                  ),
-                if (saved == null)
-                  for (final checkpoint in _detail!.checkpoints ?? [])
-                    Text(
-                      '${checkpoint.label} (${checkpoint.direction})\n'
-                      '${manilaTime(checkpoint.opens)} – '
-                      '${manilaTime(checkpoint.closes)}',
-                    ),
-              ],
-              if (saved == null || counts == null) ...[
-                if (_detail != null && controller.canPrepare)
-                  FilledButton(
-                    onPressed: _busy ? null : _prepare,
-                    child: Text(
-                      _detail!.preparationExists
-                          ? 'Recover original preparation receipt'
-                          : 'Prepare online',
-                    ),
-                  )
-                else if (_detail?.preparationExists == true)
-                  const Text(
-                    'Original local preparation unavailable. Contact support; '
-                    'do not prepare a replacement.',
-                  )
-                else if (_detail != null)
-                  const Text('Preparation is not currently available.'),
-              ] else ...[
-                Text(
-                  saved.preparation.receipt['event_title'] as String,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                Text(
-                  organizationLabel(
-                    saved.scope.organizationId,
-                    _organizationNames,
-                  ),
-                ),
-                const Text(
-                  'Local collection is unverified; the device cannot open an '
-                  'event or determine official attendance.',
-                ),
-                if (!collecting)
-                  FilledButton(
-                    onPressed: _busy || !controller.canResume
-                        ? null
-                        : () => _run(
-                            'Local recovery',
-                            (_) => controller.resume(),
-                          ),
-                    child: const Text('Resume local collection'),
-                  ),
-                if (collecting) ...[
-                  DropdownButton<String>(
-                    isExpanded: true,
-                    hint: const Text('Select checkpoint'),
-                    value: controller.selectedCheckpoint,
-                    items: [
-                      for (final c in saved.preparation.checkpoints)
-                        DropdownMenuItem(
-                          value: c.id,
-                          child: Text('${c.label} (${c.direction})'),
+                    children: [
+                      if (!collecting && detail != null && saved == null) ...[
+                        _buildDetailBeforePrep(context, detail, detailStatus),
+                        const SizedBox(height: DashSpace.xl),
+                      ],
+                      if (saved != null && counts != null) ...[
+                        _buildSavedPreparationPanel(
+                          context: context,
+                          saved: saved,
+                          counts: counts,
+                          collecting: collecting,
+                          currentStatus: currentStatus,
+                          newUploadEligible: newUploadEligible,
+                          hasAttempted: hasAttempted,
+                          completionEligible: completionEligible,
                         ),
-                    ],
-                    onChanged: _busy
-                        ? null
-                        : (id) {
-                            if (id != null) {
-                              setState(() => controller.selectCheckpoint(id));
-                            }
-                          },
-                  ),
-                  for (final checkpoint in saved.preparation.checkpoints)
-                    if (checkpoint.id == controller.selectedCheckpoint)
-                      Text(
-                        'Planned window: ${manilaTime(checkpoint.opens)} – '
-                        '${manilaTime(checkpoint.closes)}. Advisory only.',
-                      ),
-                  Text(
-                    currentStatus == null
-                        ? 'Server status unknown. Scans save locally. Stop '
-                              'collecting and check status before sync.'
-                        : currentStatus.state == 'DRAFT' ||
-                              currentStatus.state == 'OPEN'
-                        ? 'Last check: ${currentStatus.state}. Scans save '
-                              'locally. Head must close collection before '
-                              'sync; stop and check status.'
-                        : 'Last check: ${currentStatus.state}. Scans save '
-                              'locally; stop and check status before sync.',
-                  ),
-                  FilledButton(
-                    onPressed: _busy || controller.selectedCheckpoint == null
-                        ? null
-                        : () => _run('Local capture', _scan),
-                    child: const Text('Scan QR'),
-                  ),
-                  OutlinedButton(
-                    onPressed: () => setState(() {
-                      controller.stop();
-                      _message = null;
-                    }),
-                    child: const Text('Stop collecting'),
-                  ),
-                ],
-                if (collecting && _message != null)
-                  Semantics(liveRegion: true, child: Text(_message!)),
-                if (currentStatus != null && detailStatus == null)
-                  Text(
-                    'Latest checked preparation state: ${currentStatus.state}',
-                  ),
-                if (currentStatus == null)
-                  const Text('Server status not checked for this selection.')
-                else ...[
-                  Text(
-                    'Server durable claims: ${currentStatus.count}; '
-                    '${currentStatus.sealed ? "sealed" : "not sealed"}',
-                  ),
-                  if (currentStatus.deadline != null)
-                    Text(
-                      'Last reported sync deadline: '
-                      '${manilaTime(offlineInstant(currentStatus.deadline))}',
-                    ),
-                ],
-                Text(
-                  'State at issuance: '
-                  '${saved.preparation.receipt['prepared_event_state']} '
-                  '(historical, not current authority).',
-                ),
-                Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    'Queued locally: ${counts.queued} (not uploaded)\n'
-                    'Attempted, acknowledgement unconfirmed: ${counts.attempted}\n'
-                    'Submitted, acknowledgement saved: ${counts.submitted} (for review)\n'
-                    'Blocked, evidence retained: ${counts.blocked}',
-                  ),
-                ),
-                Text(
-                  'Retained accounting: ${saved.disposition ?? "not declared"}',
-                ),
-                if (!saved.canCapture)
-                  const Text(
-                    'Capture is closed for this saved preparation. '
-                    'Check server status; contact the owning event Head or '
-                    'support if recovery is restricted.',
-                  ),
-                if (counts.unresolved > 0)
-                  const Text(
-                    'Original unresolved evidence remains saved. '
-                    'Do not create replacement scans.',
-                  ),
-                if (currentStatus?.state == 'FINALIZED')
-                  const Text(
-                    'Event finalized. No new uploads or declarations. '
-                    'Retain unresolved evidence for recovery or support.',
-                  )
-                else if (saved.disposition == 'completed')
-                  const Text(
-                    'This preparation is accounted as completed. Other '
-                    'preparations and final attendance are separate.',
-                  )
-                else if (saved.disposition != null)
-                  const Text(
-                    'This preparation has terminal accounting. Retain '
-                    'evidence and contact the owning event Head or support.',
-                  )
-                else if (currentStatus?.state == 'OPEN' ||
-                    currentStatus?.state == 'DRAFT')
-                  const Text(
-                    'Wait for the event Head to close collection. '
-                    'Reconnecting alone does not enable new uploads or '
-                    'completion. Stop collecting and check server status.',
-                  )
-                else if (currentStatus?.sealed == true)
-                  const Text(
-                    'Uploads are sealed. Completion may still be declared '
-                    'if all original claims are acknowledged and counts agree.',
-                  )
-                else if (currentStatus?.permitsNewUpload == true)
-                  const Text(
-                    'Last check: SYNCING, uploads not sealed. Sync explicitly; '
-                    'the server rechecks eligibility and deadline. '
-                    'Check status again before completing.',
-                  )
-                else
-                  const Text(
-                    'Current eligibility is unknown. Stop collecting and '
-                    'check server status before new uploads or completion.',
-                  ),
-                if (counts.queued > 0 && !newUploadEligible)
-                  const Text('New uploads paused. Queued evidence retained.'),
-                if (counts.unresolved == 0 &&
-                    currentStatus?.state == 'SYNCING' &&
-                    currentStatus?.disposition == null &&
-                    currentStatus?.count != counts.submitted)
-                  const Text(
-                    'Completion paused: local acknowledgements and server '
-                    'counts differ. Contact the owning event Head or support.',
-                  ),
-                if (completionEligible && saved.intent == null)
-                  const Text(
-                    'Declare completion for this preparation only. '
-                    'The Head still needs to reconcile and finalize.',
-                  ),
-                if (hasAttempted && !newUploadEligible)
-                  const Text(
-                    'Original attempted uploads may be recovered using their '
-                    'saved immutable payloads; queued uploads remain paused.',
-                  ),
-                if (saved.intent != null)
-                  Text('Retained completion count: ${saved.intent}'),
-                if (saved.intent != null && saved.completionReceipt == null)
-                  const Text(
-                    'Original completion receipt is not saved. '
-                    'The server may already have recorded it. Check status or '
-                    'retry the original count.',
-                  ),
-                if (!collecting) ...[
-                  OutlinedButton(
-                    onPressed: _busy
-                        ? null
-                        : () => _run('Status check', (epoch) async {
-                            final status = await controller.checkStatus();
-                            if (_current(epoch)) {
-                              setState(() {
-                                _verifiedStatus = status;
-                                _verifiedPreparationId =
-                                    controller.selected?.preparation.id;
-                                _message = null;
-                              });
-                            }
-                          }),
-                    child: const Text('Check server status'),
-                  ),
-                  if (hasAttempted)
-                    Text(
-                      'Original upload acknowledgement is unconfirmed: '
-                      '${counts.attempted} '
-                      '${counts.attempted == 1 ? "scan" : "scans"}. '
-                      'The server may already have received this evidence. '
-                      'Retry the same saved evidence; never replace it.',
-                    ),
-                  FilledButton(
-                    onPressed: _busy || (!newUploadEligible && !hasAttempted)
-                        ? null
-                        : () => _run(
-                            'Synchronization',
-                            (_) => controller.sync(
-                              recoveryOnly: !newUploadEligible,
+                        const SizedBox(height: DashSpace.xl),
+                      ] else if (!collecting && _message != null) ...[
+                        Semantics(
+                          liveRegion: true,
+                          child: DashNotice(
+                            status: _messageStatus,
+                            icon: Icons.error_outline_rounded,
+                            title: 'Notice',
+                            message: _message!,
+                          ),
+                        ),
+                        const SizedBox(height: DashSpace.lg),
+                      ],
+                      if (!collecting && !widget.focusedMode) ...[
+                        const DashSectionHeader(title: 'Assigned events'),
+                        const SizedBox(height: DashSpace.sm),
+                        if (_loading && _events.isEmpty && !_discovered) ...[
+                          const DashSkeletonCard(),
+                          const SizedBox(height: DashSpace.md),
+                        ],
+                        if (_discoveryError != null) ...[
+                          DashNotice(
+                            status: DashStatus.warning,
+                            icon: Icons.cloud_off_rounded,
+                            title: 'Assignment discovery unavailable',
+                            message: _discoveryError!,
+                            action: OutlinedButton.icon(
+                              onPressed: _busy || _loading
+                                  ? null
+                                  : () => _refresh(),
+                              icon: const Icon(Icons.refresh_rounded, size: 18),
+                              label: const Text('Retry'),
                             ),
                           ),
-                    child: Text(
-                      hasAttempted && !newUploadEligible
-                          ? 'Recover original attempted uploads'
-                          : 'Synchronize selected preparation',
-                    ),
-                  ),
-                  FilledButton(
-                    onPressed: _busy || !completionEligible
-                        ? null
-                        : () => _run('Completion', (epoch) async {
-                            final count = counts.submitted;
-                            final acknowledged = count == 1
-                                ? '1 scan has been acknowledged by the server.'
-                                : '$count scans have been acknowledged by the server.';
-                            final countLabel =
-                                '$count ${count == 1 ? "scan" : "scans"}';
-                            final intent = saved.intent;
-                            final retryNotice = intent == null
-                                ? ''
-                                : 'Retry the original saved declaration of '
-                                      '$intent ${intent == 1 ? "scan" : "scans"}. ';
-                            if (await _confirm(
-                              'Complete preparation?',
-                              '${saved.preparation.receipt['event_title']}\n'
-                                  'Preparation: ${saved.preparation.id}\n'
-                                  '$acknowledged '
-                                  '$retryNotice'
-                                  'Completing this preparation permanently ends '
-                                  'collection for it. The Head still needs to '
-                                  'reconcile and finalize attendance.',
-                              intent == null
-                                  ? 'Complete with $countLabel'
-                                  : 'Retry declaration ($countLabel)',
-                            )) {
-                              if (!_current(epoch)) return;
-                              await controller.complete(count);
-                            }
-                          }),
-                    child: Text(
-                      saved.intent == null || saved.completionReceipt != null
-                          ? 'Complete preparation'
-                          : 'Retry saved declaration',
-                    ),
-                  ),
-                ],
-              ],
-              if (_busy) const LinearProgressIndicator(),
-              if (!collecting && _message != null)
-                Semantics(liveRegion: true, child: Text(_message!)),
-              if (!collecting) ...[
-                const SizedBox(height: 16),
-                Text(
-                  'Assigned events',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                OutlinedButton(
-                  onPressed: _busy || _loading ? null : _refresh,
-                  child: const Text('Refresh assignments'),
-                ),
-                if (_loading) const LinearProgressIndicator(),
-                if (_discoveryError != null) Text(_discoveryError!),
-                if (!_loading && !_discovered && _discoveryError == null)
-                  const Text(
-                    'Connect to the internet and tap Refresh assignments.',
-                  ),
-                if (_discovered && visibleEvents.isEmpty)
-                  Text(
-                    widget.organizationId == null
-                        ? 'No offline-ready events are assigned to you. Ask your organizer to check your assignment.'
-                        : 'No offline-ready events are assigned to you in this organization.',
-                  ),
-                for (final organization in organizations) ...[
-                  Text(organizationLabel(organization, _organizationNames)),
-                  for (final event in visibleEvents)
-                    if (event.organizationId == organization)
-                      Card(
-                        child: ListTile(
-                          title: Text(event.title),
-                          subtitle: Text(
-                            'Last discovery state: ${event.state}',
+                          const SizedBox(height: DashSpace.md),
+                        ],
+                        if (!_loading &&
+                            !_discovered &&
+                            _discoveryError == null) ...[
+                          DashStateCard(
+                            icon: Icons.wifi_rounded,
+                            useBrandIcon: true,
+                            title: 'Refresh assigned events',
+                            message:
+                                'Connect to the internet and tap Refresh to load '
+                                'assigned events.',
+                            action: OutlinedButton.icon(
+                              onPressed: _busy ? null : () => _refresh(),
+                              icon: const Icon(Icons.refresh_rounded, size: 18),
+                              label: const Text('Refresh assignments'),
+                            ),
                           ),
-                          selected:
-                              detail?.eventId == event.eventId &&
-                              detail?.assignmentId == event.assignmentId,
-                          onTap: _busy ? null : () => _open(event),
-                        ),
-                      ),
-                ],
-                const Text('Saved encrypted preparations — this account only'),
-                for (final group in [localPreparations, otherPreparations])
-                  if (group.isNotEmpty) ...[
-                    if (identical(group, otherPreparations))
-                      const Text('Other organizations — retained recovery')
-                    else if (focusOrganization != null)
-                      const Text('Current organization scope'),
-                    for (final preparation in group)
-                      Card(
-                        child: ListTile(
-                          title: Text(
-                            preparation.preparation.receipt['event_title']
-                                as String,
+                          const SizedBox(height: DashSpace.md),
+                        ],
+                        if (_discovered && visibleEvents.isEmpty) ...[
+                          DashStateCard(
+                            icon: Icons.event_busy_outlined,
+                            title: 'No offline-ready events assigned',
+                            message: widget.organizationId == null
+                                ? 'Ask your organizer to check your assignment.'
+                                : 'No offline-ready events are assigned to you in '
+                                      'this organization.',
                           ),
-                          subtitle: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                organizationLabel(
-                                  preparation.scope.organizationId,
-                                  _organizationNames,
+                          const SizedBox(height: DashSpace.md),
+                        ],
+                        for (final organization in organizations) ...[
+                          for (final event in visibleEvents)
+                            if (event.organizationId == organization)
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  bottom: DashSpace.md,
+                                ),
+                                child: DashEventCard(
+                                  title: event.title,
+                                  organization: organizationLabel(
+                                    event.organizationId,
+                                    _organizationNames,
+                                  ),
+                                  schedule: manilaWindow(
+                                    event.starts,
+                                    event.ends,
+                                  ),
+                                  primaryPill: _statePill(event.state),
+                                  secondaryPill: event.preparationExists
+                                      ? const DashStatusPill(
+                                          status: DashStatus.success,
+                                          icon: Icons.offline_pin_outlined,
+                                          label: 'Prepared',
+                                        )
+                                      : event.canPrepare
+                                      ? const DashStatusPill(
+                                          status: DashStatus.warning,
+                                          icon: Icons
+                                              .download_for_offline_outlined,
+                                          label: 'Needs prep',
+                                        )
+                                      : null,
+                                  highlighted:
+                                      detail?.eventId == event.eventId &&
+                                      detail?.assignmentId ==
+                                          event.assignmentId,
+                                  onTap: _busy ? null : () => _open(event),
                                 ),
                               ),
-                              Text(
-                                preparation.canCapture
-                                    ? 'Original saved scope — local recovery'
-                                    : 'Capture closed — evidence retained',
-                              ),
-                            ],
+                        ],
+                        if (localPreparations.isNotEmpty ||
+                            otherPreparations.isNotEmpty) ...[
+                          const SizedBox(height: DashSpace.md),
+                          const DashSectionHeader(
+                            title: 'Saved preparations on this device',
                           ),
-                          selected:
-                              saved?.preparation.id ==
-                              preparation.preparation.id,
-                          onTap: _busy
-                              ? null
-                              : () => _recover(preparation.preparation.id),
-                        ),
-                      ),
-                  ],
-              ],
-              Text(
-                'Device unresolved claims: ${controller.installationUnresolved} / 2400 '
-                '(development limit)',
+                          const SizedBox(height: DashSpace.sm),
+                          for (final group in [
+                            localPreparations,
+                            otherPreparations,
+                          ])
+                            if (group.isNotEmpty) ...[
+                              if (identical(group, otherPreparations))
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    top: DashSpace.sm,
+                                    bottom: DashSpace.sm,
+                                  ),
+                                  child: Text(
+                                    'Other organizations — retained recovery',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall,
+                                  ),
+                                ),
+                              for (final preparation in group)
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    bottom: DashSpace.sm,
+                                  ),
+                                  child: DashEventCard(
+                                    title:
+                                        preparation
+                                                .preparation
+                                                .receipt['event_title']
+                                            as String,
+                                    organization: organizationLabel(
+                                      preparation.scope.organizationId,
+                                      _organizationNames,
+                                    ),
+                                    schedule: preparation.canCapture
+                                        ? 'Saved locally · Ready for offline scanning'
+                                        : 'Capture closed · Evidence retained',
+                                    primaryPill: preparation.canCapture
+                                        ? const DashStatusPill(
+                                            status: DashStatus.success,
+                                            icon: Icons.offline_pin_outlined,
+                                            label: 'Ready offline',
+                                          )
+                                        : const DashStatusPill(
+                                            status: DashStatus.neutral,
+                                            icon: Icons.lock_outline_rounded,
+                                            label: 'Capture closed',
+                                          ),
+                                    highlighted:
+                                        saved?.preparation.id ==
+                                        preparation.preparation.id,
+                                    onTap: _busy
+                                        ? null
+                                        : () => _recover(
+                                            preparation.preparation.id,
+                                          ),
+                                  ),
+                                ),
+                            ],
+                        ],
+                      ],
+                    ],
+                  ),
+                ),
               ),
-              if (saved != null) Text('Preparation: ${saved.preparation.id}'),
             ],
           ),
         ),
@@ -948,7 +1594,15 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     } catch (_) {
       return const Scaffold(
         body: Center(
-          child: Text('Secure context unavailable. Evidence retained.'),
+          child: Padding(
+            padding: EdgeInsets.all(DashSpace.xxl),
+            child: DashStateCard(
+              icon: Icons.lock_outline_rounded,
+              status: DashStatus.error,
+              title: 'Secure context unavailable.',
+              message: 'Existing local evidence is retained.',
+            ),
+          ),
         ),
       );
     }

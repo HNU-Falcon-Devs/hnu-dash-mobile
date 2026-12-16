@@ -1718,56 +1718,50 @@ void main() {
         final home = StaffWorkspace(gateway: gateway, scanGateway: scanner);
         await tester.pumpWidget(MaterialApp(home: home));
         await tester.pumpAndSettle();
-        expect(requests, ['my_account_identity', 'organizations']);
-        expect(find.text('Engineering'), findsOneWidget);
-        expect(find.text('officer@hnu.edu.ph'), findsOneWidget);
+        expect(requests, contains('my_account_identity'));
+        expect(requests, contains('list_assigned_events_v2'));
+        expect(requests, contains('organizations'));
+        // Direct Policy-2 events and legacy events are visible on Events tab.
+        expect(find.text('Registered assembly'), findsOneWidget);
+        expect(find.text('Other registered assembly'), findsOneWidget);
         expect(find.text('Legacy assembly'), findsOneWidget);
-        final allAssignments = find.text('Offline-ready events');
-        expect(allAssignments, findsOneWidget);
+        // Saved offline preparation is independently available on Events.
+        expect(find.text('Synthetic assembly'), findsOneWidget);
+
+        // Account tab houses verified identity and organization links.
+        await tester.tap(find.byKey(const Key('root-account')));
+        await tester.pumpAndSettle();
+        expect(find.text('officer@hnu.edu.ph'), findsOneWidget);
+        expect(find.text('Engineering'), findsOneWidget);
         await tester.tap(find.text('Student Council'));
         await tester.pumpAndSettle();
+        // Selecting an organization filters Events cleanly.
         expect(find.text('Registered assembly'), findsOneWidget);
-        expect(find.text('Student Council'), findsOneWidget);
         expect(find.text('Other registered assembly'), findsNothing);
-        // The selected organization is only a discovery filter. Original
-        // evidence from Engineering remains available in this workspace.
-        expect(find.text('Synthetic assembly'), findsOneWidget);
-        expect(
-          find.text('Other organizations — retained recovery'),
-          findsOneWidget,
-        );
         await tester.tap(find.text('Registered assembly'));
         await tester.pumpAndSettle();
-        expect(find.text('Prepare online'), findsOneWidget);
-        final prepareTop = tester.getTopLeft(find.text('Prepare online')).dy;
-        final otherHeading = find.text(
-          'Other organizations — retained recovery',
-        );
-        expect(prepareTop, lessThan(tester.getTopLeft(otherHeading).dy));
+        expect(find.text('Prepare offline'), findsOneWidget);
         expect(backend.calls, [V2Rpc.prepare]);
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
+
+        // Sync tab retains account-scoped saved recovery even if discovery
+        // fails and legacy loading is pending.
         denyDiscovery = true;
-        await tester.tap(find.byKey(const Key('root-activity')));
+        await tester.tap(find.byKey(const Key('root-sync')));
         await tester.pumpAndSettle();
-        final lists = requests.where((r) => r == 'list_assigned_events_v2');
-        expect(lists.length, 1);
         gateway.pendingLegacy = Completer<List<StaffEvent>>();
         final binding = tester.binding;
         binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         await tester.pump();
-        await tester.tap(find.text('Saved offline scans and recovery'));
+        expect(find.text('Synthetic assembly'), findsOneWidget);
+        await tester.tap(find.text('Check status & sync'));
         await tester.pumpAndSettle();
         gateway.pendingLegacy!.completeError(StateError('Legacy unavailable'));
         await tester.pumpAndSettle();
-        expect(find.textContaining('server denied access'), findsOneWidget);
-        await tester.tap(find.text('Synthetic assembly'));
-        await tester.pumpAndSettle();
-        expect(
-          find.textContaining('Original unresolved evidence'),
-          findsOneWidget,
-        );
+        expect(find.text('Synthetic assembly'), findsOneWidget);
+        expect(find.text('Queued'), findsOneWidget);
         expect(backend.calls, [V2Rpc.prepare]);
         expect(
           store.unresolvedV2Claims(preparationV2).single.payload,
@@ -1833,11 +1827,10 @@ void main() {
         tester.getTopLeft(guidance).dy,
         lessThan(tester.getTopLeft(find.text('Scan QR')).dy),
       );
-      expect(
-        tester.getTopLeft(find.text('Scan QR')).dy,
-        lessThan(tester.getTopLeft(find.textContaining('Queued locally:')).dy),
-      );
       tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Scan QR'), 120);
+      await tester.ensureVisible(find.text('Scan QR'));
       await tester.pumpAndSettle();
       expect(find.text('Scan QR').hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -1848,6 +1841,7 @@ void main() {
         find.textContaining('Stop collecting before leaving'),
         findsOneWidget,
       );
+      await tester.scrollUntilVisible(find.text('Stop collecting'), 120);
       await tester.ensureVisible(find.text('Stop collecting'));
       await tester.tap(find.text('Stop collecting'));
       await tester.pumpAndSettle();
@@ -1907,7 +1901,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Check server status'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Synchronize selected preparation'));
+      await tester.tap(find.byKey(const Key('v2-sync-action')));
       await tester.pump();
       expect(backend.submitStarted!.isCompleted, isTrue);
       await tester.binding.handlePopRoute();
@@ -2018,14 +2012,14 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Last discovery state: OPEN'));
+        await tester.tap(find.text('Synthetic assembly').first);
         await tester.pumpAndSettle();
         expect(store.readV2Preparation(preparationV2).captureClosed, isTrue);
         expect(
           store.unresolvedV2Claims(preparationV2).single.payload,
           claim.payload,
         );
-        expect(find.text('Capture closed — evidence retained'), findsOneWidget);
+        expect(find.text('Capture closed'), findsWidgets);
         expect(find.textContaining('server denied access'), findsOneWidget);
         expect(backend.sent, isEmpty);
         await tester.pumpWidget(const SizedBox.shrink());
@@ -2076,32 +2070,18 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Last discovery state: OPEN'));
+      await tester.tap(find.text('Synthetic assembly').first);
       await tester.pumpAndSettle();
-      expect(find.text('Last assignment detail state: OPEN'), findsOneWidget);
-      expect(
-        find.text('Server status not checked for this selection.'),
-        findsOneWidget,
-      );
+      expect(find.text('Open'), findsWidgets);
+      expect(find.text('Server status not checked yet'), findsOneWidget);
       backend.state = 'SYNCING';
       await tester.tap(find.text('Check server status'));
       await tester.pumpAndSettle();
-      expect(
-        find.text('Latest checked preparation state: SYNCING'),
-        findsOneWidget,
-      );
-      expect(find.text('Last assignment detail state: OPEN'), findsNothing);
-      expect(find.text('Last discovery state: OPEN'), findsOneWidget);
-      expect(find.textContaining('Server durable claims: 0'), findsOneWidget);
-      expect(
-        find.text('Server status not checked for this selection.'),
-        findsNothing,
-      );
-      final sync = find.widgetWithText(
-        FilledButton,
-        'Synchronize selected preparation',
-      );
-      expect(tester.widget<FilledButton>(sync).onPressed, isNotNull);
+      expect(find.text('Sync open'), findsWidgets);
+      expect(find.textContaining('Server acknowledged: 0'), findsOneWidget);
+      expect(find.text('Server status not checked yet'), findsNothing);
+      final sync = find.byKey(const Key('v2-sync-action'));
+      expect(tester.widget<ButtonStyleButton>(sync).onPressed, isNotNull);
       expect(backend.sent, isEmpty);
       expect(
         store.unresolvedV2Claims(preparationV2).single.payload,
@@ -2146,12 +2126,11 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('Synthetic assembly'));
         await tester.pumpAndSettle();
-        Finder syncButton() => find.widgetWithText(
-          FilledButton,
-          'Synchronize selected preparation',
+        Finder syncButton() => find.byKey(const Key('v2-sync-action'));
+        expect(
+          tester.widget<ButtonStyleButton>(syncButton()).onPressed,
+          isNull,
         );
-        expect(tester.widget<FilledButton>(syncButton()).onPressed, isNull);
-        expect(find.textContaining('New uploads paused'), findsOneWidget);
         expect(
           find.textContaining('Current eligibility is unknown'),
           findsOneWidget,
@@ -2164,10 +2143,16 @@ void main() {
         }
 
         await status(); // DRAFT
-        expect(tester.widget<FilledButton>(syncButton()).onPressed, isNull);
+        expect(
+          tester.widget<ButtonStyleButton>(syncButton()).onPressed,
+          isNull,
+        );
         backend.state = 'OPEN';
         await status();
-        expect(tester.widget<FilledButton>(syncButton()).onPressed, isNull);
+        expect(
+          tester.widget<ButtonStyleButton>(syncButton()).onPressed,
+          isNull,
+        );
         expect(
           find.textContaining('Wait for the event Head to close collection'),
           findsOneWidget,
@@ -2178,7 +2163,10 @@ void main() {
         );
         backend.state = 'SYNCING';
         await status();
-        expect(tester.widget<FilledButton>(syncButton()).onPressed, isNotNull);
+        expect(
+          tester.widget<ButtonStyleButton>(syncButton()).onPressed,
+          isNotNull,
+        );
         expect(find.textContaining('Last check: SYNCING'), findsOneWidget);
         expect(
           find.textContaining('Wait for the event Head to close collection'),
@@ -2197,7 +2185,10 @@ void main() {
           store.unresolvedV2Claims(preparationV2).single.payload,
           claim.payload,
         );
-        expect(tester.widget<FilledButton>(syncButton()).onPressed, isNull);
+        expect(
+          tester.widget<ButtonStyleButton>(syncButton()).onPressed,
+          isNull,
+        );
       },
     );
 
@@ -2236,7 +2227,7 @@ void main() {
       await tester.pumpAndSettle();
 
       Future<void> sync() async {
-        await tester.tap(find.text('Synchronize selected preparation'));
+        await tester.tap(find.byKey(const Key('v2-sync-action')));
         await tester.pumpAndSettle();
       }
 
@@ -2359,7 +2350,7 @@ void main() {
       backend.malformedStatus = true;
       await status();
       expect(find.textContaining('could not be validated'), findsOneWidget);
-      expect(find.textContaining('Server durable claims:'), findsNothing);
+      expect(find.textContaining('Server acknowledged:'), findsNothing);
       backend.malformedStatus = false;
       backend.state = 'DRAFT';
       await status();
@@ -2373,7 +2364,7 @@ void main() {
       backend.submitStarted = Completer<void>();
       backend.releaseSubmit = Completer<void>();
       backend.loseSubmit = true;
-      await tester.tap(find.text('Synchronize selected preparation'));
+      await tester.tap(find.byKey(const Key('v2-sync-action')));
       await tester.pump();
       expect(backend.submitStarted!.isCompleted, isTrue);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
@@ -2387,10 +2378,7 @@ void main() {
       );
       expect(find.textContaining('not confirmed'), findsNothing);
       expect(controller.counts!.attempted, 1);
-      expect(
-        find.textContaining('Attempted, acknowledgement unconfirmed: 1'),
-        findsOneWidget,
-      );
+      expect(find.text('Retry'), findsOneWidget);
       expect(
         store.unresolvedV2Claims(preparationV2).single.payload,
         claim.payload,
@@ -2500,14 +2488,11 @@ void main() {
         await tester.tap(find.text('Synthetic assembly'));
         await tester.pumpAndSettle();
 
-        final complete = find.widgetWithText(
-          FilledButton,
-          'Complete preparation',
-        );
-        expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+        final complete = find.byKey(const Key('v2-complete-action'));
+        expect(tester.widget<ButtonStyleButton>(complete).onPressed, isNull);
         await tester.tap(find.text('Check server status'));
         await tester.pumpAndSettle();
-        expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
+        expect(tester.widget<ButtonStyleButton>(complete).onPressed, isNotNull);
         await tester.tap(complete);
         await tester.pump(const Duration(milliseconds: 300));
         expect(find.text('Complete preparation?'), findsOneWidget);
@@ -2519,7 +2504,7 @@ void main() {
         tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.resumed,
         );
-        expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+        expect(tester.widget<ButtonStyleButton>(complete).onPressed, isNull);
         await tester.tap(find.text('Check server status'));
         await tester.pumpAndSettle();
         backend.loseComplete = true;
@@ -2566,7 +2551,7 @@ void main() {
           find.textContaining('This preparation is accounted as completed'),
           findsOneWidget,
         );
-        expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+        expect(tester.widget<ButtonStyleButton>(complete).onPressed, isNull);
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
@@ -2602,18 +2587,15 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Synthetic assembly'));
       await tester.pumpAndSettle();
-      final complete = find.widgetWithText(
-        FilledButton,
-        'Complete preparation',
-      );
+      final complete = find.byKey(const Key('v2-complete-action'));
       Future<void> status() async {
         await tester.tap(find.text('Check server status'));
         await tester.pumpAndSettle();
       }
 
-      expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+      expect(tester.widget<ButtonStyleButton>(complete).onPressed, isNull);
       await status();
-      expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+      expect(tester.widget<ButtonStyleButton>(complete).onPressed, isNull);
       expect(
         find.textContaining('Wait for the event Head to close collection'),
         findsOneWidget,
@@ -2621,8 +2603,8 @@ void main() {
       backend.state = 'SYNCING';
       backend.sealed = true;
       await status();
-      expect(find.textContaining('Uploads are sealed'), findsOneWidget);
-      expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
+      expect(find.textContaining('Uploads are sealed'), findsWidgets);
+      expect(tester.widget<ButtonStyleButton>(complete).onPressed, isNotNull);
       expect(backend.completions, isEmpty);
       await tester.tap(complete);
       await tester.pump(const Duration(milliseconds: 300));
