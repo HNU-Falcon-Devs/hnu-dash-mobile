@@ -236,7 +236,12 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
   }
 
   Future<void> _safeResumeCamera() async {
-    if (!_foreground || _phase != _ScanPhase.scanning || !mounted) return;
+    if (!_detectionActive ||
+        !_foreground ||
+        _phase != _ScanPhase.scanning ||
+        !mounted) {
+      return;
+    }
     try {
       await _controller.start();
     } catch (_) {
@@ -282,7 +287,12 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
   }
 
   void _onBarcodeCapture(BarcodeCapture capture) {
-    if (_phase != _ScanPhase.scanning || !_foreground || !mounted) return;
+    if (!_detectionActive ||
+        _phase != _ScanPhase.scanning ||
+        !_foreground ||
+        !mounted) {
+      return;
+    }
     if (capture.barcodes.length != 1) {
       unawaited(HapticFeedback.heavyImpact());
       setState(() => _inlineMessage = 'Show one Student ID QR code at a time.');
@@ -292,7 +302,12 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
   }
 
   Future<void> _handleValue(String? rawValue) async {
-    if (_phase != _ScanPhase.scanning || !_foreground || !mounted) return;
+    if (!_detectionActive ||
+        _phase != _ScanPhase.scanning ||
+        !_foreground ||
+        !mounted) {
+      return;
+    }
     final studentId = canonicalStudentId(rawValue);
     if (studentId == null) {
       unawaited(HapticFeedback.heavyImpact());
@@ -517,12 +532,14 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
   Future<void> _openCheckpointPicker() async {
     final session = _session;
     if (session == null ||
+        !_detectionActive ||
         _phase != _ScanPhase.scanning ||
         session.onSelectCheckpoint == null ||
         session.checkpoints.length <= 1) {
       return;
     }
-    // Pause detection while the checkpoint picker sheet is open.
+    // Synchronously lock out QR callbacks while the checkpoint picker is open.
+    final epoch = ++_sessionEpoch;
     _setDetectionActive(false);
     final chosen = await showModalBottomSheet<String>(
       context: context,
@@ -573,20 +590,34 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
         );
       },
     );
-    if (!mounted || _phase != _ScanPhase.scanning) return;
-    if (chosen != null && chosen != _selectedCheckpointId) {
-      session.onSelectCheckpoint!(chosen);
-      setState(() {
-        _selectedCheckpointId = chosen;
-        _inlineMessage = null;
-        _toastMessage = null;
-      });
+    if (!mounted ||
+        !_foreground ||
+        epoch != _sessionEpoch ||
+        _phase != _ScanPhase.scanning) {
+      return;
     }
-    _setDetectionActive(true);
+    try {
+      if (chosen != null && chosen != _selectedCheckpointId) {
+        session.onSelectCheckpoint!(chosen);
+        setState(() {
+          _selectedCheckpointId = chosen;
+          _inlineMessage = null;
+          _toastMessage = null;
+        });
+      }
+    } finally {
+      if (mounted &&
+          _foreground &&
+          epoch == _sessionEpoch &&
+          _phase == _ScanPhase.scanning) {
+        _setDetectionActive(true);
+      }
+    }
   }
 
   void _handleProblem(ScannerProblem problem) {
     if (!mounted) return;
+    _setDetectionActive(false);
     setState(() {
       _problem = problem;
       _inlineMessage = null;
@@ -598,10 +629,18 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
       _problem = null;
       _inlineMessage = null;
     });
-    if (widget.scannerBuilder != null) return;
+    if (widget.scannerBuilder != null) {
+      if (mounted && _foreground && _phase == _ScanPhase.scanning) {
+        _setDetectionActive(true);
+      }
+      return;
+    }
     try {
       await _controller.stop();
       await _controller.start();
+      if (mounted && _foreground && _phase == _ScanPhase.scanning) {
+        _setDetectionActive(true);
+      }
     } on MobileScannerException catch (error) {
       _handleProblem(
         error.errorCode == MobileScannerErrorCode.permissionDenied
@@ -689,7 +728,9 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
     );
   }
 
-  Widget _topOverlay(BuildContext context) {
+  Widget _topChrome(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final session = _session;
     final cp = _currentCheckpoint;
     final title =
@@ -699,17 +740,15 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
     final subtitle = session?.organizationLabel ?? widget.contextSubtitle;
     final canSwitchCheckpoint =
         session != null &&
+        _detectionActive &&
         _phase == _ScanPhase.scanning &&
         session.checkpoints.length > 1 &&
         session.onSelectCheckpoint != null;
 
-    return Container(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0xE60F0E14), Color(0x8A0F0E14), Color(0x000F0E14)],
-        ),
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
       ),
       child: SafeArea(
         bottom: false,
@@ -718,7 +757,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
             DashSpace.md,
             DashSpace.sm,
             DashSpace.md,
-            DashSpace.lg,
+            DashSpace.md,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -727,7 +766,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
               Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  _OverlayIconButton(
+                  _ChromeIconButton(
                     tooltip: 'Close scanner',
                     icon: Icons.arrow_back_rounded,
                     onPressed: _phase == _ScanPhase.persisting
@@ -743,9 +782,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                           title,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 16,
+                          style: theme.textTheme.titleMedium?.copyWith(
                             fontWeight: FontWeight.w700,
                             height: 1.2,
                           ),
@@ -756,17 +793,14 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                             subtitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Color(0xCCFFFFFF),
-                              fontSize: 12.5,
-                            ),
+                            style: theme.textTheme.bodySmall,
                           ),
                         ],
                       ],
                     ),
                   ),
                   const SizedBox(width: DashSpace.sm),
-                  _OverlayIconButton(
+                  _ChromeIconButton(
                     tooltip: _torchOn
                         ? 'Turn off flashlight'
                         : 'Turn on flashlight',
@@ -779,7 +813,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                 ],
               ),
               if (session != null && cp != null) ...[
-                const SizedBox(height: DashSpace.md - 2),
+                const SizedBox(height: DashSpace.sm + 2),
                 Wrap(
                   spacing: DashSpace.sm,
                   runSpacing: DashSpace.sm,
@@ -792,10 +826,17 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                           'Checkpoint ${cp.label}, ${cp.direction}. '
                           '${canSwitchCheckpoint ? "Tap to switch" : "Locked during confirmation"}',
                       child: Material(
-                        color: Colors.white.withValues(
-                          alpha: canSwitchCheckpoint ? 0.16 : 0.09,
+                        color: canSwitchCheckpoint
+                            ? scheme.surfaceContainer
+                            : scheme.surfaceContainerLow,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(DashRadius.pill),
+                          side: BorderSide(
+                            color: canSwitchCheckpoint
+                                ? scheme.outline
+                                : scheme.outlineVariant,
+                          ),
                         ),
-                        borderRadius: BorderRadius.circular(DashRadius.pill),
                         child: InkWell(
                           key: const Key('scanner-checkpoint-switcher'),
                           borderRadius: BorderRadius.circular(DashRadius.pill),
@@ -815,32 +856,12 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                                   Flexible(
                                     child: Text(
                                       cp.label,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
-                                      ),
+                                      style: theme.textTheme.labelLarge
+                                          ?.copyWith(color: scheme.onSurface),
                                     ),
                                   ),
                                   const SizedBox(width: 6),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFF7C3AED),
-                                      borderRadius: BorderRadius.circular(5),
-                                    ),
-                                    child: Text(
-                                      cp.direction,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
+                                  DashDirectionBadge(direction: cp.direction),
                                   if (session.checkpoints.length > 1) ...[
                                     const SizedBox(width: 4),
                                     Icon(
@@ -848,7 +869,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                                           ? Icons.keyboard_arrow_down_rounded
                                           : Icons.lock_outline_rounded,
                                       size: 16,
-                                      color: Colors.white70,
+                                      color: scheme.onSurfaceVariant,
                                     ),
                                   ],
                                 ],
@@ -858,52 +879,16 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                         ),
                       ),
                     ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: session.isLocalOnly
-                            ? const Color(0x38F3D37A)
-                            : const Color(0x3898D8F7),
-                        borderRadius: BorderRadius.circular(DashRadius.pill),
-                        border: Border.all(
-                          color: session.isLocalOnly
-                              ? const Color(0x70F3D37A)
-                              : const Color(0x7098D8F7),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            session.isLocalOnly
-                                ? Icons.offline_pin_outlined
-                                : Icons.cloud_upload_outlined,
-                            size: 14,
-                            color: session.isLocalOnly
-                                ? const Color(0xFFF3D37A)
-                                : const Color(0xFF98D8F7),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            session.isLocalOnly
-                                ? 'Local · $_savedCount ${session.savedCountLabel}'
-                                : 'Online · $_savedCount ${session.savedCountLabel}',
-                            style: TextStyle(
-                              color: session.isLocalOnly
-                                  ? const Color(0xFFF3D37A)
-                                  : const Color(0xFF98D8F7),
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
+                    DashStatusPill(
+                      status: session.isLocalOnly
+                          ? DashStatus.warning
+                          : DashStatus.info,
+                      icon: session.isLocalOnly
+                          ? Icons.offline_pin_outlined
+                          : Icons.cloud_upload_outlined,
+                      label: session.isLocalOnly
+                          ? 'Local · $_savedCount ${session.savedCountLabel}'
+                          : 'Online · $_savedCount ${session.savedCountLabel}',
                     ),
                   ],
                 ),
@@ -915,12 +900,20 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
     );
   }
 
-  Widget _reticleOverlay() {
+  Widget _reticleOverlay(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = scheme.brightness == Brightness.dark;
     final locked =
         _phase == _ScanPhase.confirming || _phase == _ScanPhase.persisting;
+    final successColors = dashStatusColors(scheme, DashStatus.success);
+    final toastColors = dashStatusColors(
+      scheme,
+      _toastWarning ? DashStatus.warning : DashStatus.success,
+    );
     final cornerColor = locked
-        ? const Color(0xFF34D399)
-        : const Color(0xFFA78BFA);
+        ? (dark ? const Color(0xFF34D399) : const Color(0xFF16A34A))
+        : (dark ? const Color(0xFFA78BFA) : const Color(0xFF7C3AED));
 
     return IgnorePointer(
       child: Center(
@@ -932,39 +925,47 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
               if (_toastMessage != null && _phase == _ScanPhase.scanning) ...[
                 Semantics(
                   liveRegion: true,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: DashSpace.lg,
-                      vertical: DashSpace.sm + 2,
-                    ),
+                  child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: _toastWarning
-                          ? const Color(0xFF825A00)
-                          : const Color(0xFF14633A),
+                      color: toastColors.background,
                       borderRadius: BorderRadius.circular(DashRadius.pill),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          _toastWarning
-                              ? Icons.warning_amber_rounded
-                              : Icons.check_circle_rounded,
-                          size: 16,
-                          color: Colors.white,
-                        ),
-                        const SizedBox(width: DashSpace.sm),
-                        Flexible(
-                          child: Text(
-                            _toastMessage!,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
+                      border: Border.all(
+                        color: toastColors.foreground.withValues(alpha: 0.35),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.18),
+                          blurRadius: 10,
+                          offset: const Offset(0, 3),
                         ),
                       ],
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: DashSpace.lg,
+                        vertical: DashSpace.sm + 2,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _toastWarning
+                                ? Icons.warning_amber_rounded
+                                : Icons.check_circle_rounded,
+                            size: 16,
+                            color: toastColors.foreground,
+                          ),
+                          const SizedBox(width: DashSpace.sm),
+                          Flexible(
+                            child: Text(
+                              _toastMessage!,
+                              style: theme.textTheme.labelLarge?.copyWith(
+                                color: toastColors.foreground,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -976,30 +977,48 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                 child: CustomPaint(
                   painter: _ReticlePainter(color: cornerColor),
                   child: locked
-                      ? const Center(
+                      ? Center(
                           child: Padding(
-                            padding: EdgeInsets.all(DashSpace.lg),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.check_circle_rounded,
-                                  color: Color(0xFF34D399),
-                                  size: 20,
+                            padding: const EdgeInsets.all(DashSpace.lg),
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: successColors.background,
+                                borderRadius: BorderRadius.circular(
+                                  DashRadius.pill,
                                 ),
-                                SizedBox(width: 6),
-                                Flexible(
-                                  child: Text(
-                                    'QR captured',
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: Color(0xFF34D399),
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 13,
-                                    ),
+                                border: Border.all(
+                                  color: successColors.foreground.withValues(
+                                    alpha: 0.35,
                                   ),
                                 ),
-                              ],
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: DashSpace.md,
+                                  vertical: DashSpace.xs + 2,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.check_circle_rounded,
+                                      color: successColors.foreground,
+                                      size: 18,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        'QR captured',
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.labelLarge
+                                            ?.copyWith(
+                                              color: successColors.foreground,
+                                            ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
                         )
@@ -1013,103 +1032,123 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
     );
   }
 
-  Widget _bottomDock() {
+  Widget _bottomDock(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final session = _session;
-    return Container(
-      color: const Color(0xEE14131A),
+    final errorColors = dashStatusColors(scheme, DashStatus.error);
+    final warningColors = dashStatusColors(scheme, DashStatus.warning);
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        border: Border(top: BorderSide(color: scheme.outlineVariant)),
+      ),
       child: SafeArea(
         top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(
-            DashSpace.lg,
-            DashSpace.md,
-            DashSpace.lg,
-            DashSpace.md,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (_inlineMessage != null) ...[
-                Semantics(
-                  liveRegion: true,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: DashSpace.md,
-                      vertical: DashSpace.sm + 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF48252A),
-                      borderRadius: BorderRadius.circular(DashRadius.md),
-                      border: Border.all(
-                        color: const Color(0xFFFFB4B8).withValues(alpha: 0.4),
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.error_outline_rounded,
-                          size: 18,
-                          color: Color(0xFFFFB4B8),
-                        ),
-                        const SizedBox(width: DashSpace.sm),
-                        Expanded(
-                          child: Text(
-                            _inlineMessage!,
-                            style: const TextStyle(
-                              color: Color(0xFFFFB4B8),
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                DashSpace.lg,
+                DashSpace.md,
+                DashSpace.lg,
+                DashSpace.sm + 2,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_inlineMessage != null) ...[
+                    Semantics(
+                      liveRegion: true,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: errorColors.background,
+                          borderRadius: BorderRadius.circular(DashRadius.md),
+                          border: Border.all(
+                            color: errorColors.foreground.withValues(
+                              alpha: 0.25,
                             ),
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: DashSpace.md),
-              ],
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: DashSpace.md,
-                runSpacing: DashSpace.sm,
-                children: [
-                  Text(
-                    closedAlpha
-                        ? 'Scan one HNU ID QR · No image saved'
-                        : 'Approved synthetic test QR only · No image saved',
-                    style: const TextStyle(
-                      color: Color(0xCCFFFFFF),
-                      fontSize: 12.5,
-                    ),
-                  ),
-                  if (session != null)
-                    OutlinedButton(
-                      onPressed: _phase == _ScanPhase.persisting
-                          ? null
-                          : () => _terminateSafely(popRoute: true),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        side: const BorderSide(color: Color(0x55FFFFFF)),
-                        minimumSize: const Size(48, 48),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: DashSpace.md,
+                            vertical: DashSpace.sm + 2,
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.error_outline_rounded,
+                                size: 18,
+                                color: errorColors.foreground,
+                              ),
+                              const SizedBox(width: DashSpace.sm),
+                              Expanded(
+                                child: Text(
+                                  _inlineMessage!,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: errorColors.foreground,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                      child: const Text('Stop scanning'),
                     ),
+                    const SizedBox(height: DashSpace.md),
+                  ],
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: DashSpace.md,
+                    runSpacing: DashSpace.sm,
+                    children: [
+                      Text(
+                        closedAlpha ? 'Scan one HNU ID QR · No image saved' : 'Approved synthetic test QR only · No image saved',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      if (session != null)
+                        OutlinedButton(
+                          onPressed: _phase == _ScanPhase.persisting
+                              ? null
+                              : () => _terminateSafely(popRoute: true),
+                          child: const Text('Stop scanning'),
+                        ),
+                    ],
+                  ),
                 ],
               ),
-              const SizedBox(height: DashSpace.sm),
-              Text(
-                compactDisclosureText,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: Color(0xFFF3D37A),
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
+            ),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: warningColors.background,
+                border: Border(
+                  top: BorderSide(
+                    color: warningColors.foreground.withValues(alpha: 0.18),
+                  ),
                 ),
               ),
-            ],
-          ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: DashSpace.lg,
+                  vertical: DashSpace.sm,
+                ),
+                child: Text(
+                  compactDisclosureText,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: warningColors.foreground,
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1118,6 +1157,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
   Widget _inlineSheetOverlay(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final dark = scheme.brightness == Brightness.dark;
     final session = _session!;
     final obs = _pending;
     final isError = _phase == _ScanPhase.error;
@@ -1127,13 +1167,16 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
 
     return Positioned.fill(
       child: ColoredBox(
-        color: const Color(0x990C0B12),
+        color: Colors.black.withValues(alpha: dark ? 0.64 : 0.38),
         child: Align(
           alignment: Alignment.bottomCenter,
           child: Material(
             color: scheme.surface,
-            borderRadius: const BorderRadius.vertical(
-              top: Radius.circular(DashRadius.xl),
+            shape: RoundedRectangleBorder(
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(DashRadius.xl),
+              ),
+              side: BorderSide(color: scheme.outlineVariant),
             ),
             elevation: 8,
             child: SafeArea(
@@ -1348,15 +1391,18 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
             _phase == _ScanPhase.error);
     final canPop = _phase == _ScanPhase.scanning || _phase == _ScanPhase.closed;
 
-    final overlayStyle = _problem == null
-        ? SystemUiOverlayStyle.light.copyWith(
-            statusBarColor: Colors.transparent,
-            systemNavigationBarColor: Colors.transparent,
-            systemNavigationBarIconBrightness: Brightness.light,
-          )
-        : (Theme.of(context).brightness == Brightness.dark
-              ? SystemUiOverlayStyle.light
-              : SystemUiOverlayStyle.dark);
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = scheme.brightness == Brightness.dark;
+    final overlayStyle =
+        (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
+            .copyWith(
+              statusBarColor: Colors.transparent,
+              systemNavigationBarColor: Colors.transparent,
+              systemNavigationBarIconBrightness: dark
+                  ? Brightness.light
+                  : Brightness.dark,
+            );
 
     return PopScope<Object?>(
       canPop: canPop,
@@ -1369,9 +1415,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: overlayStyle,
         child: Scaffold(
-          backgroundColor: _problem != null
-              ? Theme.of(context).scaffoldBackgroundColor
-              : const Color(0xFF0F0E14),
+          backgroundColor: theme.scaffoldBackgroundColor,
           appBar: _problem != null
               ? AppBar(
                   title: Column(
@@ -1391,7 +1435,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                         Text(
                           '${_currentCheckpoint!.label} '
                           '(${_currentCheckpoint!.direction})',
-                          style: Theme.of(context).textTheme.bodySmall,
+                          style: theme.textTheme.bodySmall,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -1404,49 +1448,80 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
               : Stack(
                   fit: StackFit.expand,
                   children: [
-                    if (builder != null)
-                      builder(context, _handleValue, _handleProblem)
-                    else
-                      MobileScanner(
-                        controller: _controller,
-                        onDetect: _onBarcodeCapture,
-                        errorBuilder: (context, error) {
-                          final problem =
-                              error.errorCode ==
-                                  MobileScannerErrorCode.permissionDenied
-                              ? ScannerProblem.permissionDenied
-                              : ScannerProblem.unavailable;
-                          WidgetsBinding.instance.addPostFrameCallback((_) {
-                            if (_problem != problem) _handleProblem(problem);
-                          });
-                          return const ColoredBox(color: Color(0xFF0F0E14));
-                        },
-                      ),
-                    _reticleOverlay(),
-                    Positioned(
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      child: _topOverlay(context),
-                    ),
-                    if (!showSheet)
-                      Positioned(
-                        bottom: 0,
-                        left: 0,
-                        right: 0,
-                        child: _bottomDock(),
-                      ),
-                    if (_phase == _ScanPhase.observing)
-                      const Positioned.fill(
-                        child: ColoredBox(
-                          color: Color(0x660C0B12),
-                          child: Center(
-                            child: CircularProgressIndicator(
-                              color: Colors.white,
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _topChrome(context),
+                        Expanded(
+                          child: ClipRect(
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                if (builder != null)
+                                  builder(context, _handleValue, _handleProblem)
+                                else
+                                  MobileScanner(
+                                    controller: _controller,
+                                    onDetect: _onBarcodeCapture,
+                                    errorBuilder: (context, error) {
+                                      final problem =
+                                          error.errorCode ==
+                                              MobileScannerErrorCode
+                                                  .permissionDenied
+                                          ? ScannerProblem.permissionDenied
+                                          : ScannerProblem.unavailable;
+                                      WidgetsBinding.instance
+                                          .addPostFrameCallback((_) {
+                                            if (_problem != problem) {
+                                              _handleProblem(problem);
+                                            }
+                                          });
+                                      return ColoredBox(
+                                        color: theme.scaffoldBackgroundColor,
+                                      );
+                                    },
+                                  ),
+                                _reticleOverlay(context),
+                                if (_phase == _ScanPhase.observing)
+                                  Positioned.fill(
+                                    child: ColoredBox(
+                                      color: Colors.black.withValues(
+                                        alpha: dark ? 0.56 : 0.34,
+                                      ),
+                                      child: Center(
+                                        child: DecoratedBox(
+                                          decoration: BoxDecoration(
+                                            color: scheme.surface,
+                                            borderRadius: BorderRadius.circular(
+                                              DashRadius.md,
+                                            ),
+                                            border: Border.all(
+                                              color: scheme.outlineVariant,
+                                            ),
+                                          ),
+                                          child: const Padding(
+                                            padding: EdgeInsets.all(
+                                              DashSpace.lg,
+                                            ),
+                                            child: SizedBox(
+                                              width: 24,
+                                              height: 24,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2.5,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
                         ),
-                      ),
+                        if (!showSheet) _bottomDock(context),
+                      ],
+                    ),
                     if (showSheet) _inlineSheetOverlay(context),
                   ],
                 ),
@@ -1456,8 +1531,8 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
   }
 }
 
-class _OverlayIconButton extends StatelessWidget {
-  const _OverlayIconButton({
+class _ChromeIconButton extends StatelessWidget {
+  const _ChromeIconButton({
     required this.tooltip,
     required this.icon,
     required this.onPressed,
@@ -1471,20 +1546,27 @@ class _OverlayIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final dark = scheme.brightness == Brightness.dark;
+    final activeBg = dark ? const Color(0xFF7C3AED) : const Color(0xFF6D28D9);
     return Tooltip(
       message: tooltip,
       child: Material(
-        color: active
-            ? const Color(0xFF7C3AED)
-            : Colors.white.withValues(alpha: 0.16),
-        shape: const CircleBorder(),
+        color: active ? activeBg : scheme.surfaceContainer,
+        shape: CircleBorder(
+          side: BorderSide(color: active ? activeBg : scheme.outlineVariant),
+        ),
         child: InkWell(
           customBorder: const CircleBorder(),
           onTap: onPressed,
           child: SizedBox(
             width: 48,
             height: 48,
-            child: Icon(icon, color: Colors.white, size: 22),
+            child: Icon(
+              icon,
+              color: active ? Colors.white : scheme.onSurface,
+              size: 22,
+            ),
           ),
         ),
       ),
@@ -1559,14 +1641,24 @@ class _ReticlePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final borderPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.20)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
     final rect = Offset.zero & size;
     const radius = Radius.circular(24);
+    final frameHalo = Paint()
+      ..color = Colors.black.withValues(alpha: 0.28)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3;
+    final borderPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.45)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    canvas.drawRRect(RRect.fromRectAndRadius(rect, radius), frameHalo);
     canvas.drawRRect(RRect.fromRectAndRadius(rect, radius), borderPaint);
 
+    final cornerHalo = Paint()
+      ..color = Colors.black.withValues(alpha: 0.35)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 6.5
+      ..strokeCap = StrokeCap.round;
     final cornerPaint = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
@@ -1575,35 +1667,22 @@ class _ReticlePainter extends CustomPainter {
 
     const len = 30.0;
     const r = 24.0;
-    // Top-left
-    canvas.drawPath(
+    final corners = [
       Path()
         ..moveTo(0, len)
         ..lineTo(0, r)
         ..arcToPoint(const Offset(r, 0), radius: radius)
         ..lineTo(len, 0),
-      cornerPaint,
-    );
-    // Top-right
-    canvas.drawPath(
       Path()
         ..moveTo(size.width - len, 0)
         ..lineTo(size.width - r, 0)
         ..arcToPoint(Offset(size.width, r), radius: radius)
         ..lineTo(size.width, len),
-      cornerPaint,
-    );
-    // Bottom-left
-    canvas.drawPath(
       Path()
         ..moveTo(0, size.height - len)
         ..lineTo(0, size.height - r)
         ..arcToPoint(Offset(r, size.height), radius: radius, clockwise: false)
         ..lineTo(len, size.height),
-      cornerPaint,
-    );
-    // Bottom-right
-    canvas.drawPath(
       Path()
         ..moveTo(size.width - len, size.height)
         ..lineTo(size.width - r, size.height)
@@ -1613,8 +1692,11 @@ class _ReticlePainter extends CustomPainter {
           clockwise: false,
         )
         ..lineTo(size.width, size.height - len),
-      cornerPaint,
-    );
+    ];
+    for (final path in corners) {
+      canvas.drawPath(path, cornerHalo);
+      canvas.drawPath(path, cornerPaint);
+    }
   }
 
   @override

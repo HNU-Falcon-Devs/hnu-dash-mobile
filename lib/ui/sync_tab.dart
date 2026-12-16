@@ -675,6 +675,8 @@ class DashSyncTab extends StatelessWidget {
                       DropdownButton<String>(
                         key: const Key('offline-sync-preparation'),
                         isExpanded: true,
+                        dropdownColor: theme.colorScheme.surface,
+                        iconEnabledColor: theme.colorScheme.onSurfaceVariant,
                         value: syncPreparationId,
                         hint: const Text('Select preparation to sync'),
                         items: [
@@ -722,6 +724,8 @@ class DashSyncTab extends StatelessWidget {
                       DropdownButton<String>(
                         key: const Key('offline-status-preparation'),
                         isExpanded: true,
+                        dropdownColor: theme.colorScheme.surface,
+                        iconEnabledColor: theme.colorScheme.onSurfaceVariant,
                         value: statusPreparationId,
                         hint: const Text('Select preparation for status'),
                         items: [

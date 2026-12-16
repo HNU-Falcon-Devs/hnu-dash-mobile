@@ -1918,15 +1918,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             mainAxisSize: MainAxisSize.min,
             children: [
               if (root == StaffRoot.events) ...[
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: Image.asset(
-                    'assets/dash-logo.png',
-                    width: 26,
-                    height: 26,
-                    excludeFromSemantics: true,
-                  ),
-                ),
+                const DashLogoMark(size: 28, borderRadius: 7),
                 const SizedBox(width: DashSpace.sm + 2),
               ],
               Flexible(
@@ -1960,39 +1952,48 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           ],
         ),
         bottomNavigationBar: !useRail
-            ? NavigationBar(
-                selectedIndex: root.index,
-                onDestinationSelected: canChangeRoot
-                    ? (index) => setState(() {
-                        _root = StaffRoot.values[index];
-                        if (_root != StaffRoot.events) _selected = null;
-                      })
-                    : null,
-                destinations: [
-                  const NavigationDestination(
-                    key: Key('root-events'),
-                    icon: Icon(Icons.event_outlined),
-                    selectedIcon: Icon(Icons.event_rounded),
-                    label: 'Events',
+            ? DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border(
+                    top: BorderSide(
+                      color: Theme.of(context).colorScheme.outlineVariant,
+                    ),
                   ),
-                  NavigationDestination(
-                    key: const Key('root-sync'),
-                    icon: syncIcon(false),
-                    selectedIcon: syncIcon(true),
-                    label: 'Sync',
-                  ),
-                  const NavigationDestination(
-                    key: Key('root-account'),
-                    icon: Icon(Icons.person_outline_rounded),
-                    selectedIcon: Icon(Icons.person_rounded),
-                    label: 'Account',
-                  ),
-                ],
+                ),
+                child: NavigationBar(
+                  selectedIndex: root.index,
+                  onDestinationSelected: canChangeRoot
+                      ? (index) => setState(() {
+                          _root = StaffRoot.values[index];
+                          if (_root != StaffRoot.events) _selected = null;
+                        })
+                      : null,
+                  destinations: [
+                    const NavigationDestination(
+                      key: Key('root-events'),
+                      icon: Icon(Icons.event_outlined),
+                      selectedIcon: Icon(Icons.event_rounded),
+                      label: 'Events',
+                    ),
+                    NavigationDestination(
+                      key: const Key('root-sync'),
+                      icon: syncIcon(false),
+                      selectedIcon: syncIcon(true),
+                      label: 'Sync',
+                    ),
+                    const NavigationDestination(
+                      key: Key('root-account'),
+                      icon: Icon(Icons.person_outline_rounded),
+                      selectedIcon: Icon(Icons.person_rounded),
+                      label: 'Account',
+                    ),
+                  ],
+                ),
               )
             : null,
         body: Row(
           children: [
-            if (useRail)
+            if (useRail) ...[
               NavigationRail(
                 selectedIndex: root.index,
                 extended: extendedRail,
@@ -2023,6 +2024,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                   ),
                 ],
               ),
+              const VerticalDivider(width: 1),
+            ],
             Expanded(
               child: Column(
                 children: [

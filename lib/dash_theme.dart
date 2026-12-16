@@ -303,9 +303,15 @@ ThemeData dashTheme(Brightness brightness) {
       backgroundColor: scheme.surface,
       foregroundColor: scheme.onSurface,
       surfaceTintColor: Colors.transparent,
-      systemOverlayStyle: dark
-          ? SystemUiOverlayStyle.light
-          : SystemUiOverlayStyle.dark,
+      systemOverlayStyle:
+          (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
+              .copyWith(
+                statusBarColor: Colors.transparent,
+                systemNavigationBarColor: Colors.transparent,
+                systemNavigationBarIconBrightness: dark
+                    ? Brightness.light
+                    : Brightness.dark,
+              ),
       elevation: 0,
       scrolledUnderElevation: 0.5,
       titleTextStyle: textTheme.titleLarge,
@@ -426,14 +432,44 @@ ThemeData dashTheme(Brightness brightness) {
     chipTheme: ChipThemeData(
       backgroundColor: scheme.surface,
       selectedColor: scheme.primaryContainer,
-      side: BorderSide(color: scheme.outlineVariant),
+      secondarySelectedColor: scheme.primaryContainer,
+      checkmarkColor: scheme.onPrimaryContainer,
+      side: WidgetStateBorderSide.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) {
+          return BorderSide(color: scheme.primary.withValues(alpha: 0.42));
+        }
+        return BorderSide(color: scheme.outlineVariant);
+      }),
       shape: const StadiumBorder(),
       labelStyle: textTheme.labelMedium?.copyWith(color: scheme.onSurface),
+      secondaryLabelStyle: textTheme.labelMedium?.copyWith(
+        color: scheme.onPrimaryContainer,
+        fontWeight: FontWeight.w700,
+      ),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+    ),
+    progressIndicatorTheme: ProgressIndicatorThemeData(
+      color: scheme.primary,
+      linearTrackColor: scheme.surfaceContainerHighest,
+      circularTrackColor: scheme.surfaceContainerHighest,
+    ),
+    badgeTheme: BadgeThemeData(
+      backgroundColor: scheme.error,
+      textColor: scheme.onError,
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: scheme.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(DashRadius.md),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
     ),
     bottomSheetTheme: BottomSheetThemeData(
       backgroundColor: scheme.surface,
       surfaceTintColor: Colors.transparent,
+      dragHandleColor: scheme.outlineVariant,
+      modalBarrierColor: Colors.black.withValues(alpha: dark ? 0.64 : 0.38),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(
           top: Radius.circular(DashRadius.xl),
@@ -444,14 +480,25 @@ ThemeData dashTheme(Brightness brightness) {
     dialogTheme: DialogThemeData(
       backgroundColor: scheme.surface,
       surfaceTintColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: dark ? 0.64 : 0.38),
+      titleTextStyle: textTheme.titleLarge,
+      contentTextStyle: textTheme.bodyMedium?.copyWith(
+        color: scheme.onSurfaceVariant,
+      ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(DashRadius.lg),
+        side: BorderSide(color: scheme.outlineVariant),
       ),
     ),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
+      backgroundColor: scheme.surfaceContainerHigh,
+      contentTextStyle: textTheme.bodyMedium?.copyWith(color: scheme.onSurface),
+      actionTextColor: scheme.primary,
+      elevation: 3,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(DashRadius.md),
+        side: BorderSide(color: scheme.outlineVariant),
       ),
     ),
   );
@@ -523,6 +570,55 @@ class DashNotice extends StatelessWidget {
   }
 }
 
+/// Theme-aware official DASH logo tile selecting the light or dark asset
+/// variant to preserve brand identity and contrast on every app surface.
+class DashLogoMark extends StatelessWidget {
+  const DashLogoMark({
+    super.key,
+    this.size = 48,
+    this.borderRadius = DashRadius.md,
+    this.showBorder = true,
+  });
+
+  static const lightAsset = 'assets/dash-logo-light.png';
+  static const darkAsset = 'assets/dash-logo.png';
+
+  final double size;
+  final double borderRadius;
+  final bool showBorder;
+
+  static String assetForBrightness(Brightness brightness) =>
+      brightness == Brightness.dark ? darkAsset : lightAsset;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final dark = scheme.brightness == Brightness.dark;
+    final asset = assetForBrightness(scheme.brightness);
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(borderRadius),
+        border: showBorder
+            ? Border.all(
+                color: scheme.primary.withValues(alpha: dark ? 0.30 : 0.24),
+                width: size >= 56 ? 1.5 : 1,
+              )
+            : null,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Image.asset(
+        asset,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        excludeFromSemantics: true,
+      ),
+    );
+  }
+}
+
 /// Official DASH brand mark paired with concise identity label.
 class DashBrand extends StatelessWidget {
   const DashBrand({super.key, required this.subtitle});
@@ -536,15 +632,7 @@ class DashBrand extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(DashRadius.md),
-          child: Image.asset(
-            'assets/dash-logo.png',
-            width: 48,
-            height: 48,
-            excludeFromSemantics: true,
-          ),
-        ),
+        const DashLogoMark(size: 48, borderRadius: DashRadius.md),
         const SizedBox(width: DashSpace.md),
         Expanded(
           child: Column(

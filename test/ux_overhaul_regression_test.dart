@@ -16,6 +16,7 @@ import 'package:hnu_dash_mobile/secure_value_store.dart';
 import 'package:hnu_dash_mobile/staff_workspace.dart';
 import 'package:hnu_dash_mobile/student_qr_scanner.dart';
 import 'package:hnu_dash_mobile/ui/dash_components.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'widget_test.dart' show FakeGateway, FakeScanGateway, buildApp;
@@ -285,6 +286,195 @@ void main() {
         await tester.tap(find.text('Dismiss and resume'));
         await tester.pumpAndSettle();
         expect(detectionLog, [false, true, false, true]);
+      },
+    );
+
+    testWidgets(
+      'F01: ignores QR callbacks while checkpoint picker is open (both value and BarcodeCapture paths), then resumes on selected checkpoint',
+      (tester) async {
+        final detectionLog = <bool>[];
+        final observedWithCheckpoint = <(String, String)>[];
+        String activeCp = 'cp-1';
+        late ValueChanged<String?> emitQr;
+
+        final qr1 = closedAlpha ? '2024-00501' : '00000123456';
+        final qr2 = closedAlpha ? '2024-00502' : 'SYNTHETIC-9988';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.light),
+            home: StudentQrScannerPage(
+              scannerBuilder: (_, onValue, _) {
+                emitQr = onValue;
+                return const ColoredBox(color: Colors.black);
+              },
+              session: ScannerSessionConfig(
+                eventTitle: 'CCS Tech Summit 2026',
+                organizationLabel: 'BSIT Society',
+                checkpoints: checkpoints,
+                initialCheckpointId: activeCp,
+                initialSavedCount: 0,
+                isLocalOnly: true,
+                confirmTitle: 'Confirm local capture',
+                confirmActionLabel: 'Save & next',
+                confirmNotice: 'Local only.',
+                onDetectionActiveChanged: detectionLog.add,
+                onSelectCheckpoint: (id) => activeCp = id,
+                onObserve: (id) async {
+                  final cp = checkpoints.singleWhere((c) => c.id == activeCp);
+                  observedWithCheckpoint.add((id, cp.id));
+                  return ScannerObservation(
+                    studentId: id,
+                    maskedStudentId: maskStudentId(id),
+                    checkpointLabel: cp.label,
+                    checkpointDirection: cp.direction,
+                  );
+                },
+                onConfirm: () async => const ScannerCommitResult(
+                  feedbackMessage: 'Saved locally',
+                  savedCount: 1,
+                ),
+                onCancel: () {},
+              ),
+            ),
+          ),
+        );
+
+        // Open checkpoint picker — detection pauses synchronously.
+        await tester.tap(find.byKey(const Key('scanner-checkpoint-switcher')));
+        await tester.pumpAndSettle();
+        expect(find.text('Switch checkpoint'), findsOneWidget);
+        expect(detectionLog, [false]);
+
+        // Valid and invalid QR emissions while picker is open MUST be ignored.
+        emitQr(qr1);
+        emitQr('NOT A VALID QR!');
+        await tester.pump();
+        expect(observedWithCheckpoint, isEmpty);
+        expect(find.text('Confirm local capture'), findsNothing);
+        expect(
+          find.text('This QR code is not a valid Student ID Number.'),
+          findsNothing,
+        );
+        expect(find.text('Switch checkpoint'), findsOneWidget);
+
+        // Select Afternoon Exit — picker closes and detection re-arms.
+        await tester.tap(find.text('Afternoon Exit'));
+        await tester.pumpAndSettle();
+        expect(activeCp, 'cp-2');
+        expect(detectionLog, [false, true]);
+        expect(observedWithCheckpoint, isEmpty);
+
+        // Next QR after picker dismiss is observed against cp-2 (Afternoon Exit).
+        emitQr(qr2);
+        await tester.pumpAndSettle();
+        expect(observedWithCheckpoint, [(qr2, 'cp-2')]);
+        expect(find.text('Confirm local capture'), findsOneWidget);
+        expect(find.text('Afternoon Exit (OUT)'), findsOneWidget);
+        expect(find.text(maskStudentId(qr2)), findsOneWidget);
+        expect(detectionLog, [false, true, false]);
+
+        // Cancel & re-verify picker dismiss without changing checkpoint re-arms cleanly.
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(detectionLog, [false, true, false, true]);
+
+        await tester.tap(find.byKey(const Key('scanner-checkpoint-switcher')));
+        await tester.pumpAndSettle();
+        expect(detectionLog, [false, true, false, true, false]);
+        emitQr(qr1);
+        await tester.pump();
+        expect(observedWithCheckpoint, [(qr2, 'cp-2')]);
+        // Dismiss modal bottom sheet without selecting a new checkpoint.
+        Navigator.of(tester.element(find.text('Switch checkpoint'))).pop();
+        await tester.pumpAndSettle();
+        expect(activeCp, 'cp-2');
+        expect(detectionLog, [false, true, false, true, false, true]);
+      },
+    );
+
+    testWidgets(
+      'F01: MobileScanner onDetect BarcodeCapture callback is also ignored while checkpoint picker is open',
+      (tester) async {
+        final detectionLog = <bool>[];
+        var observeCalls = 0;
+        String activeCp = 'cp-1';
+        final qr = closedAlpha ? '2024-00503' : '00000123456';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.light),
+            home: StudentQrScannerPage(
+              session: ScannerSessionConfig(
+                eventTitle: 'CCS Tech Summit 2026',
+                organizationLabel: 'BSIT Society',
+                checkpoints: checkpoints,
+                initialCheckpointId: activeCp,
+                initialSavedCount: 0,
+                isLocalOnly: true,
+                confirmTitle: 'Confirm local capture',
+                confirmActionLabel: 'Save & next',
+                confirmNotice: 'Local only.',
+                onDetectionActiveChanged: detectionLog.add,
+                onSelectCheckpoint: (id) => activeCp = id,
+                onObserve: (id) async {
+                  observeCalls++;
+                  final cp = checkpoints.singleWhere((c) => c.id == activeCp);
+                  return ScannerObservation(
+                    studentId: id,
+                    maskedStudentId: maskStudentId(id),
+                    checkpointLabel: cp.label,
+                    checkpointDirection: cp.direction,
+                  );
+                },
+                onConfirm: () async => const ScannerCommitResult(
+                  feedbackMessage: 'Saved locally',
+                  savedCount: 1,
+                ),
+                onCancel: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final onDetect = tester
+            .widget<MobileScanner>(find.byType(MobileScanner))
+            .onDetect!;
+
+        // Open checkpoint picker.
+        await tester.tap(find.byKey(const Key('scanner-checkpoint-switcher')));
+        await tester.pumpAndSettle();
+        expect(detectionLog, [false]);
+
+        // Simulate in-flight single & multi-barcode frames from MobileScanner.
+        onDetect(BarcodeCapture(barcodes: [Barcode(rawValue: qr)]));
+        onDetect(
+          BarcodeCapture(
+            barcodes: [
+              Barcode(rawValue: qr),
+              Barcode(rawValue: qr),
+            ],
+          ),
+        );
+        await tester.pump();
+        expect(observeCalls, 0);
+        expect(
+          find.text('Show one Student ID QR code at a time.'),
+          findsNothing,
+        );
+        expect(find.text('Confirm local capture'), findsNothing);
+
+        // Select Afternoon Exit, then verify onDetect works on cp-2.
+        await tester.tap(find.text('Afternoon Exit'));
+        await tester.pumpAndSettle();
+        expect(activeCp, 'cp-2');
+        expect(detectionLog, [false, true]);
+
+        onDetect(BarcodeCapture(barcodes: [Barcode(rawValue: qr)]));
+        await tester.pumpAndSettle();
+        expect(observeCalls, 1);
+        expect(find.text('Afternoon Exit (OUT)'), findsOneWidget);
       },
     );
 
@@ -674,6 +864,104 @@ void main() {
           await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
         } finally {
           handle.dispose();
+        }
+      },
+    );
+
+    testWidgets(
+      'Light and dark themes use matching DASH logo variants, SnackBar/Dialog/Sheet surfaces, and scanner chrome',
+      (tester) async {
+        // 1. Verify theme tokens for SnackBar, Dialog, BottomSheet in both themes.
+        for (final brightness in Brightness.values) {
+          final theme = dashTheme(brightness);
+          final scheme = theme.colorScheme;
+          expect(
+            theme.snackBarTheme.backgroundColor,
+            scheme.surfaceContainerHigh,
+          );
+          expect(theme.snackBarTheme.contentTextStyle?.color, scheme.onSurface);
+          expect(theme.dialogTheme.backgroundColor, scheme.surface);
+          expect(theme.bottomSheetTheme.backgroundColor, scheme.surface);
+          expect(
+            DashLogoMark.assetForBrightness(brightness),
+            brightness == Brightness.dark
+                ? DashLogoMark.darkAsset
+                : DashLogoMark.lightAsset,
+          );
+        }
+
+        // 2. Verify DASH logo switches live between Light and Dark on Account <-> Events
+        // and persists in SharedPreferences.
+        SharedPreferences.setMockInitialValues({
+          'hnu_dash_appearance_v1': 'light',
+        });
+        final gateway = FakeGateway('staff-a');
+        addTearDown(gateway.close);
+        await tester.pumpWidget(buildApp(gateway));
+        await tester.pumpAndSettle();
+
+        AssetImage currentLogoImage() {
+          final img = tester.widget<Image>(
+            find.descendant(
+              of: find.byType(DashLogoMark),
+              matching: find.byType(Image),
+            ),
+          );
+          return img.image as AssetImage;
+        }
+
+        expect(currentLogoImage().assetName, DashLogoMark.lightAsset);
+
+        // Switch to Dark in Account and verify logo flips to dark variant.
+        await tester.tap(find.byKey(const Key('root-account')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Dark'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('root-events')));
+        await tester.pumpAndSettle();
+        expect(currentLogoImage().assetName, DashLogoMark.darkAsset);
+
+        // 3. Verify Scanner chrome surfaces follow active Light and Dark themes.
+        for (final brightness in Brightness.values) {
+          final theme = dashTheme(brightness);
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              home: StudentQrScannerPage(
+                scannerBuilder: (_, _, _) =>
+                    const ColoredBox(color: Colors.black),
+                session: ScannerSessionConfig(
+                  eventTitle: 'CCS Tech Summit 2026',
+                  organizationLabel: 'BSIT Society',
+                  checkpoints: const [
+                    ScannerCheckpointOption(
+                      id: 'cp-1',
+                      label: 'Morning Entry',
+                      direction: 'IN',
+                      windowLabel: 'Dec 16, 2026 · 08:00 – 10:00 PHT',
+                    ),
+                  ],
+                  initialCheckpointId: 'cp-1',
+                  initialSavedCount: 2,
+                  isLocalOnly: true,
+                  confirmTitle: 'Confirm local capture',
+                  confirmActionLabel: 'Save & next',
+                  confirmNotice: 'Local only.',
+                  onObserve: (_) async => throw UnimplementedError(),
+                  onConfirm: () async => throw UnimplementedError(),
+                  onCancel: () {},
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+          expect(scaffold.backgroundColor, theme.scaffoldBackgroundColor);
+          final titleText = tester.widget<Text>(
+            find.text('CCS Tech Summit 2026'),
+          );
+          expect(titleText.style?.color, theme.colorScheme.onSurface);
         }
       },
     );
