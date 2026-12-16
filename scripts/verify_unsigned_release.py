@@ -115,6 +115,7 @@ def apk_verify(apk):
     with zipfile.ZipFile(apk) as archive, apk.open("rb") as raw:
         names = archive.namelist()
         check(len(names) == len(set(names)), "duplicate ZIP entries")
+        check("assets/flutter_assets/kernel_blob.bin" not in names, "Flutter debug kernel present")
         v1 = [name for name in names if re.fullmatch(
             r"META-INF/(?:[^/]+\.(?:SF|RSA|DSA|EC)|SIG-[^/]+)", name, re.I
         )]
