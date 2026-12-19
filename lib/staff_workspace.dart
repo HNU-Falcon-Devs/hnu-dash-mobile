@@ -13,6 +13,7 @@ import 'offline_completion.dart';
 import 'organization_reads.dart';
 import 'scan_ingestion.dart';
 import 'secure_attendance_store.dart';
+import 'staff_invitations.dart';
 import 'student_qr_scanner.dart';
 import 'ui/account_sheet.dart';
 import 'ui/dash_components.dart';
@@ -87,7 +88,17 @@ class Checkpoint {
 }
 
 class SupabaseStaffGateway
-    implements StaffGateway, AccountIdentityGateway, OrganizationReadsGateway {
+    implements
+        StaffGateway,
+        AccountIdentityGateway,
+        OrganizationReadsGateway,
+        InvitationGateway {
+  @override
+  Future<InvitationCheck> activateInvitations(
+    String owner,
+    bool Function() current,
+  ) => checkStaffInvitations(client, owner, current);
+
   SupabaseStaffGateway(this.client);
 
   final SupabaseClient client;
@@ -260,6 +271,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   bool _busy = false;
   int _epoch = 0;
   int _accountEpoch = 0;
+  final _activationByOwner = <String, Future<InvitationCheck>>{};
+  int? _activatingGeneration;
+  bool _invitationsPending = true;
+  bool _showInvitationRetry = false;
   int _identityEpoch = 0;
   int _orgReadsEpoch = 0;
   AccountIdentity? _identity;
@@ -499,6 +514,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     _epoch++;
     _scanEpoch++;
     _accountEpoch++;
+    _invitationsPending = true;
+    _showInvitationRetry = false;
     _identityEpoch++;
     _orgReadsEpoch++;
     _v2DiscoveryEpoch++;
@@ -586,7 +603,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _clear();
       widget.onSessionChanged?.call(false);
       unawaited(widget.scanGateway?.close());
-    } else {
+    } else if (!_activationByOwner.containsKey(id)) {
       unawaited(_refreshIdentity());
     }
   }
@@ -1034,6 +1051,43 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   Future<void> _refresh() async {
     final id = _account;
     if (id == null || _offlineMode || _scanBusy) return;
+    final Object gateway = widget.gateway;
+    if (gateway is InvitationGateway && _invitationsPending) {
+      final generation = _accountEpoch;
+      bool current() => _validScanAccount(id, generation);
+      if (!current() || !_foreground || _activatingGeneration == generation) {
+        return;
+      }
+      _activatingGeneration = generation;
+      ++_epoch;
+      setState(() => _busy = true);
+      // A returning account must wait for its previous generation to drain.
+      final previous = _activationByOwner[id];
+      Future<InvitationCheck> activate() async {
+        if (previous != null) await previous;
+        if (!current() || !_foreground) return InvitationCheck.retryLater;
+        try {
+          return await gateway.activateInvitations(
+            id,
+            () => current() && _foreground,
+          );
+        } catch (_) {
+          return InvitationCheck.retryLater;
+        }
+      }
+
+      final operation = _activationByOwner[id] = activate();
+      final result = await operation;
+      if (_activationByOwner[id] == operation) _activationByOwner.remove(id);
+      if (!current()) return;
+      _activatingGeneration = null;
+      setState(() {
+        _busy = false;
+        _invitationsPending = result == InvitationCheck.retryLater;
+        _showInvitationRetry = _invitationsPending;
+      });
+      if (!_foreground || _offlineMode || _scanBusy) return;
+    }
     unawaited(_refreshIdentity());
     if (_supportsV2) {
       unawaited(_refreshV2Discovery());
@@ -2145,7 +2199,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             ? null
             : () {
                 Navigator.of(context).pop();
-                unawaited(_refreshIdentity());
+                unawaited(
+                  _showInvitationRetry ? _refresh() : _refreshIdentity(),
+                );
               },
         canOpenOrganization: canChangeDestination,
         onSelectOrganization: _openOrganization,
@@ -2543,6 +2599,11 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           children: [
             const DashAlphaStrip(),
             if (_showOfflineStrip) const DashOfflineStrip(),
+            if (_showInvitationRetry && !_offlineMode && _selected == null)
+              const Text(
+                'Invitations could not be checked. Refresh assignments online to retry.',
+                textAlign: TextAlign.center,
+              ),
             if (showTopLinearProgress) const LinearProgressIndicator(),
             Expanded(child: bodyContent),
           ],

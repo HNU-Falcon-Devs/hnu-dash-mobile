@@ -12,6 +12,7 @@ import 'package:hnu_dash_mobile/offline_v2.dart';
 import 'package:hnu_dash_mobile/offline_v2_gateway.dart';
 import 'package:hnu_dash_mobile/scan_ingestion.dart';
 import 'package:hnu_dash_mobile/secure_attendance_store.dart';
+import 'package:hnu_dash_mobile/staff_invitations.dart';
 import 'package:hnu_dash_mobile/staff_workspace.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -122,7 +123,17 @@ V2AssignedEvent assignedDetail({String state = 'DRAFT', bool exists = false}) {
 }
 
 class EntryStaffGateway extends SupabaseStaffGateway {
-  EntryStaffGateway(super.client);
+  EntryStaffGateway(super.client, this.requests);
+  final List<String> requests;
+
+  @override
+  Future<InvitationCheck> activateInvitations(
+    String owner,
+    bool Function() current,
+  ) async {
+    requests.add('activation');
+    return InvitationCheck.complete;
+  }
 
   Completer<List<StaffEvent>>? pendingLegacy;
 
@@ -138,6 +149,7 @@ class EntryStaffGateway extends SupabaseStaffGateway {
 
   @override
   Future<List<StaffEvent>> events() async {
+    requests.add('legacy');
     if (pendingLegacy != null) return pendingLegacy!.future;
     return [
       StaffEvent('legacy-event', 'Legacy assembly', issued, issued, 'DRAFT'),
@@ -1702,7 +1714,7 @@ void main() {
           httpClient: transport,
         );
       });
-      final gateway = EntryStaffGateway(client);
+      final gateway = EntryStaffGateway(client, requests);
       final scanner = SupabaseStaffScanGateway.test(
         currentStaffId: () => staffA,
         currentSession: gateway.currentStaffSession,
@@ -1718,6 +1730,8 @@ void main() {
         final home = StaffWorkspace(gateway: gateway, scanGateway: scanner);
         await tester.pumpWidget(MaterialApp(home: home));
         await tester.pumpAndSettle();
+        expect(requests.first, 'activation');
+        expect(requests, contains('legacy'));
         expect(requests, contains('my_account_identity'));
         expect(requests, contains('list_assigned_events_v2'));
         expect(requests, contains('organizations'));
