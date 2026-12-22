@@ -7,8 +7,10 @@ import 'account_identity.dart';
 import 'dash_theme.dart';
 import 'entry_v2.dart';
 import 'offline_capture.dart';
+import 'offline_roster_metadata.dart';
 import 'offline_v2.dart';
 import 'offline_v2_gateway.dart';
+import 'roster_connectivity.dart';
 import 'secure_attendance_store.dart';
 import 'student_qr_scanner.dart';
 import 'ui/dash_components.dart';
@@ -28,6 +30,7 @@ class EntryV2Workspace extends StatefulWidget {
     this.initialOrganizationNames = const {},
     this.autoResumeCapture = false,
     this.focusedMode = false,
+    this.connectivityChanges,
   });
 
   final OfflineV2Controller controller;
@@ -40,6 +43,7 @@ class EntryV2Workspace extends StatefulWidget {
   final Map<String, String> initialOrganizationNames;
   final bool autoResumeCapture;
   final bool focusedMode;
+  final Stream<bool>? connectivityChanges;
 
   @override
   State<EntryV2Workspace> createState() => _EntryV2WorkspaceState();
@@ -49,6 +53,8 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     with WidgetsBindingObserver {
   OfflineV2Controller get controller => widget.controller;
   StreamSubscription<String?>? _auth;
+  StreamSubscription<bool>? _connectivity;
+  final _rosterReconnect = RosterReconnectRevalidator();
   List<V2AssignedEvent> _events = [];
   Map<String, String> _organizationNames = const {};
   V2AssignedEvent? _detail;
@@ -82,6 +88,28 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     _organizationNames = Map<String, String>.from(
       widget.initialOrganizationNames,
     );
+    _connectivity = (widget.connectivityChanges ?? rosterConnectivity).listen((
+      connected,
+    ) {
+      if (connected &&
+          mounted &&
+          _foreground &&
+          controller.accountAvailable &&
+          controller.collecting) {
+        final epoch = _epoch;
+        final id = controller.selected?.preparation.id;
+        unawaited(
+          _rosterReconnect.trigger(() {
+            if (!_current(epoch) ||
+                !controller.collecting ||
+                controller.selected?.preparation.id != id) {
+              return Future.value(RosterDownloadOutcome.transportOrInterrupted);
+            }
+            return controller.revalidateCollectingRoster();
+          }),
+        );
+      }
+    }, onError: (Object _) {});
     _auth = widget.accountChanges.listen((_) {
       if (!controller.accountAvailable) {
         controller.detach();
@@ -128,6 +156,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
+      _rosterReconnect.cancelQueued();
       _epoch++;
       controller.suspend();
       if (mounted) {
@@ -164,6 +193,8 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     _epoch++;
     controller.suspend();
     unawaited(_auth?.cancel());
+    _rosterReconnect.cancelQueued();
+    unawaited(_connectivity?.cancel());
     WidgetsBinding.instance.removeObserver(this);
     _taskScroll.dispose();
     super.dispose();
@@ -493,7 +524,6 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
           activePending = pending;
           final student = await controller.lookupRosterStudent(
             pending.studentId,
-            clockNow: pending.observation,
           );
           final cp = saved.preparation.checkpoints.singleWhere(
             (c) => c.id == pending.checkpointId,
@@ -509,6 +539,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
             maskedStudentId: maskStudentId(pending.studentId),
             studentFullName: student?.fullName,
             studentYearLevel: student?.yearLevelLabel,
+            rosterDisplayLease: student?.displayLease,
             checkpointLabel: cp.label,
             checkpointDirection: cp.direction,
             warningTitle: pending.warning != null ? 'Schedule warning' : null,

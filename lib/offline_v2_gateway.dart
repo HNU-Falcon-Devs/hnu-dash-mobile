@@ -114,6 +114,8 @@ class OfflineV2Controller {
   bool _busy = false;
   bool _captureOperation = false;
   int _networkEpoch = 0;
+  int _rosterEpoch = 0;
+  bool _rosterRevalidating = false;
   int _segment = 0;
   V2PendingQr? _pending;
   bool _warningAccepted = false;
@@ -274,6 +276,7 @@ class OfflineV2Controller {
   }
 
   void stop() {
+    _rosterEpoch++;
     _collecting = false;
     _checkpoint = null;
     _segment++;
@@ -449,13 +452,55 @@ class OfflineV2Controller {
     });
   }
 
+  /// Connectivity-triggered display-only refresh, deliberately separate from
+  /// the capture and sync operation lock. A denial invalidates only metadata.
+  Future<RosterDownloadOutcome> revalidateCollectingRoster() async {
+    final rpc = _rosterRpc;
+    final id = _selected;
+    if (rpc == null ||
+        id == null ||
+        _rosterRevalidating ||
+        !accountAvailable ||
+        !_foreground() ||
+        !_collecting) {
+      return RosterDownloadOutcome.transportOrInterrupted;
+    }
+    final generation = _rosterEpoch;
+    _rosterRevalidating = true;
+    try {
+      final saved = _store.readV2Preparation(id);
+      if (!saved.canCapture) return RosterDownloadOutcome.revokedOrUnavailable;
+      return await downloadAndSaveRosterMetadata(
+        store: _store,
+        policyVersion: 2,
+        preparationId: id,
+        eventId: saved.scope.eventId,
+        assignmentId: saved.scope.assignmentId,
+        staffUserId: _owner,
+        expectedRosterFrozenAt: offlineInstant(
+          saved.preparation.receipt['roster_frozen_at'],
+        ),
+        session: _liveSession,
+        shouldContinue: () =>
+            accountAvailable &&
+            _foreground() &&
+            _collecting &&
+            _selected == id &&
+            generation == _rosterEpoch,
+        rpc: rpc,
+        clock: _clock,
+      );
+    } catch (_) {
+      return RosterDownloadOutcome.transportOrInterrupted;
+    } finally {
+      _rosterRevalidating = false;
+    }
+  }
+
   /// Exact display-only frozen student identity lookup for scanner
   /// confirmation. Nonblocking: returns null on missing, expired, rebooted,
   /// or uncertain-clock state without affecting capture authority.
-  Future<OfflineRosterStudent?> lookupRosterStudent(
-    String studentId, {
-    V2Observation? clockNow,
-  }) async {
+  Future<OfflineRosterStudent?> lookupRosterStudent(String studentId) async {
     if (!accountAvailable || !_foreground() || !_collecting) return null;
     final id = _selected;
     if (id == null) return null;
@@ -469,7 +514,8 @@ class OfflineV2Controller {
           null) {
         return null;
       }
-      final now = clockNow ?? await _clock();
+      final sinceObservation = Stopwatch()..start();
+      final now = await _clock();
       if (!accountAvailable ||
           !_foreground() ||
           !_collecting ||
@@ -481,6 +527,7 @@ class OfflineV2Controller {
         preparationId: id,
         studentId: studentId,
         clockNow: now,
+        sinceObservation: sinceObservation,
       );
     } catch (_) {
       return null;

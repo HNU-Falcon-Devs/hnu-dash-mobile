@@ -10,6 +10,7 @@ import 'secure_attendance_store.dart';
 
 const _policy2MaxDisplayWindowMs = 24 * 60 * 60 * 1000;
 const _defaultPageLimit = 100;
+const _downloadBudget = Duration(seconds: 15);
 
 /// Pinned-bearer RPC invoker for preparation-scoped offline roster metadata.
 typedef RosterMetadataRpc = Future<dynamic> Function(
@@ -213,10 +214,18 @@ Future<RosterDownloadOutcome> downloadAndSaveRosterMetadata({
     return RosterDownloadOutcome.transportOrInterrupted;
   }
 
+  // Bound the optional display download independently of attendance evidence.
+  // A timed-out read cannot commit when its underlying response arrives later.
+  final budget = Stopwatch()..start();
+  Duration remainingBudget() {
+    final remaining = _downloadBudget - budget.elapsed;
+    return remaining > Duration.zero ? remaining : Duration.zero;
+  }
+
   // Anchor strictly to monotonic elapsed time + boot ID BEFORE first dispatch.
   final V2Observation dispatchClock;
   try {
-    dispatchClock = await clock();
+    dispatchClock = await clock().timeout(remainingBudget());
   } catch (_) {
     return RosterDownloadOutcome.uncertainClock;
   }
@@ -242,13 +251,15 @@ Future<RosterDownloadOutcome> downloadAndSaveRosterMetadata({
   int? minRemainingMs;
 
   while (true) {
-    if (!shouldContinue() || store.staffUserId != staffUserId) {
+    if (!shouldContinue() ||
+        store.staffUserId != staffUserId ||
+        remainingBudget() == Duration.zero) {
       return RosterDownloadOutcome.transportOrInterrupted;
     }
 
     final StaffScanSession? auth;
     try {
-      auth = await session();
+      auth = await session().timeout(remainingBudget());
     } catch (_) {
       return RosterDownloadOutcome.transportOrInterrupted;
     }
@@ -266,7 +277,7 @@ Future<RosterDownloadOutcome> downloadAndSaveRosterMetadata({
         'p_preparation_id': preparationId,
         'p_after_student_id': cursor,
         'p_limit': pageLimit,
-      }, auth.accessToken);
+      }, auth.accessToken).timeout(remainingBudget());
     } on PostgrestException catch (error) {
       if (!shouldContinue() || store.staffUserId != staffUserId) {
         return RosterDownloadOutcome.transportOrInterrupted;
@@ -383,6 +394,24 @@ Future<RosterDownloadOutcome> downloadAndSaveRosterMetadata({
   }
 
   final deadlineElapsedMs = anchorElapsedMs + minRemainingMs;
+  final V2Observation commitClock;
+  try {
+    commitClock = await clock().timeout(remainingBudget());
+  } catch (_) {
+    return RosterDownloadOutcome.uncertainClock;
+  }
+  if (!shouldContinue() || store.staffUserId != staffUserId) {
+    return RosterDownloadOutcome.transportOrInterrupted;
+  }
+  final commitElapsed = commitClock.elapsedMs;
+  if (commitClock.boot != anchorBoot ||
+      commitElapsed == null ||
+      commitElapsed < anchorElapsedMs) {
+    return RosterDownloadOutcome.uncertainClock;
+  }
+  if (commitElapsed >= deadlineElapsedMs) {
+    return RosterDownloadOutcome.revokedOrUnavailable;
+  }
   try {
     store.saveRosterMetadata(
       policyVersion: policyVersion,

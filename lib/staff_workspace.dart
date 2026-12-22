@@ -11,6 +11,7 @@ import 'entry_v2_workspace.dart';
 import 'offline_capture.dart';
 import 'offline_completion.dart';
 import 'organization_reads.dart';
+import 'roster_connectivity.dart';
 import 'scan_ingestion.dart';
 import 'secure_attendance_store.dart';
 import 'staff_invitations.dart';
@@ -318,6 +319,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   int _syncEpoch = 0;
   int _offlineOffset = 0;
   Timer? _offlineTimer;
+  StreamSubscription<bool>? _rosterNetwork;
+  final _rosterReconnect = RosterReconnectRevalidator();
 
   OfflineScanGateway? get _offlineGateway {
     final Object? gateway = widget.scanGateway;
@@ -427,6 +430,35 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     WidgetsBinding.instance.addObserver(this);
     _account = widget.gateway.account;
     _auth = widget.gateway.authChanges.listen(_onAuth, onError: _onAuthError);
+    _rosterNetwork = rosterConnectivity.listen((connected) {
+      final preparation = _offlinePreparation;
+      final gateway = widget.scanGateway;
+      final owner = _account;
+      final generation = _accountEpoch;
+      final epoch = _syncEpoch;
+      if (connected &&
+          mounted &&
+          _foreground &&
+          _offlineMode &&
+          owner != null &&
+          preparation != null &&
+          gateway is OfflineRosterMetadataGateway) {
+        unawaited(
+          _rosterReconnect.trigger(
+            () => (gateway as OfflineRosterMetadataGateway)
+                .revalidateOfflineRosterMetadata(
+                  preparation.id,
+                  () =>
+                      _validScanAccount(owner, generation) &&
+                      _foreground &&
+                      _offlineMode &&
+                      _offlinePreparation?.id == preparation.id &&
+                      epoch == _syncEpoch,
+                ),
+          ),
+        );
+      }
+    }, onError: (Object _) {});
     if (_account != null) {
       _refresh();
       _bindScanAccount(_account!);
@@ -521,11 +553,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     _v2DiscoveryEpoch++;
     _syncEpoch++;
     _offlineTimer?.cancel();
-    final confirmation = _offlineConfirmationRoute;
-    _offlineConfirmationRoute = null;
-    if (confirmation != null && confirmation.isActive) {
-      confirmation.navigator?.removeRoute(confirmation);
-    }
+    _dismissOfflineConfirmation();
     setState(() {
       _destination = DashDestination.home;
       _activeOrganizationId = null;
@@ -1314,6 +1342,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   }
 
   void _invalidateOffline() {
+    _dismissOfflineConfirmation();
     _offlineGateway?.invalidateOffline();
     _offlineTimer?.cancel();
     setState(() {
@@ -1457,7 +1486,17 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     }
   }
 
+  void _dismissOfflineConfirmation() {
+    _rosterReconnect.cancelQueued();
+    final confirmation = _offlineConfirmationRoute;
+    _offlineConfirmationRoute = null;
+    if (confirmation != null && confirmation.isActive) {
+      confirmation.navigator?.removeRoute(confirmation);
+    }
+  }
+
   void _exitOffline() {
+    _dismissOfflineConfirmation();
     _offlineGateway?.suspendOffline();
     _offlineTimer?.cancel();
     setState(() {
@@ -1530,11 +1569,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           !isApprovedDevelopmentStudentId(studentId)) {
         return;
       }
-      OfflineRosterStudent? rosterStudent;
-      if (gateway is OfflineRosterMetadataGateway) {
-        rosterStudent = await (gateway as OfflineRosterMetadataGateway)
-            .lookupOfflineRosterStudent(preparation.id, studentId);
-      }
+      final rosterStudent = gateway is OfflineRosterMetadataGateway
+          ? await (gateway as OfflineRosterMetadataGateway)
+                .lookupOfflineRosterStudent(preparation.id, studentId)
+          : null;
       if (!mounted || !valid()) return;
       final confirmation = DialogRoute<bool>(
         context: context,
@@ -1547,21 +1585,28 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             children: [
               DashSummaryBox(
                 children: [
-                  if (rosterStudent != null) ...[
-                    DashKeyValueRow(
-                      label: 'Student',
-                      value: rosterStudent.fullName,
-                      highlight: true,
+                  RosterIdentityVisibility(
+                    lease: rosterStudent?.displayLease,
+                    builder: (visible) => Column(
+                      children: [
+                        if (visible && rosterStudent != null) ...[
+                          DashKeyValueRow(
+                            label: 'Student',
+                            value: rosterStudent.fullName,
+                            highlight: true,
+                          ),
+                          DashKeyValueRow(
+                            label: 'Year level',
+                            value: rosterStudent.yearLevelLabel,
+                          ),
+                        ] else
+                          const DashKeyValueRow(
+                            label: 'Student details',
+                            value: 'Student details unavailable',
+                          ),
+                      ],
                     ),
-                    DashKeyValueRow(
-                      label: 'Year level',
-                      value: rosterStudent.yearLevelLabel,
-                    ),
-                  ] else
-                    const DashKeyValueRow(
-                      label: 'Student details',
-                      value: 'Student details unavailable',
-                    ),
+                  ),
                   DashKeyValueRow(
                     label: 'Student ID',
                     value: maskStudentId(studentId),
@@ -1991,6 +2036,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     _orgReadsEpoch++;
     _v2DiscoveryEpoch++;
     _auth?.cancel();
+    _rosterReconnect.cancelQueued();
+    _rosterNetwork?.cancel();
     _offlineTimer?.cancel();
     unawaited(widget.scanGateway?.close());
     super.dispose();
