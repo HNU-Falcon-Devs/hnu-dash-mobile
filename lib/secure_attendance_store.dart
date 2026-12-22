@@ -71,6 +71,7 @@ class SecureAttendanceStore {
   final Database _database;
   final String staffUserId;
   bool _closed = false;
+  final _rosterVisibility = <(int, String), ValueNotifier<bool>>{};
 
   static Future<SecureAttendanceStore> openOnDevice({
     required String staffUserId,
@@ -1057,6 +1058,7 @@ class SecureAttendanceStore {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _invalidateRosterVisibility();
     _database.close();
   }
 

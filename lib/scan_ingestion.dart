@@ -258,6 +258,7 @@ class SupabaseStaffScanGateway
   SecureAttendanceStore? _store;
   String? _staffUserId;
   int _bindingEpoch = 0;
+  bool _rosterRevalidating = false;
   Future<void> _opening = Future<void>.value();
   Object? _operation;
   int _offlineEpoch = 0;
@@ -410,6 +411,7 @@ class SupabaseStaffScanGateway
       return null;
     }
     try {
+      final sinceObservation = Stopwatch()..start();
       final now = await _rosterClock();
       if (!identical(_store, store) ||
           _staffUserId != staff ||
@@ -423,6 +425,7 @@ class SupabaseStaffScanGateway
         preparationId: preparationId,
         studentId: studentId,
         clockNow: now,
+        sinceObservation: sinceObservation,
       );
     } catch (_) {
       return null;
@@ -433,22 +436,40 @@ class SupabaseStaffScanGateway
   Future<RosterDownloadOutcome> revalidateOfflineRosterMetadata(
     String preparationId,
     bool Function() shouldContinue,
-  ) => _exclusive(() async {
-    _ensureCurrentAccount();
-    final store = _store!;
-    final staff = _staffUserId!;
-    final summary = store.preparationSummary(preparationId);
-    if (summary.captureStopped) {
-      store.clearRosterMetadata(policyVersion: 1, preparationId: preparationId);
-      return RosterDownloadOutcome.revokedOrUnavailable;
+  ) async {
+    final store = _store;
+    final staff = _staffUserId;
+    final guard = _offlineGuard;
+    if (store == null ||
+        staff == null ||
+        guard == null ||
+        guard.preparation.id != preparationId ||
+        !_captureReady ||
+        _rosterRevalidating ||
+        !shouldContinue()) {
+      return RosterDownloadOutcome.transportOrInterrupted;
     }
-    return _downloadPolicy1Roster(
-      store,
-      staff,
-      summary.preparation,
-      shouldContinue,
-    );
-  });
+    final captureEpoch = _captureEpoch;
+    final bindingEpoch = _bindingEpoch;
+    _rosterRevalidating = true;
+    try {
+      return await _downloadPolicy1Roster(
+        store,
+        staff,
+        guard.preparation,
+        () =>
+            shouldContinue() &&
+            _captureReady &&
+            identical(_offlineGuard, guard) &&
+            captureEpoch == _captureEpoch &&
+            bindingEpoch == _bindingEpoch,
+      );
+    } catch (_) {
+      return RosterDownloadOutcome.transportOrInterrupted;
+    } finally {
+      _rosterRevalidating = false;
+    }
+  }
 
   @override
   Future<void> close() async {

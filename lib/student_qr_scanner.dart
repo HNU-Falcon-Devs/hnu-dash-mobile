@@ -7,6 +7,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'dash_theme.dart';
 import 'development_scan_policy.dart';
+import 'secure_attendance_store.dart';
 import 'ui/dash_components.dart';
 
 enum ScannerProblem { permissionDenied, unavailable }
@@ -39,6 +40,7 @@ class ScannerObservation {
     required this.checkpointDirection,
     this.studentFullName,
     this.studentYearLevel,
+    this.rosterDisplayLease,
     this.warningTitle,
     this.warningMessage,
     this.requiresWarningAck = false,
@@ -53,6 +55,7 @@ class ScannerObservation {
   /// projection or synthetic test fixture. Never used as local eligibility.
   final String? studentFullName;
   final String? studentYearLevel;
+  final RosterDisplayLease? rosterDisplayLease;
   final String? warningTitle;
   final String? warningMessage;
   final bool requiresWarningAck;
@@ -1318,9 +1321,17 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                         const SizedBox(height: DashSpace.md),
                         DashSummaryBox(
                           children: [
-                            _ScannerStudentIdentityBlock(
-                              fullName: obs.studentFullName,
-                              yearLevel: obs.studentYearLevel,
+                            RosterIdentityVisibility(
+                              lease: obs.rosterDisplayLease,
+                              builder: (visible) =>
+                                  _ScannerStudentIdentityBlock(
+                                    fullName: visible
+                                        ? obs.studentFullName
+                                        : null,
+                                    yearLevel: visible
+                                        ? obs.studentYearLevel
+                                        : null,
+                                  ),
                             ),
                             const Padding(
                               padding: EdgeInsets.symmetric(
@@ -1722,6 +1733,73 @@ class _ReticlePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _ReticlePainter oldDelegate) =>
       oldDelegate.color != color;
+}
+
+/// Keeps a displayed identity within its original metadata deadline without
+/// changing the pending scan or requiring network access.
+class RosterIdentityVisibility extends StatefulWidget {
+  const RosterIdentityVisibility({
+    super.key,
+    required this.lease,
+    required this.builder,
+  });
+
+  final RosterDisplayLease? lease;
+  final Widget Function(bool visible) builder;
+
+  @override
+  State<RosterIdentityVisibility> createState() =>
+      _RosterIdentityVisibilityState();
+}
+
+class _RosterIdentityVisibilityState extends State<RosterIdentityVisibility> {
+  Timer? _timer;
+  bool _expired = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.lease?.validity.addListener(_invalidate);
+    _scheduleExpiry();
+  }
+
+  @override
+  void didUpdateWidget(RosterIdentityVisibility oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.lease, widget.lease)) {
+      oldWidget.lease?.validity.removeListener(_invalidate);
+      widget.lease?.validity.addListener(_invalidate);
+      _scheduleExpiry();
+    }
+  }
+
+  void _invalidate() {
+    if (!mounted) return;
+    _timer?.cancel();
+    setState(() => _expired = true);
+  }
+
+  void _scheduleExpiry() {
+    _timer?.cancel();
+    final remaining = widget.lease?.remaining;
+    _expired = remaining != null && remaining <= Duration.zero;
+    if (remaining != null && !_expired) {
+      _timer = Timer(remaining, _invalidate);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(
+    !_expired &&
+        (widget.lease?.remaining ?? const Duration(seconds: 1)) > Duration.zero,
+  );
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    widget.lease?.validity.removeListener(_invalidate);
+    super.dispose();
+  }
 }
 
 class _ScannerStudentIdentityBlock extends StatelessWidget {

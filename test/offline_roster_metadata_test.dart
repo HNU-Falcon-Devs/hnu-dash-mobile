@@ -521,6 +521,118 @@ void main() {
       );
     });
 
+    test('rejects a download that expires or reboots before commit and mismatched assignment', () async {
+      final store = await openStore();
+      addTearDown(store.close);
+      _saveV2Prep(store, preparationId: _prep1);
+      for (final (boot, elapsed, expected) in [
+        ('boot-2', 2000, RosterDownloadOutcome.uncertainClock),
+        ('boot-1', 86401000, RosterDownloadOutcome.revokedOrUnavailable),
+      ]) {
+        var reads = 0;
+        final outcome = await downloadAndSaveRosterMetadata(
+          store: store,
+          policyVersion: 2,
+          preparationId: _prep1,
+          eventId: _event1,
+          assignmentId: _assign1,
+          staffUserId: _staffA,
+          session: () async =>
+              const StaffScanSession(staffUserId: _staffA, accessToken: 'tok'),
+          shouldContinue: () => true,
+          clock: () async => reads++ == 0
+              ? V2Observation(elapsedMs: 1000, boot: 'boot-1')
+              : V2Observation(elapsedMs: elapsed, boot: boot),
+          rpc: (_, _, _) async => _rosterPage(
+            totalCount: 1,
+            students: [
+              {
+                'student_id': 'SYNTHETIC-001',
+                'full_name': 'Synthetic Student',
+                'year_level': 3,
+              },
+            ],
+          ),
+        );
+        expect(outcome, expected);
+        expect(store.rosterMetadataInstallationCounts(), (
+          preparations: 0,
+          rows: 0,
+        ));
+      }
+      expect(
+        () => store.saveRosterMetadata(
+          policyVersion: 2,
+          preparationId: _prep1,
+          eventId: _event1,
+          assignmentId: _assign2,
+          rosterFrozenAt: _frozenIso,
+          anchorBoot: 'boot-1',
+          anchorElapsedMs: 1000,
+          deadlineElapsedMs: 2000,
+          entries: const [
+            OfflineRosterStudent(
+              studentId: 'SYNTHETIC-001',
+              fullName: 'Synthetic Student',
+              yearLevel: 3,
+            ),
+          ],
+        ),
+        throwsStateError,
+      );
+      expect(store.rosterMetadataInstallationCounts(), (
+        preparations: 0,
+        rows: 0,
+      ));
+    });
+
+    test(
+      'active roster response is discarded after collection scope changes',
+      () async {
+        final store = await openStore();
+        addTearDown(store.close);
+        _saveV2Prep(store, preparationId: _prep1);
+        final entered = Completer<void>();
+        final reply = Completer<dynamic>();
+        final controller = OfflineV2Controller(
+          store: store,
+          currentStaffId: () => _staffA,
+          accountEpoch: () => 1,
+          liveSession: () async =>
+              const StaffScanSession(staffUserId: _staffA, accessToken: 'tok'),
+          foreground: () => true,
+          rpc: (_, _, _) async => fail('attendance RPC must not be called'),
+          rosterRpc: (_, _, _) {
+            entered.complete();
+            return reply.future;
+          },
+          clock: () async => V2Observation(elapsedMs: 2000, boot: 'boot-1'),
+        );
+        controller.selectSaved(_prep1);
+        controller.resume();
+        final request = controller.revalidateCollectingRoster();
+        await entered.future;
+        controller.stop();
+        reply.complete(
+          _rosterPage(
+            totalCount: 1,
+            students: [
+              {
+                'student_id': 'SYNTHETIC-001',
+                'full_name': 'Synthetic Student',
+                'year_level': 3,
+              },
+            ],
+          ),
+        );
+        expect(await request, RosterDownloadOutcome.transportOrInterrupted);
+        expect(store.rosterMetadataInstallationCounts(), (
+          preparations: 0,
+          rows: 0,
+        ));
+      },
+    );
+
     test('enforces installation cap of max 3 cached preparations and 3,000 rows without touching evidence', () async {
       final store = await openStore();
       addTearDown(store.close);
@@ -1035,6 +1147,10 @@ void main() {
         );
 
         var currentClockMs = 5000;
+        final connectivity = StreamController<bool>.broadcast();
+        addTearDown(connectivity.close);
+        final rosterResponse = Completer<dynamic>();
+        var rosterCalls = 0;
         final controller = OfflineV2Controller(
           store: store,
           currentStaffId: () => _staffA,
@@ -1043,6 +1159,13 @@ void main() {
               const StaffScanSession(staffUserId: _staffA, accessToken: 'tok'),
           foreground: () => true,
           rpc: (_, _, _) async => throw UnimplementedError(),
+          rosterRpc: (name, params, bearer) {
+            expect(name, 'list_offline_preparation_roster_v2');
+            expect(params['p_preparation_id'], prep.id);
+            expect(bearer, 'tok');
+            rosterCalls++;
+            return rosterResponse.future;
+          },
           clock: () async => V2Observation(
             elapsedMs: currentClockMs,
             boot: 'boot-1',
@@ -1067,6 +1190,7 @@ void main() {
               controller: controller,
               discovery: discovery,
               accountChanges: authChanges.stream,
+              connectivityChanges: connectivity.stream,
               initialPreparationId: prep.id,
               initialOrganizationNames: const {
                 _orgId: 'Society of Computing Scholars',
@@ -1102,6 +1226,14 @@ void main() {
         // Raw full ID must never be disclosed in UI.
         expect(find.text(matchedId), findsNothing);
 
+        // An already-visible name must not survive its display deadline.
+        // The pending scan remains confirmable with the honest fallback.
+        currentClockMs = 500000;
+        await tester.pump(const Duration(milliseconds: 495000));
+        await tester.pumpAndSettle();
+        expect(find.text('Mikaela S. Alonzo'), findsNothing);
+        expect(find.text('Student details unavailable'), findsOneWidget);
+
         await tester.ensureVisible(find.text('Save & next'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Save & next'));
@@ -1121,6 +1253,83 @@ void main() {
         await tester.pumpAndSettle();
 
         // 3. Backgrounding immediately hides visible identity and dismisses scanner.
+        store.saveRosterMetadata(
+          policyVersion: 2,
+          preparationId: prep.id,
+          eventId: _event1,
+          assignmentId: _assign1,
+          rosterFrozenAt: _frozenIso,
+          anchorBoot: 'boot-1',
+          anchorElapsedMs: currentClockMs,
+          deadlineElapsedMs: currentClockMs + 500000,
+          entries: [
+            OfflineRosterStudent(
+              studentId: matchedId,
+              fullName: 'Mikaela S. Alonzo',
+              yearLevel: 3,
+            ),
+          ],
+        );
+        emitQr(matchedId);
+        await tester.pumpAndSettle();
+        expect(find.text('Mikaela S. Alonzo'), findsOneWidget);
+
+        connectivity.add(false);
+        connectivity.add(true);
+        await tester.pump();
+        expect(rosterCalls, 1);
+        connectivity.add(false);
+        connectivity.add(true);
+        await tester.pump();
+        expect(rosterCalls, 1); // Deduplicate a restoration while in flight.
+
+        // Local confirmation is independent of the outstanding network read.
+        await tester.ensureVisible(find.text('Save & next'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Save & next'));
+        await tester.pumpAndSettle();
+        expect(store.unresolvedV2Claims(prep.id), hasLength(3));
+        expect(rosterResponse.isCompleted, isFalse);
+
+        emitQr(matchedId);
+        await tester.pumpAndSettle();
+        expect(find.text('Mikaela S. Alonzo'), findsOneWidget);
+        rosterResponse.completeError(
+          const PostgrestException(message: 'Denied', code: '42501'),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Mikaela S. Alonzo'), findsNothing);
+        expect(find.text('Student details unavailable'), findsOneWidget);
+        expect(store.unresolvedV2Claims(prep.id), hasLength(3));
+        expect(controller.collecting, isTrue);
+        expect(
+          store.readRosterMetadataHeader(
+            policyVersion: 2,
+            preparationId: prep.id,
+          ),
+          isNull,
+        );
+        await tester.ensureVisible(find.text('Cancel'));
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        store.saveRosterMetadata(
+          policyVersion: 2,
+          preparationId: prep.id,
+          eventId: _event1,
+          assignmentId: _assign1,
+          rosterFrozenAt: _frozenIso,
+          anchorBoot: 'boot-1',
+          anchorElapsedMs: currentClockMs,
+          deadlineElapsedMs: currentClockMs + 500000,
+          entries: [
+            OfflineRosterStudent(
+              studentId: matchedId,
+              fullName: 'Mikaela S. Alonzo',
+              yearLevel: 3,
+            ),
+          ],
+        );
         emitQr(matchedId);
         await tester.pumpAndSettle();
         expect(find.text('Mikaela S. Alonzo'), findsOneWidget);
@@ -1139,7 +1348,7 @@ void main() {
 
         // 4. Verify equivalent evidence payloads & zero PII leakage into claims/messages!
         final claims = store.unresolvedV2Claims(prep.id);
-        expect(claims, hasLength(2));
+        expect(claims, hasLength(3));
         final withMeta = claims[0];
         final withoutMeta = claims[1];
         expect(

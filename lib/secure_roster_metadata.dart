@@ -42,6 +42,18 @@ void _createRosterMetadataSchema(Database database) {
   ''');
 }
 
+/// A presentation deadline anchored before the platform clock observation.
+class RosterDisplayLease {
+  RosterDisplayLease(this._sinceObservation, this._duration, this.validity);
+
+  final Stopwatch _sinceObservation;
+  final Duration _duration;
+  final ValueListenable<bool> validity;
+
+  Duration get remaining =>
+      validity.value ? _duration - _sinceObservation.elapsed : Duration.zero;
+}
+
 /// Display-only frozen student identity for offline confirmation.
 /// Never eligibility authority; never persisted into evidence, logs, or history.
 class OfflineRosterStudent {
@@ -49,11 +61,13 @@ class OfflineRosterStudent {
     required this.studentId,
     required this.fullName,
     required this.yearLevel,
+    this.displayLease,
   });
 
   final String studentId;
   final String fullName;
   final int yearLevel;
+  final RosterDisplayLease? displayLease;
 
   String get yearLevelLabel => switch (yearLevel) {
     1 => '1st Year',
@@ -71,7 +85,15 @@ class OfflineRosterStudent {
 /// Separate from evidence and accounting tables; clearing metadata never
 /// removes, mutates, or reattributes unresolved claims or recovery receipts.
 extension OfflineRosterMetadataStore on SecureAttendanceStore {
+  void _invalidateRosterVisibility() {
+    for (final signal in _rosterVisibility.values) {
+      signal.value = false;
+    }
+    _rosterVisibility.clear();
+  }
+
   void _deleteRosterMetadataInTx(int policyVersion, String preparationId) {
+    _rosterVisibility.remove((policyVersion, preparationId))?.value = false;
     _database.execute(
       'DELETE FROM offline_roster_metadata '
       'WHERE policy_version = ? AND preparation_id = ?;',
@@ -121,8 +143,9 @@ extension OfflineRosterMetadataStore on SecureAttendanceStore {
       if (policyVersion == 1) {
         final prep = _database.select(
           '''
-          SELECT p.event_id, a.intent_count, a.terminal
+          SELECT p.event_id, r.assignment_id, a.intent_count, a.terminal
           FROM offline_preparations p
+          JOIN offline_requests r ON r.request_id = p.request_id
           LEFT JOIN offline_accounting a
             ON a.preparation_id = p.preparation_id
            AND a.staff_user_id = p.staff_user_id
@@ -132,6 +155,7 @@ extension OfflineRosterMetadataStore on SecureAttendanceStore {
         );
         if (prep.length != 1 ||
             prep.single['event_id'] != eventId ||
+            prep.single['assignment_id'] != assignmentId ||
             prep.single['intent_count'] != null ||
             prep.single['terminal'] != null) {
           throw StateError('Active Policy 1 preparation is unavailable.');
@@ -139,14 +163,17 @@ extension OfflineRosterMetadataStore on SecureAttendanceStore {
       } else {
         final prep = _database.select(
           '''
-          SELECT event_id, capture_closed, disposition, intent_count
-          FROM offline_v2_preparations
-          WHERE preparation_id = ? AND staff_user_id = ?;
+          SELECT p.event_id, r.assignment_id, p.capture_closed,
+                 p.disposition, p.intent_count
+          FROM offline_v2_preparations p
+          JOIN offline_v2_requests r ON r.request_id = p.request_id
+          WHERE p.preparation_id = ? AND p.staff_user_id = ?;
           ''',
           [preparationId, staffUserId],
         );
         if (prep.length != 1 ||
             prep.single['event_id'] != eventId ||
+            prep.single['assignment_id'] != assignmentId ||
             prep.single['capture_closed'] != 0 ||
             prep.single['disposition'] != null ||
             prep.single['intent_count'] != null) {
@@ -272,6 +299,7 @@ extension OfflineRosterMetadataStore on SecureAttendanceStore {
     required String preparationId,
     required String studentId,
     required V2Observation clockNow,
+    Stopwatch? sinceObservation,
   }) {
     _ensureOpen();
     if (studentId.isEmpty) return null;
@@ -320,7 +348,19 @@ extension OfflineRosterMetadataStore on SecureAttendanceStore {
     );
     if (rows.isEmpty) return null;
     final row = rows.single;
+    final displayLease = RosterDisplayLease(
+      sinceObservation ?? (Stopwatch()..start()),
+      Duration(milliseconds: deadlineElapsed - elapsedMs),
+      _rosterVisibility.putIfAbsent((
+        policyVersion,
+        preparationId,
+      ), () => ValueNotifier(true)),
+    );
+    if (sinceObservation != null && displayLease.remaining <= Duration.zero) {
+      return null;
+    }
     return OfflineRosterStudent(
+      displayLease: displayLease,
       studentId: row['student_id'] as String,
       fullName: row['full_name'] as String,
       yearLevel: row['year_level'] as int,
@@ -346,6 +386,7 @@ extension OfflineRosterMetadataStore on SecureAttendanceStore {
   /// sign-out / account switch). Never touches evidence or recovery tables.
   void clearAllRosterMetadataForOwner() {
     _ensureOpen();
+    _invalidateRosterVisibility();
     _database.execute('BEGIN IMMEDIATE;');
     try {
       _database.execute(
