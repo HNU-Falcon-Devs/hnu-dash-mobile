@@ -236,8 +236,14 @@ class OfflineTimeGuard {
         ),
       ),
     );
+    // A fast response can arrive just before the phone reaches server
+    // issuance. Keep the preparation available while the wall clock catches
+    // up, but still require the actual claim time to be inside the bounds.
+    final availabilityLower = lower.isAtSameMomentAs(preparation.issued)
+        ? lower.subtract(tolerance)
+        : lower;
     if (!upper.isBefore(preparation.expires) ||
-        now.isBefore(lower) ||
+        now.isBefore(availabilityLower) ||
         now.isAfter(upper)) {
       _invalid = true;
       return null;
@@ -253,7 +259,7 @@ class OfflineTimeGuard {
       if (checkpoint.id != checkpointId) continue;
       if (bounds.lower.isBefore(checkpoint.opens) ||
           !bounds.upper.isBefore(checkpoint.closes) ||
-          now.isBefore(preparation.issued) ||
+          now.isBefore(bounds.lower) ||
           !now.isBefore(preparation.expires) ||
           now.isBefore(checkpoint.opens) ||
           !now.isBefore(checkpoint.closes)) {
