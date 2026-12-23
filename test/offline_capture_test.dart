@@ -107,6 +107,45 @@ void main() {
     }
   });
 
+  test('fast preparation keeps the lease while the wall clock catches up', () {
+    final prep = fixture.parse(requestId);
+    const receivedElapsed = Duration(milliseconds: 30);
+    final requestWall = prep.issued.subtract(const Duration(milliseconds: 100));
+    var elapsed = receivedElapsed;
+    final guard = OfflineTimeGuard(
+      preparation: prep,
+      elapsed: () => elapsed,
+      wallNow: () => requestWall.add(elapsed),
+      requestWall: requestWall,
+      receivedElapsed: receivedElapsed,
+    );
+
+    expect(guard.isLeaseUsable, isTrue);
+    expect(guard.claimTime(checkpointId), isNull);
+
+    elapsed = const Duration(milliseconds: 100);
+    expect(guard.isLeaseUsable, isTrue);
+    expect(guard.claimTime(checkpointId), prep.issued);
+  });
+
+  test('a wall clock too far behind issuance still invalidates the lease', () {
+    final prep = fixture.parse(requestId);
+    const receivedElapsed = Duration(milliseconds: 30);
+    final requestWall = prep.issued.subtract(const Duration(seconds: 3));
+    var elapsed = receivedElapsed;
+    final guard = OfflineTimeGuard(
+      preparation: prep,
+      elapsed: () => elapsed,
+      wallNow: () => requestWall.add(elapsed),
+      requestWall: requestWall,
+      receivedElapsed: receivedElapsed,
+    );
+
+    expect(guard.isLeaseUsable, isFalse);
+    elapsed = const Duration(seconds: 3);
+    expect(guard.claimTime(checkpointId), isNull);
+  });
+
   test('conservative bounds refuse capture near the exclusive expiry', () {
     final prep = fixture.parse(requestId);
     final guard = OfflineTimeGuard(
