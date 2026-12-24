@@ -156,8 +156,9 @@ class StudentQrScannerPage extends StatefulWidget {
 
 class _StudentQrScannerPageState extends State<StudentQrScannerPage>
     with WidgetsBindingObserver {
-  late final MobileScannerController _controller;
+  late MobileScannerController _controller;
   StreamSubscription<String?>? _accountSub;
+  bool _checkpointPickerOpen = false;
 
   _ScanPhase _phase = _ScanPhase.scanning;
   bool _foreground = true;
@@ -197,11 +198,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
     WidgetsBinding.instance.addObserver(this);
     _selectedCheckpointId = _session?.initialCheckpointId;
     _savedCount = _session?.initialSavedCount ?? 0;
-    _controller = MobileScannerController(
-      detectionSpeed: DetectionSpeed.noDuplicates,
-      formats: const [BarcodeFormat.qrCode],
-      returnImage: false,
-    );
+    _controller = _newController();
     _accountSub = _session?.accountChanges?.listen((_) {
       final valid = _session?.isSessionValid?.call() ?? false;
       if (!valid) {
@@ -216,11 +213,19 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
     _route = ModalRoute.of(context);
   }
 
+  MobileScannerController _newController() => MobileScannerController(
+    detectionSpeed: DetectionSpeed.noDuplicates,
+    formats: const [BarcodeFormat.qrCode],
+    returnImage: false,
+  );
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _foreground = true;
-      if (_phase == _ScanPhase.scanning && _problem == null) {
+      if (_phase == _ScanPhase.scanning &&
+          _problem == null &&
+          !_checkpointPickerOpen) {
         _setDetectionActive(true);
       }
       return;
@@ -230,17 +235,26 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
       _suspendForInactive();
       return;
     }
-    if (_problem != null &&
-        _pending == null &&
-        state != AppLifecycleState.detached) {
-      _setDetectionActive(false);
-      return;
-    }
     _terminateSafely(popRoute: true);
   }
 
   void _suspendForInactive() {
     if (_phase == _ScanPhase.closed) return;
+    _toastTimer?.cancel();
+    _setDetectionActive(false);
+    if (_phase == _ScanPhase.persisting) {
+      // Hide visible student identity immediately without fencing the in-flight
+      // commit so _confirmPending() transitions cleanly out of persisting.
+      _pending = null;
+      _warningAcknowledged = false;
+      if (mounted) {
+        setState(() {});
+      }
+      return;
+    }
+    if (_phase == _ScanPhase.scanning && _checkpointPickerOpen) {
+      return;
+    }
     final hadPending =
         _phase == _ScanPhase.observing ||
         _phase == _ScanPhase.confirming ||
@@ -248,8 +262,6 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
     _sessionEpoch++;
     _pending = null;
     _warningAcknowledged = false;
-    _toastTimer?.cancel();
-    _setDetectionActive(false);
     if (hadPending) {
       _phase = _ScanPhase.scanning;
       try {
@@ -488,7 +500,6 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
     try {
       final result = await session.onConfirm();
       if (!mounted ||
-          !_foreground ||
           epoch != _sessionEpoch ||
           _phase != _ScanPhase.persisting) {
         return;
@@ -512,8 +523,10 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
         _warningAcknowledged = false;
         _phase = _ScanPhase.scanning;
       });
-      // Re-arm detection only AFTER persistence succeeded.
-      _setDetectionActive(true);
+      // Re-arm detection only AFTER persistence succeeded and while foregrounded.
+      if (_foreground && !_checkpointPickerOpen) {
+        _setDetectionActive(true);
+      }
     } catch (_) {
       session.onCancel();
       if (!mounted || epoch != _sessionEpoch || _phase == _ScanPhase.closed) {
@@ -592,55 +605,61 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
     // Synchronously lock out QR callbacks while the checkpoint picker is open.
     final epoch = ++_sessionEpoch;
     _setDetectionActive(false);
-    final chosen = await showModalBottomSheet<String>(
-      context: context,
-      builder: (sheetContext) {
-        final theme = Theme.of(sheetContext);
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-              DashSpace.xl,
-              0,
-              DashSpace.xl,
-              DashSpace.xl,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Switch checkpoint', style: theme.textTheme.titleLarge),
-                const SizedBox(height: DashSpace.xs),
-                Text(session.eventTitle, style: theme.textTheme.bodySmall),
-                const SizedBox(height: DashSpace.md),
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final cp in session.checkpoints)
-                          Padding(
-                            padding: const EdgeInsets.only(
-                              bottom: DashSpace.sm,
+    _checkpointPickerOpen = true;
+    String? chosen;
+    try {
+      chosen = await showModalBottomSheet<String>(
+        context: context,
+        builder: (sheetContext) {
+          final theme = Theme.of(sheetContext);
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                DashSpace.xl,
+                0,
+                DashSpace.xl,
+                DashSpace.xl,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Switch checkpoint', style: theme.textTheme.titleLarge),
+                  const SizedBox(height: DashSpace.xs),
+                  Text(session.eventTitle, style: theme.textTheme.bodySmall),
+                  const SizedBox(height: DashSpace.md),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final cp in session.checkpoints)
+                            Padding(
+                              padding: const EdgeInsets.only(
+                                bottom: DashSpace.sm,
+                              ),
+                              child: DashCheckpointCard(
+                                label: cp.label,
+                                direction: cp.direction,
+                                windowLabel: cp.windowLabel,
+                                selected: cp.id == _selectedCheckpointId,
+                                onTap: () =>
+                                    Navigator.of(sheetContext).pop(cp.id),
+                              ),
                             ),
-                            child: DashCheckpointCard(
-                              label: cp.label,
-                              direction: cp.direction,
-                              windowLabel: cp.windowLabel,
-                              selected: cp.id == _selectedCheckpointId,
-                              onTap: () =>
-                                  Navigator.of(sheetContext).pop(cp.id),
-                            ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        );
-      },
-    );
+          );
+        },
+      );
+    } finally {
+      _checkpointPickerOpen = false;
+    }
     if (!mounted ||
         !_foreground ||
         epoch != _sessionEpoch ||
@@ -676,22 +695,25 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
   }
 
   Future<void> _retryCamera() async {
+    if (!mounted || !_foreground || _phase != _ScanPhase.scanning) return;
+    if (widget.scannerBuilder == null) {
+      // Replace the failed controller so remounting MobileScanner starts from a
+      // clean state without stale MobileScannerState.error re-triggering
+      // errorBuilder on the first frame.
+      final old = _controller;
+      _controller = _newController();
+      unawaited(old.dispose());
+    }
     setState(() {
       _problem = null;
       _inlineMessage = null;
     });
     if (widget.scannerBuilder != null) {
-      if (mounted && _foreground && _phase == _ScanPhase.scanning) {
-        _setDetectionActive(true);
-      }
+      _setDetectionActive(true);
       return;
     }
-    // Remounting MobileScanner(controller: _controller) triggers its single
-    // autoStart start() call; avoid a competing stop()/start() race here.
-    if (mounted && _foreground && _phase == _ScanPhase.scanning) {
-      _detectionActive = true;
-      _session?.onDetectionActiveChanged?.call(true);
-    }
+    _detectionActive = true;
+    _session?.onDetectionActiveChanged?.call(true);
   }
 
   Future<void> _openSettings() async {

@@ -1548,7 +1548,10 @@ void main() {
         final store = (await tester.runAsync(() => openStore()))!;
         addTearDown(() => tester.runAsync(store.close));
         final prep = _saveV2Prep(store, preparationId: _prep1);
-        final stalledRoster = Completer<dynamic>();
+        final connectivity = StreamController<bool>.broadcast();
+        addTearDown(connectivity.close);
+        final stalledIdleRoster = Completer<dynamic>();
+        final reconnectRoster = Completer<dynamic>();
         var rosterCalls = 0;
         final controller = OfflineV2Controller(
           store: store,
@@ -1560,7 +1563,9 @@ void main() {
           rpc: (_, _, _) async => throw UnimplementedError(),
           rosterRpc: (_, _, _) {
             rosterCalls++;
-            return stalledRoster.future;
+            return rosterCalls == 1
+                ? stalledIdleRoster.future
+                : reconnectRoster.future;
           },
           clock: () async => V2Observation(
             elapsedMs: 5000,
@@ -1585,6 +1590,7 @@ void main() {
               controller: controller,
               discovery: discovery,
               accountChanges: authChanges.stream,
+              connectivityChanges: connectivity.stream,
               initialPreparationId: prep.id,
               initialOrganizationNames: const {
                 _orgId: 'Society of Computing Scholars',
@@ -1613,8 +1619,42 @@ void main() {
         expect(controller.collecting, isTrue);
         expect(find.textContaining('not confirmed'), findsNothing);
 
-        stalledRoster.completeError(Exception('offline'));
+        // Connectivity returning while the fenced idle refresh is still stalled
+        // must immediately allow revalidateCollectingRoster() to run.
+        connectivity.add(true);
         await tester.pump();
+        expect(rosterCalls, 2);
+
+        // Late resolution of the fenced idle refresh cannot write stale metadata.
+        stalledIdleRoster.complete(
+          _rosterPage(
+            policyVersion: 2,
+            preparationId: prep.id,
+            eventId: _event1,
+            assignmentId: _assign1,
+            serverNow: '2026-12-16T00:10:00.000Z',
+            displayExpiresAt: '2099-12-16T02:00:00.000Z',
+            totalCount: 1,
+            students: const [
+              {
+                'student_id': '00000123456',
+                'full_name': 'Stale Idle Student',
+                'year_level': 2,
+              },
+            ],
+          ),
+        );
+        reconnectRoster.completeError(
+          const PostgrestException(message: 'Denied', code: '42501'),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          store.readRosterMetadataHeader(
+            policyVersion: 2,
+            preparationId: prep.id,
+          ),
+          isNull,
+        );
       },
     );
   });

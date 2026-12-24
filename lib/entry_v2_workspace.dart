@@ -334,7 +334,14 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         );
       }
     } finally {
-      if (_current(epoch)) setState(() => _loading = false);
+      if (mounted && epoch == _epoch) {
+        setState(() {
+          _loading = false;
+          if (!_foreground && _discoveryError == null) {
+            _discoveryError = 'Discovery interrupted. Refresh explicitly.';
+          }
+        });
+      }
     }
   }
 

@@ -115,7 +115,7 @@ class OfflineV2Controller {
   bool _captureOperation = false;
   int _networkEpoch = 0;
   int _rosterEpoch = 0;
-  bool _rosterRevalidating = false;
+  int? _activeRosterRevalidationEpoch;
   int _segment = 0;
   V2PendingQr? _pending;
   bool _warningAccepted = false;
@@ -324,6 +324,7 @@ class OfflineV2Controller {
       throw StateError('Stop collecting before online actions.');
     }
     _busy = true;
+    _rosterEpoch++;
     try {
       return await operation(epoch);
     } finally {
@@ -460,7 +461,7 @@ class OfflineV2Controller {
     final id = _selected;
     if (rpc == null ||
         id == null ||
-        _rosterRevalidating ||
+        _activeRosterRevalidationEpoch == _rosterEpoch ||
         _busy ||
         !accountAvailable ||
         !_foreground() ||
@@ -468,7 +469,7 @@ class OfflineV2Controller {
       return RosterDownloadOutcome.transportOrInterrupted;
     }
     final generation = _rosterEpoch;
-    _rosterRevalidating = true;
+    _activeRosterRevalidationEpoch = generation;
     try {
       final saved = _store.readV2Preparation(id);
       if (!saved.canCapture) {
@@ -499,7 +500,9 @@ class OfflineV2Controller {
     } catch (_) {
       return RosterDownloadOutcome.transportOrInterrupted;
     } finally {
-      _rosterRevalidating = false;
+      if (_activeRosterRevalidationEpoch == generation) {
+        _activeRosterRevalidationEpoch = null;
+      }
     }
   }
 
@@ -510,14 +513,14 @@ class OfflineV2Controller {
     final id = _selected;
     if (rpc == null ||
         id == null ||
-        _rosterRevalidating ||
+        _activeRosterRevalidationEpoch == _rosterEpoch ||
         !accountAvailable ||
         !_foreground() ||
         !_collecting) {
       return RosterDownloadOutcome.transportOrInterrupted;
     }
     final generation = _rosterEpoch;
-    _rosterRevalidating = true;
+    _activeRosterRevalidationEpoch = generation;
     try {
       final saved = _store.readV2Preparation(id);
       if (!saved.canCapture) return RosterDownloadOutcome.revokedOrUnavailable;
@@ -544,7 +547,9 @@ class OfflineV2Controller {
     } catch (_) {
       return RosterDownloadOutcome.transportOrInterrupted;
     } finally {
-      _rosterRevalidating = false;
+      if (_activeRosterRevalidationEpoch == generation) {
+        _activeRosterRevalidationEpoch = null;
+      }
     }
   }
 

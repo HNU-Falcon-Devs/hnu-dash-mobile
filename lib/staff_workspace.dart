@@ -314,6 +314,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   String? _statusPreparationId;
   OfflinePreparationStatus? _preparationStatus;
   DialogRoute<bool>? _offlineConfirmationRoute;
+  Route<String>? _scannerRoute;
   bool _offlineMode = false;
   bool _foreground = true;
   bool _backgrounded = false;
@@ -539,6 +540,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     _foreground = false;
     _identityEpoch++;
     if (state == AppLifecycleState.inactive) {
+      _dismissOfflineConfirmation();
       setState(() {
         _identity = null;
         _identityLoading = false;
@@ -571,6 +573,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     _syncEpoch++;
     _offlineTimer?.cancel();
     _dismissOfflineConfirmation();
+    _dismissScannerRoute();
     setState(() {
       _destination = DashDestination.home;
       _activeOrganizationId = null;
@@ -1228,16 +1231,24 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       return;
     }
 
-    final studentId = await Navigator.of(context).push<String>(
-      MaterialPageRoute(
-        builder: (_) =>
-            widget.scannerPageBuilder?.call() ??
-            StudentQrScannerPage(
-              contextTitle: event.title,
-              contextSubtitle: '${checkpoint.label} (${checkpoint.direction})',
-            ),
-      ),
+    final scannerRoute = MaterialPageRoute<String>(
+      builder: (_) =>
+          widget.scannerPageBuilder?.call() ??
+          StudentQrScannerPage(
+            contextTitle: event.title,
+            contextSubtitle: '${checkpoint.label} (${checkpoint.direction})',
+          ),
     );
+    _scannerRoute = scannerRoute;
+    String? rawStudentId;
+    try {
+      rawStudentId = await Navigator.of(context).push<String>(scannerRoute);
+    } finally {
+      if (identical(_scannerRoute, scannerRoute)) {
+        _scannerRoute = null;
+      }
+    }
+    final studentId = rawStudentId;
     if (studentId == null ||
         !mounted ||
         !_validScanAccount(account, generation) ||
@@ -1360,6 +1371,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
 
   void _invalidateOffline() {
     _dismissOfflineConfirmation();
+    _dismissScannerRoute();
     _offlineGateway?.invalidateOffline();
     _offlineTimer?.cancel();
     setState(() {
@@ -1503,6 +1515,14 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     }
   }
 
+  void _dismissScannerRoute() {
+    final route = _scannerRoute;
+    _scannerRoute = null;
+    if (route != null && route.isActive) {
+      route.navigator?.removeRoute(route);
+    }
+  }
+
   void _dismissOfflineConfirmation() {
     _rosterReconnect.cancelQueued();
     final confirmation = _offlineConfirmationRoute;
@@ -1514,6 +1534,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
 
   void _exitOffline() {
     _dismissOfflineConfirmation();
+    _dismissScannerRoute();
     _offlineGateway?.suspendOffline();
     _offlineTimer?.cancel();
     setState(() {
@@ -1569,17 +1590,25 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         _offlinePreparation?.id == preparation.id &&
         _offlineCheckpoint?.id == checkpoint.id;
     try {
-      final studentId = await Navigator.of(context).push<String>(
-        MaterialPageRoute(
-          builder: (_) =>
-              widget.scannerPageBuilder?.call() ??
-              StudentQrScannerPage(
-                contextTitle: preparation.title,
-                contextSubtitle:
-                    '${checkpoint.label} (${checkpoint.direction}) · Offline',
-              ),
-        ),
+      final scannerRoute = MaterialPageRoute<String>(
+        builder: (_) =>
+            widget.scannerPageBuilder?.call() ??
+            StudentQrScannerPage(
+              contextTitle: preparation.title,
+              contextSubtitle:
+                  '${checkpoint.label} (${checkpoint.direction}) · Offline',
+            ),
       );
+      _scannerRoute = scannerRoute;
+      String? rawStudentId;
+      try {
+        rawStudentId = await Navigator.of(context).push<String>(scannerRoute);
+      } finally {
+        if (identical(_scannerRoute, scannerRoute)) {
+          _scannerRoute = null;
+        }
+      }
+      final studentId = rawStudentId;
       if (studentId == null ||
           !mounted ||
           !valid() ||

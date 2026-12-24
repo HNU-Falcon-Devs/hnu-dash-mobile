@@ -580,6 +580,25 @@ void main() {
       await tester.pumpAndSettle();
       expect(scans.saved, 1);
 
+      // Open confirmation again and verify AppLifecycleState.inactive hides
+      // frozen student PII immediately while keeping offline mode active.
+      await tap(
+        closedAlpha ? 'Scan HNU ID offline' : 'Scan synthetic ID offline',
+      );
+      await tester.tap(find.text('Use synthetic QR'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('Ben LeadingZero'), findsOneWidget);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(find.text('Ben LeadingZero'), findsNothing);
+      expect(find.text('Confirm offline capture'), findsNothing);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Ben LeadingZero'), findsNothing);
+
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
     },
