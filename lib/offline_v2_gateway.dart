@@ -452,6 +452,57 @@ class OfflineV2Controller {
     });
   }
 
+  /// Non-exclusive resume-time display-only refresh while idle, kept outside
+  /// the operation lock so stalled or offline networks never block resuming
+  /// local collection or explicit actions.
+  Future<RosterDownloadOutcome> revalidateIdleRoster() async {
+    final rpc = _rosterRpc;
+    final id = _selected;
+    if (rpc == null ||
+        id == null ||
+        _rosterRevalidating ||
+        _busy ||
+        !accountAvailable ||
+        !_foreground() ||
+        _collecting) {
+      return RosterDownloadOutcome.transportOrInterrupted;
+    }
+    final generation = _rosterEpoch;
+    _rosterRevalidating = true;
+    try {
+      final saved = _store.readV2Preparation(id);
+      if (!saved.canCapture) {
+        _store.clearRosterMetadata(policyVersion: 2, preparationId: id);
+        return RosterDownloadOutcome.revokedOrUnavailable;
+      }
+      return await downloadAndSaveRosterMetadata(
+        store: _store,
+        policyVersion: 2,
+        preparationId: id,
+        eventId: saved.scope.eventId,
+        assignmentId: saved.scope.assignmentId,
+        staffUserId: _owner,
+        expectedRosterFrozenAt: offlineInstant(
+          saved.preparation.receipt['roster_frozen_at'],
+        ),
+        session: _liveSession,
+        shouldContinue: () =>
+            accountAvailable &&
+            _foreground() &&
+            !_collecting &&
+            !_busy &&
+            _selected == id &&
+            generation == _rosterEpoch,
+        rpc: rpc,
+        clock: _clock,
+      );
+    } catch (_) {
+      return RosterDownloadOutcome.transportOrInterrupted;
+    } finally {
+      _rosterRevalidating = false;
+    }
+  }
+
   /// Connectivity-triggered display-only refresh, deliberately separate from
   /// the capture and sync operation lock. A denial invalidates only metadata.
   Future<RosterDownloadOutcome> revalidateCollectingRoster() async {

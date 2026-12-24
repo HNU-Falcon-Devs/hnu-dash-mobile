@@ -316,6 +316,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   DialogRoute<bool>? _offlineConfirmationRoute;
   bool _offlineMode = false;
   bool _foreground = true;
+  bool _backgrounded = false;
   int _syncEpoch = 0;
   int _offlineOffset = 0;
   Timer? _offlineTimer;
@@ -519,27 +520,43 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _foreground = state == AppLifecycleState.resumed;
-    if (!_foreground) {
-      _identityEpoch++;
-      _v2DiscoveryEpoch++;
+    if (state == AppLifecycleState.resumed) {
+      _foreground = true;
+      final wasBackgrounded = _backgrounded;
+      _backgrounded = false;
+      if (widget.gateway.account != _account) {
+        _onAuth(widget.gateway.account);
+      } else if (_account != null) {
+        if (wasBackgrounded) {
+          if (!_offlineMode && !_scanBusy) _refresh();
+          if (!_scanBusy) _refreshScanRecords(_account!);
+        } else {
+          unawaited(_refreshIdentity());
+        }
+      }
+      return;
+    }
+    _foreground = false;
+    _identityEpoch++;
+    if (state == AppLifecycleState.inactive) {
       setState(() {
         _identity = null;
         _identityLoading = false;
         _identityUnavailable = true;
-        _v2Loading = false;
       });
-      _syncEpoch++;
-      _exitOffline();
-      setState(() => _preparationStatus = null);
       return;
     }
-    if (widget.gateway.account != _account) {
-      _onAuth(widget.gateway.account);
-    } else if (_account != null) {
-      if (!_offlineMode && !_scanBusy) _refresh();
-      if (!_scanBusy) _refreshScanRecords(_account!);
-    }
+    _backgrounded = true;
+    _v2DiscoveryEpoch++;
+    setState(() {
+      _identity = null;
+      _identityLoading = false;
+      _identityUnavailable = true;
+      _v2Loading = false;
+    });
+    _syncEpoch++;
+    _exitOffline();
+    setState(() => _preparationStatus = null);
   }
 
   void _clear() {

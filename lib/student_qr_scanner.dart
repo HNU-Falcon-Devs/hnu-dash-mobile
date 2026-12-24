@@ -218,10 +218,48 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final resumed = state == AppLifecycleState.resumed;
-    _foreground = resumed;
-    if (!resumed) {
-      _terminateSafely(popRoute: true);
+    if (state == AppLifecycleState.resumed) {
+      _foreground = true;
+      if (_phase == _ScanPhase.scanning && _problem == null) {
+        _setDetectionActive(true);
+      }
+      return;
+    }
+    _foreground = false;
+    if (state == AppLifecycleState.inactive) {
+      _suspendForInactive();
+      return;
+    }
+    if (_problem != null &&
+        _pending == null &&
+        state != AppLifecycleState.detached) {
+      _setDetectionActive(false);
+      return;
+    }
+    _terminateSafely(popRoute: true);
+  }
+
+  void _suspendForInactive() {
+    if (_phase == _ScanPhase.closed) return;
+    final hadPending =
+        _phase == _ScanPhase.observing ||
+        _phase == _ScanPhase.confirming ||
+        _phase == _ScanPhase.error;
+    _sessionEpoch++;
+    _pending = null;
+    _warningAcknowledged = false;
+    _toastTimer?.cancel();
+    _setDetectionActive(false);
+    if (hadPending) {
+      _phase = _ScanPhase.scanning;
+      try {
+        _session?.onCancel();
+      } catch (_) {
+        // Ignore cancellation errors during transient focus loss.
+      }
+    }
+    if (mounted) {
+      setState(() {});
     }
   }
 
@@ -648,20 +686,11 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
       }
       return;
     }
-    try {
-      await _controller.stop();
-      await _controller.start();
-      if (mounted && _foreground && _phase == _ScanPhase.scanning) {
-        _setDetectionActive(true);
-      }
-    } on MobileScannerException catch (error) {
-      _handleProblem(
-        error.errorCode == MobileScannerErrorCode.permissionDenied
-            ? ScannerProblem.permissionDenied
-            : ScannerProblem.unavailable,
-      );
-    } catch (_) {
-      _handleProblem(ScannerProblem.unavailable);
+    // Remounting MobileScanner(controller: _controller) triggers its single
+    // autoStart start() call; avoid a competing stop()/start() race here.
+    if (mounted && _foreground && _phase == _ScanPhase.scanning) {
+      _detectionActive = true;
+      _session?.onDetectionActiveChanged?.call(true);
     }
   }
 
