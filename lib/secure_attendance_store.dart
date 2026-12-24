@@ -196,6 +196,10 @@ class SecureAttendanceStore {
                 'Encrypted roster metadata schema is incomplete.',
               );
             }
+            database.execute('''
+              CREATE INDEX IF NOT EXISTS offline_v2_duplicate_lookup
+              ON offline_v2_claims(staff_user_id,event_id,checkpoint_id,student_id,status);
+            ''');
             return;
           }
         }

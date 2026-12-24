@@ -533,7 +533,19 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
           if (mounted) setState(() {});
         },
         onObserve: (studentId) async {
-          final pending = await controller.observeQr(studentId);
+          final V2PendingQr pending;
+          try {
+            pending = await controller.observeQr(studentId);
+          } on V2DuplicateCaptureException catch (e) {
+            final masked = maskStudentId(e.studentId);
+            final statusNote = e.existingStatus == V2ClaimState.submitted
+                ? 'already scanned and submitted'
+                : 'already scanned locally';
+            throw ScannerDuplicateException(
+              '$masked is $statusNote for this checkpoint. '
+              'Existing evidence is preserved.',
+            );
+          }
           activePending = pending;
           final student = await controller.lookupRosterStudent(
             pending.studentId,
@@ -572,7 +584,20 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
           if (pending == null) {
             throw StateError('No pending observation.');
           }
-          final claim = await controller.confirm(pending);
+          final V2Claim claim;
+          try {
+            claim = await controller.confirm(pending);
+          } on V2DuplicateCaptureException catch (e) {
+            activePending = null;
+            final masked = maskStudentId(e.studentId);
+            final statusNote = e.existingStatus == V2ClaimState.submitted
+                ? 'already scanned and submitted'
+                : 'already scanned locally';
+            throw ScannerDuplicateException(
+              '$masked is $statusNote for this checkpoint. '
+              'Existing evidence is preserved.',
+            );
+          }
           activePending = null;
           final clock = claim.parameters['p_clock'] as Map;
           final counts = controller.counts;
