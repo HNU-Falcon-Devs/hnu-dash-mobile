@@ -1537,5 +1537,125 @@ void main() {
         isNull,
       );
     });
+
+    testWidgets(
+      'EntryV2Workspace resume-time roster revalidation does not block resuming local collection offline',
+      (tester) async {
+        tester.view.physicalSize = const Size(412, 892);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final store = (await tester.runAsync(() => openStore()))!;
+        addTearDown(() => tester.runAsync(store.close));
+        final prep = _saveV2Prep(store, preparationId: _prep1);
+        final connectivity = StreamController<bool>.broadcast();
+        addTearDown(connectivity.close);
+        final stalledIdleRoster = Completer<dynamic>();
+        final reconnectRoster = Completer<dynamic>();
+        var rosterCalls = 0;
+        final controller = OfflineV2Controller(
+          store: store,
+          currentStaffId: () => _staffA,
+          accountEpoch: () => 1,
+          liveSession: () async =>
+              const StaffScanSession(staffUserId: _staffA, accessToken: 'tok'),
+          foreground: () => true,
+          rpc: (_, _, _) async => throw UnimplementedError(),
+          rosterRpc: (_, _, _) {
+            rosterCalls++;
+            return rosterCalls == 1
+                ? stalledIdleRoster.future
+                : reconnectRoster.future;
+          },
+          clock: () async => V2Observation(
+            elapsedMs: 5000,
+            boot: 'boot-1',
+            wallAt: '2026-12-16T01:30:00.000Z',
+          ),
+        );
+        final discovery = V2Discovery(
+          owner: _staffA,
+          available: () => true,
+          session: () async =>
+              const StaffScanSession(staffUserId: _staffA, accessToken: 'tok'),
+          rpc: (_, _, _) async => const [],
+        );
+        final authChanges = StreamController<String?>.broadcast();
+        addTearDown(authChanges.close);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.dark),
+            home: EntryV2Workspace(
+              controller: controller,
+              discovery: discovery,
+              accountChanges: authChanges.stream,
+              connectivityChanges: connectivity.stream,
+              initialPreparationId: prep.id,
+              initialOrganizationNames: const {
+                _orgId: 'Society of Computing Scholars',
+              },
+              focusedMode: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Background and resume while idle: triggers non-exclusive roster refresh.
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        expect(rosterCalls, 1);
+
+        // Even while roster revalidation is stalled/offline, Resume local collection succeeds.
+        final resumeButton = find.text('Resume local collection');
+        await tester.scrollUntilVisible(resumeButton, 120);
+        await tester.ensureVisible(resumeButton);
+        await tester.tap(resumeButton);
+        await tester.pumpAndSettle();
+        expect(controller.collecting, isTrue);
+        expect(find.textContaining('not confirmed'), findsNothing);
+
+        // Connectivity returning while the fenced idle refresh is still stalled
+        // must immediately allow revalidateCollectingRoster() to run.
+        connectivity.add(true);
+        await tester.pump();
+        expect(rosterCalls, 2);
+
+        // Late resolution of the fenced idle refresh cannot write stale metadata.
+        stalledIdleRoster.complete(
+          _rosterPage(
+            policyVersion: 2,
+            preparationId: prep.id,
+            eventId: _event1,
+            assignmentId: _assign1,
+            serverNow: '2026-12-16T00:10:00.000Z',
+            displayExpiresAt: '2099-12-16T02:00:00.000Z',
+            totalCount: 1,
+            students: const [
+              {
+                'student_id': '00000123456',
+                'full_name': 'Stale Idle Student',
+                'year_level': 2,
+              },
+            ],
+          ),
+        );
+        reconnectRoster.completeError(
+          const PostgrestException(message: 'Denied', code: '42501'),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          store.readRosterMetadataHeader(
+            policyVersion: 2,
+            preparationId: prep.id,
+          ),
+          isNull,
+        );
+      },
+    );
   });
 }

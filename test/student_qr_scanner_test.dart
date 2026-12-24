@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hnu_dash_mobile/development_scan_policy.dart';
@@ -177,4 +179,232 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Simulate permission denial'), findsOneWidget);
   });
+
+  testWidgets(
+    'transient inactive hides pending confirmation without popping scanner while paused pops route',
+    (tester) async {
+      final sampleId = closedAlpha ? '2024-004821' : 'SYNTHETIC-0001';
+      late ValueChanged<String?> emitQr;
+      var cancelCalls = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: FilledButton(
+                onPressed: () {
+                  Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => StudentQrScannerPage(
+                        session: ScannerSessionConfig(
+                          eventTitle: 'Assembly',
+                          organizationLabel: 'BSIT Society',
+                          checkpoints: const [
+                            ScannerCheckpointOption(
+                              id: 'cp-1',
+                              label: 'Gate A',
+                              direction: 'IN',
+                              windowLabel: '08:00 - 10:00',
+                            ),
+                          ],
+                          initialCheckpointId: 'cp-1',
+                          initialSavedCount: 0,
+                          isLocalOnly: true,
+                          confirmTitle: 'Confirm local capture',
+                          confirmActionLabel: 'Save & next',
+                          confirmNotice: 'Local only.',
+                          onObserve: (studentId) async => ScannerObservation(
+                            studentId: studentId,
+                            maskedStudentId: maskStudentId(studentId),
+                            studentFullName: 'Mikaela S. Alonzo',
+                            studentYearLevel: '3rd Year',
+                            checkpointLabel: 'Gate A',
+                            checkpointDirection: 'IN',
+                          ),
+                          onConfirm: () async =>
+                              const ScannerCommitResult(feedbackMessage: 'ok'),
+                          onCancel: () => cancelCalls++,
+                        ),
+                        scannerBuilder: (_, onValue, _) {
+                          emitQr = onValue;
+                          return const ColoredBox(color: Colors.black);
+                        },
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Launch scanner'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Launch scanner'));
+      await tester.pumpAndSettle();
+      emitQr(sampleId);
+      await tester.pumpAndSettle();
+      expect(find.text('Mikaela S. Alonzo'), findsOneWidget);
+
+      // Android permission dialog / transient focus loss emits inactive only.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(find.text('Mikaela S. Alonzo'), findsNothing);
+      expect(cancelCalls, 1);
+      // Scanner route remains mounted (did not pop back to Launch scanner).
+      expect(find.text('Launch scanner'), findsNothing);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Launch scanner'), findsNothing);
+
+      // Actual backgrounding pops the scanner route.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Launch scanner'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'transient inactive during persisting hides PII without deadlocking commit',
+    (tester) async {
+      final sampleId = closedAlpha ? '2024-004821' : 'SYNTHETIC-0001';
+      late ValueChanged<String?> emitQr;
+      final commitGate = Completer<ScannerCommitResult>();
+      var detectionActive = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: FilledButton(
+                onPressed: () {
+                  Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => StudentQrScannerPage(
+                        session: ScannerSessionConfig(
+                          eventTitle: 'Assembly',
+                          organizationLabel: 'BSIT Society',
+                          checkpoints: const [
+                            ScannerCheckpointOption(
+                              id: 'cp-1',
+                              label: 'Gate A',
+                              direction: 'IN',
+                              windowLabel: '08:00 - 10:00',
+                            ),
+                          ],
+                          initialCheckpointId: 'cp-1',
+                          initialSavedCount: 0,
+                          isLocalOnly: true,
+                          confirmTitle: 'Confirm local capture',
+                          confirmActionLabel: 'Save & next',
+                          confirmNotice: 'Local only.',
+                          onDetectionActiveChanged: (active) =>
+                              detectionActive = active,
+                          onObserve: (studentId) async => ScannerObservation(
+                            studentId: studentId,
+                            maskedStudentId: maskStudentId(studentId),
+                            studentFullName: 'Mikaela S. Alonzo',
+                            studentYearLevel: '3rd Year',
+                            checkpointLabel: 'Gate A',
+                            checkpointDirection: 'IN',
+                          ),
+                          onConfirm: () => commitGate.future,
+                          onCancel: () {},
+                        ),
+                        scannerBuilder: (_, onValue, _) {
+                          emitQr = onValue;
+                          return const ColoredBox(color: Colors.black);
+                        },
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Launch scanner'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Launch scanner'));
+      await tester.pumpAndSettle();
+      emitQr(sampleId);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save & next'));
+      await tester.pump();
+
+      // Transient inactive during commit hides PII immediately.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(find.text('Mikaela S. Alonzo'), findsNothing);
+      expect(detectionActive, isFalse);
+
+      // Commit finishes while inactive: must transition cleanly out of persisting
+      // without re-arming detection until resumed.
+      commitGate.complete(const ScannerCommitResult(feedbackMessage: 'Saved'));
+      await tester.pump();
+      expect(detectionActive, isFalse);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(detectionActive, isTrue);
+      // Scanner is not wedged: next scan still works.
+      emitQr(sampleId);
+      await tester.pumpAndSettle();
+      expect(find.text('Mikaela S. Alonzo'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'permission denial panel survives inactive dialog transition and pops on paused',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: FilledButton(
+                onPressed: () {
+                  Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => StudentQrScannerPage(
+                        openSettings: () async => true,
+                        scannerBuilder: (_, _, onProblem) => FilledButton(
+                          onPressed: () =>
+                              onProblem(ScannerProblem.permissionDenied),
+                          child: const Text('Deny permission'),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Open scanner'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open scanner'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Deny permission'));
+      await tester.pumpAndSettle();
+      expect(find.text('Open app settings'), findsOneWidget);
+
+      // Transient inactive -> resumed keeps the denial panel reachable.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Retry camera'), findsOneWidget);
+      expect(find.text('Open scanner'), findsNothing);
+
+      // Real backgrounding (paused) pops the scanner cleanly.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Open scanner'), findsOneWidget);
+    },
+  );
 }

@@ -62,6 +62,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
   bool _discovered = false;
   bool _loading = false;
   bool _foreground = true;
+  bool _backgrounded = false;
   int _epoch = 0;
   bool _busy = false;
   String? _message;
@@ -154,37 +155,42 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _foreground = state == AppLifecycleState.resumed;
-    if (!_foreground) {
-      _rosterReconnect.cancelQueued();
-      _epoch++;
-      controller.suspend();
-      if (mounted) {
-        _dismissActiveRoute();
-        setState(() {
-          if (_loading) {
-            _discoveryError = 'Discovery interrupted. Refresh explicitly.';
-          }
-          _loading = false;
-          _message = null;
-          _organizationNames = const {};
-          _verifiedStatus = null;
-          _verifiedPreparationId = null;
-        });
+    if (state == AppLifecycleState.resumed) {
+      _foreground = true;
+      final wasBackgrounded = _backgrounded;
+      _backgrounded = false;
+      if (wasBackgrounded &&
+          mounted &&
+          !_busy &&
+          !controller.collecting &&
+          controller.accountAvailable &&
+          controller.selected?.canCapture == true) {
+        unawaited(
+          controller.revalidateIdleRoster().then<void>((_) {}, onError: (_) {}),
+        );
       }
       return;
     }
-    if (mounted &&
-        !_busy &&
-        !controller.collecting &&
-        controller.accountAvailable &&
-        controller.selected?.canCapture == true) {
-      unawaited(
-        controller.revalidateRosterMetadata().then<void>(
-          (_) {},
-          onError: (_) {},
-        ),
-      );
+    _foreground = false;
+    _rosterReconnect.cancelQueued();
+    if (state == AppLifecycleState.inactive) {
+      return;
+    }
+    _backgrounded = true;
+    _epoch++;
+    controller.suspend();
+    if (mounted) {
+      _dismissActiveRoute();
+      setState(() {
+        if (_loading) {
+          _discoveryError = 'Discovery interrupted. Refresh explicitly.';
+        }
+        _loading = false;
+        _message = null;
+        _organizationNames = const {};
+        _verifiedStatus = null;
+        _verifiedPreparationId = null;
+      });
     }
   }
 
@@ -328,7 +334,14 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         );
       }
     } finally {
-      if (_current(epoch)) setState(() => _loading = false);
+      if (mounted && epoch == _epoch) {
+        setState(() {
+          _loading = false;
+          if (!_foreground && _discoveryError == null) {
+            _discoveryError = 'Discovery interrupted. Refresh explicitly.';
+          }
+        });
+      }
     }
   }
 

@@ -115,7 +115,7 @@ class OfflineV2Controller {
   bool _captureOperation = false;
   int _networkEpoch = 0;
   int _rosterEpoch = 0;
-  bool _rosterRevalidating = false;
+  int? _activeRosterRevalidationEpoch;
   int _segment = 0;
   V2PendingQr? _pending;
   bool _warningAccepted = false;
@@ -324,6 +324,7 @@ class OfflineV2Controller {
       throw StateError('Stop collecting before online actions.');
     }
     _busy = true;
+    _rosterEpoch++;
     try {
       return await operation(epoch);
     } finally {
@@ -452,6 +453,59 @@ class OfflineV2Controller {
     });
   }
 
+  /// Non-exclusive resume-time display-only refresh while idle, kept outside
+  /// the operation lock so stalled or offline networks never block resuming
+  /// local collection or explicit actions.
+  Future<RosterDownloadOutcome> revalidateIdleRoster() async {
+    final rpc = _rosterRpc;
+    final id = _selected;
+    if (rpc == null ||
+        id == null ||
+        _activeRosterRevalidationEpoch == _rosterEpoch ||
+        _busy ||
+        !accountAvailable ||
+        !_foreground() ||
+        _collecting) {
+      return RosterDownloadOutcome.transportOrInterrupted;
+    }
+    final generation = _rosterEpoch;
+    _activeRosterRevalidationEpoch = generation;
+    try {
+      final saved = _store.readV2Preparation(id);
+      if (!saved.canCapture) {
+        _store.clearRosterMetadata(policyVersion: 2, preparationId: id);
+        return RosterDownloadOutcome.revokedOrUnavailable;
+      }
+      return await downloadAndSaveRosterMetadata(
+        store: _store,
+        policyVersion: 2,
+        preparationId: id,
+        eventId: saved.scope.eventId,
+        assignmentId: saved.scope.assignmentId,
+        staffUserId: _owner,
+        expectedRosterFrozenAt: offlineInstant(
+          saved.preparation.receipt['roster_frozen_at'],
+        ),
+        session: _liveSession,
+        shouldContinue: () =>
+            accountAvailable &&
+            _foreground() &&
+            !_collecting &&
+            !_busy &&
+            _selected == id &&
+            generation == _rosterEpoch,
+        rpc: rpc,
+        clock: _clock,
+      );
+    } catch (_) {
+      return RosterDownloadOutcome.transportOrInterrupted;
+    } finally {
+      if (_activeRosterRevalidationEpoch == generation) {
+        _activeRosterRevalidationEpoch = null;
+      }
+    }
+  }
+
   /// Connectivity-triggered display-only refresh, deliberately separate from
   /// the capture and sync operation lock. A denial invalidates only metadata.
   Future<RosterDownloadOutcome> revalidateCollectingRoster() async {
@@ -459,14 +513,14 @@ class OfflineV2Controller {
     final id = _selected;
     if (rpc == null ||
         id == null ||
-        _rosterRevalidating ||
+        _activeRosterRevalidationEpoch == _rosterEpoch ||
         !accountAvailable ||
         !_foreground() ||
         !_collecting) {
       return RosterDownloadOutcome.transportOrInterrupted;
     }
     final generation = _rosterEpoch;
-    _rosterRevalidating = true;
+    _activeRosterRevalidationEpoch = generation;
     try {
       final saved = _store.readV2Preparation(id);
       if (!saved.canCapture) return RosterDownloadOutcome.revokedOrUnavailable;
@@ -493,7 +547,9 @@ class OfflineV2Controller {
     } catch (_) {
       return RosterDownloadOutcome.transportOrInterrupted;
     } finally {
-      _rosterRevalidating = false;
+      if (_activeRosterRevalidationEpoch == generation) {
+        _activeRosterRevalidationEpoch = null;
+      }
     }
   }
 

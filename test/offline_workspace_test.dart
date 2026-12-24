@@ -3,7 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hnu_dash_mobile/development_scan_policy.dart';
 import 'package:hnu_dash_mobile/offline_capture.dart';
 import 'package:hnu_dash_mobile/offline_completion.dart';
+import 'package:hnu_dash_mobile/offline_roster_metadata.dart';
 import 'package:hnu_dash_mobile/scan_ingestion.dart';
+import 'package:hnu_dash_mobile/secure_attendance_store.dart';
 import 'package:hnu_dash_mobile/staff_workspace.dart';
 
 import 'offline_fixture.dart';
@@ -454,4 +456,189 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
   });
+
+  testWidgets(
+    'transient inactive during online scan preserves selected event and checkpoint',
+    (tester) async {
+      final fixture = OfflineFixture(DateTime.utc(2026, 11, 24, 6));
+      final gateway = FakeGateway(staffA)
+        ..assigned = [
+          StaffEvent(
+            eventId,
+            'Synthetic Assembly',
+            fixture.starts,
+            fixture.ends,
+            'OPEN',
+            assignmentId: assignmentA,
+          ),
+        ]
+        ..configured = [
+          Checkpoint(
+            checkpointId,
+            'Entrance',
+            'IN',
+            fixture.starts,
+            fixture.closes,
+          ),
+        ];
+      final scans = OfflineWidgetGateway(fixture);
+      addTearDown(gateway.close);
+      await tester.pumpWidget(buildApp(gateway, scanGateway: scans));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Synthetic Assembly'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Entrance'));
+      await tester.pumpAndSettle();
+      expect(find.text('Scan Student ID'), findsOneWidget);
+
+      // Android permission dialog emits inactive -> resumed without paused.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      // Officer remains on the selected event/checkpoint rather than kicked to Home.
+      expect(find.text('Scan Student ID'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'Policy 1 offline confirmation invalidates visible roster identity when lease expires while open',
+    (tester) async {
+      final fixture = OfflineFixture(DateTime.utc(2026, 11, 24, 6));
+      final matchedId = closedAlpha ? '2024-004821' : '00000123456';
+      final validity = ValueNotifier<bool>(true);
+      addTearDown(validity.dispose);
+      final gateway = FakeGateway(staffA)
+        ..assigned = [
+          StaffEvent(
+            eventId,
+            'Synthetic Assembly',
+            fixture.starts,
+            fixture.ends,
+            'OPEN',
+            assignmentId: assignmentA,
+            offlineEnabled: true,
+            uploadCutoff: fixture.cutoff,
+          ),
+        ]
+        ..configured = [
+          Checkpoint(
+            checkpointId,
+            'Entrance',
+            'IN',
+            fixture.starts,
+            fixture.closes,
+          ),
+        ];
+      final scans = _P1RosterExpiryGateway(
+        fixture,
+        studentId: matchedId,
+        validity: validity,
+      );
+      addTearDown(gateway.close);
+      await tester.pumpWidget(buildApp(gateway, scanGateway: scans));
+      await tester.pumpAndSettle();
+
+      Future<void> tap(String label) async {
+        final target = find.text(label);
+        await tester.scrollUntilVisible(target, 150);
+        await tester.ensureVisible(target);
+        if (tester.getCenter(target).dy > 540) {
+          await tester.drag(find.byType(ListView).last, const Offset(0, -250));
+          await tester.pump(const Duration(milliseconds: 500));
+        }
+        await tester.tap(target);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+
+      await tap('Synthetic Assembly');
+      await tap('Prepare offline (online)');
+      await tap('Open Sync');
+      await tap('Enter offline capture mode');
+      await tap('Entrance');
+      await tap(
+        closedAlpha ? 'Scan HNU ID offline' : 'Scan synthetic ID offline',
+      );
+      await tester.tap(find.text('Use synthetic QR'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.text('Confirm offline capture'), findsOneWidget);
+      expect(find.text('Ben LeadingZero'), findsOneWidget);
+
+      // Advance past the 10s lease deadline while dialog stays open.
+      await tester.pump(const Duration(seconds: 11));
+      expect(find.text('Ben LeadingZero'), findsNothing);
+      expect(find.text('Student details unavailable'), findsOneWidget);
+      // Saving remains enabled and succeeds with unchanged evidence semantics.
+      await tester.tap(find.text('Save offline claim'));
+      await tester.pumpAndSettle();
+      expect(scans.saved, 1);
+
+      // Open confirmation again and verify AppLifecycleState.inactive hides
+      // frozen student PII immediately while keeping offline mode active.
+      await tap(
+        closedAlpha ? 'Scan HNU ID offline' : 'Scan synthetic ID offline',
+      );
+      await tester.tap(find.text('Use synthetic QR'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('Ben LeadingZero'), findsOneWidget);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(find.text('Ben LeadingZero'), findsNothing);
+      expect(find.text('Confirm offline capture'), findsNothing);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Ben LeadingZero'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+}
+
+class _P1RosterExpiryGateway extends OfflineWidgetGateway
+    implements OfflineRosterMetadataGateway {
+  _P1RosterExpiryGateway(
+    super.fixture, {
+    required this.studentId,
+    required this.validity,
+  });
+
+  final String studentId;
+  final ValueNotifier<bool> validity;
+
+  @override
+  Future<OfflineRosterStudent?> lookupOfflineRosterStudent(
+    String preparationId,
+    String studentId,
+  ) async => studentId == this.studentId
+      ? OfflineRosterStudent(
+          studentId: studentId,
+          fullName: 'Ben LeadingZero',
+          yearLevel: 1,
+          displayLease: RosterDisplayLease(
+            Stopwatch()..start(),
+            const Duration(seconds: 10),
+            validity,
+          ),
+        )
+      : null;
+
+  @override
+  Future<RosterDownloadOutcome> revalidateOfflineRosterMetadata(
+    String preparationId,
+    bool Function() shouldContinue,
+  ) async => RosterDownloadOutcome.transportOrInterrupted;
+
+  @override
+  void clearRosterMetadataForAccountChange() {}
 }
