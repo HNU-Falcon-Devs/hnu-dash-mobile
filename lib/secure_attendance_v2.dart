@@ -55,6 +55,10 @@ void _createV2Schema(Database database) {
     CREATE INDEX IF NOT EXISTS offline_v2_owner_status
     ON offline_v2_claims(staff_user_id,status,preparation_id);
   ''');
+  database.execute('''
+    CREATE INDEX IF NOT EXISTS offline_v2_duplicate_lookup
+    ON offline_v2_claims(staff_user_id,event_id,checkpoint_id,student_id,status);
+  ''');
 }
 
 class V2Request {
@@ -93,6 +97,26 @@ class V2SavedPreparation {
 class V2StatusContradiction extends StateError {
   V2StatusContradiction()
     : super('Server status contradicts retained evidence.');
+}
+
+/// Thrown when a demonstrably redundant local claim already exists for the
+/// same authenticated account, event, checkpoint, and student.
+class V2DuplicateCaptureException extends StateError {
+  V2DuplicateCaptureException({
+    required this.studentId,
+    required this.checkpointId,
+    required this.existingCaptureId,
+    required this.existingStatus,
+  }) : super(
+         existingStatus == V2ClaimState.submitted
+             ? 'Already scanned and submitted for this checkpoint.'
+             : 'Already scanned locally for this checkpoint.',
+       );
+
+  final String studentId;
+  final String checkpointId;
+  final String existingCaptureId;
+  final V2ClaimState existingStatus;
 }
 
 enum V2ClaimState { queued, attempted, submitted, blocked }
@@ -389,6 +413,270 @@ extension OfflineV2Store on SecureAttendanceStore {
     );
   }
 
+  /// Returns a [V2DuplicateCaptureException] when a demonstrably redundant
+  /// local claim already exists for the authenticated account, event,
+  /// checkpoint, and student; returns `null` when capture or recapture should
+  /// be permitted.
+  V2DuplicateCaptureException? findRedundantV2Claim({
+    required String preparationId,
+    required String checkpointId,
+    required String studentId,
+  }) {
+    if (!isApprovedDevelopmentStudentId(studentId)) return null;
+    final saved = readV2Preparation(preparationId);
+    if (!saved.canCapture) return null;
+    return _findRedundantV2ClaimLocked(
+      saved: saved,
+      checkpointId: checkpointId,
+      studentId: studentId,
+    );
+  }
+
+  V2DuplicateCaptureException? _findRedundantV2ClaimLocked({
+    required V2SavedPreparation saved,
+    required String checkpointId,
+    required String studentId,
+  }) {
+    OfflineCheckpoint? checkpoint;
+    for (final c in saved.preparation.checkpoints) {
+      if (c.id == checkpointId) {
+        checkpoint = c;
+        break;
+      }
+    }
+    if (checkpoint == null) return null;
+
+    // Blocked-evidence escalation always takes precedence over duplicate
+    // suppression across both observeQr and createV2Claim.
+    final blocked = _database.select(
+      '''
+      SELECT 1 FROM offline_v2_claims
+      WHERE staff_user_id = ? AND event_id = ? AND checkpoint_id = ?
+        AND student_id = ? AND status = 'blocked' LIMIT 1;
+      ''',
+      [staffUserId, saved.preparation.eventId, checkpointId, studentId],
+    );
+    if (blocked.isNotEmpty) return null;
+
+    final rows = _database.select(
+      '''
+      SELECT c.capture_id, c.preparation_id, c.checkpoint_id, c.student_id,
+             c.payload, c.status, c.acknowledgement, p.receipt, p.anchor,
+             p.capture_closed, p.disposition, p.server_state, p.server_sealed,
+             p.intent_count
+      FROM offline_v2_claims c
+      JOIN offline_v2_preparations p
+        ON p.preparation_id = c.preparation_id
+       AND p.staff_user_id = c.staff_user_id
+       AND p.event_id = c.event_id
+      WHERE c.staff_user_id = ?
+        AND c.event_id = ?
+        AND c.checkpoint_id = ?
+        AND c.student_id = ?
+        AND c.status IN ('queued','attempted','submitted');
+      ''',
+      [staffUserId, saved.preparation.eventId, checkpointId, studentId],
+    );
+
+    for (final row in rows) {
+      if (_isDemonstrablyRedundantClaimRow(
+        row: row,
+        activePreparationId: saved.preparation.id,
+        expectedEventId: saved.preparation.eventId,
+        checkpoint: checkpoint,
+        expectedStudentId: studentId,
+      )) {
+        return V2DuplicateCaptureException(
+          studentId: studentId,
+          checkpointId: checkpointId,
+          existingCaptureId: row['capture_id'] as String,
+          existingStatus: V2ClaimState.values.byName(row['status'] as String),
+        );
+      }
+    }
+    return null;
+  }
+
+  bool _isDemonstrablyRedundantClaimRow({
+    required Row row,
+    required String activePreparationId,
+    required String expectedEventId,
+    required OfflineCheckpoint checkpoint,
+    required String expectedStudentId,
+  }) {
+    try {
+      final captureId = row['capture_id'] as String;
+      final claimPrepId = row['preparation_id'] as String;
+      final status = V2ClaimState.values.byName(row['status'] as String);
+      final captureClosed = row['capture_closed'] == 1;
+      final disposition = row['disposition'] as String?;
+      final serverState = row['server_state'] as String?;
+      final serverSealed = row['server_sealed'] == 1;
+      final intentCount = row['intent_count'] as int?;
+
+      // Any invalidated, revoked, lost, missing, or undrained preparation
+      // cannot suppress legitimate recapture.
+      if (disposition != null && disposition != 'completed') {
+        return false;
+      }
+
+      if (claimPrepId == activePreparationId) {
+        if (disposition != null) return false;
+        if (status != V2ClaimState.submitted &&
+            (captureClosed ||
+                intentCount != null ||
+                serverSealed ||
+                serverState == 'SYNCING' ||
+                serverState == 'FINALIZED')) {
+          return false;
+        }
+      } else {
+        // Across preparation replacement, only an acknowledged submitted claim
+        // in a non-invalidated/completed preparation is demonstrably redundant.
+        if (status != V2ClaimState.submitted) return false;
+      }
+
+      // Verify parent preparation receipt and anchor integrity.
+      // When prepared_event_state == 'DRAFT', ev.opened_at is unknown to the
+      // offline client and may occur after capture, so Backend's
+      // lower_bound = greatest(ev.opened_at, w.opens_at, p.issued_at, a.assigned_at)
+      // cannot be proven satisfied locally; permit legitimate recapture.
+      final rawReceipt = jsonDecode(row['receipt'] as String);
+      if (rawReceipt is! Map) return false;
+      if (rawReceipt['preparation_id'] != claimPrepId ||
+          rawReceipt['event_id'] != expectedEventId ||
+          rawReceipt['staff_user_id'] != staffUserId ||
+          rawReceipt['prepared_event_state'] != 'OPEN' ||
+          rawReceipt['replayed'] != false) {
+        return false;
+      }
+      final claimIssued = offlineInstant(rawReceipt['issued_at']);
+      final claimAssignedAt = offlineInstant(
+        rawReceipt['assignment_assigned_at'],
+      );
+      final claimAnchor = V2Anchor.fromJson(
+        jsonDecode(row['anchor'] as String),
+      );
+      final anchorReq = claimAnchor.request.elapsedMs;
+      final anchorResp = claimAnchor.response?.elapsedMs;
+      final anchorBoot = claimAnchor.request.boot;
+      if (claimAnchor.provenance != 'original' ||
+          anchorReq == null ||
+          anchorResp == null ||
+          anchorBoot == null) {
+        return false;
+      }
+
+      // Verify full claim payload envelope and clock provenance.
+      final payload = v2Object(jsonDecode(row['payload'] as String), {
+        'p_preparation_id',
+        'p_capture_id',
+        'p_checkpoint_id',
+        'p_student_id',
+        'p_clock',
+      });
+      if (payload['p_capture_id'] != captureId ||
+          payload['p_preparation_id'] != claimPrepId ||
+          payload['p_checkpoint_id'] != checkpoint.id ||
+          payload['p_student_id'] != expectedStudentId) {
+        return false;
+      }
+      final clockMap = Map<String, dynamic>.from(payload['p_clock'] as Map);
+      validateV2Clock(clockMap);
+
+      if (clockMap['anomaly'] != 'none' ||
+          clockMap['anchor_provenance'] != 'original') {
+        return false;
+      }
+
+      final r = clockMap['anchor_request_elapsed_ms'];
+      final s = clockMap['anchor_response_elapsed_ms'];
+      final q = clockMap['qr_elapsed_ms'];
+      final c = clockMap['confirmation_elapsed_ms'];
+      final clockAnchorBoot = clockMap['anchor_boot_marker'];
+      final clockCaptureBoot = clockMap['capture_boot_marker'];
+      final qrWallRaw = clockMap['qr_wall_at'];
+      final confirmWallRaw = clockMap['confirmation_wall_at'];
+      if (r is! int ||
+          s is! int ||
+          q is! int ||
+          c is! int ||
+          r != anchorReq ||
+          s != anchorResp ||
+          clockAnchorBoot is! String ||
+          clockCaptureBoot is! String ||
+          clockAnchorBoot != anchorBoot ||
+          clockCaptureBoot != anchorBoot ||
+          qrWallRaw is! String ||
+          confirmWallRaw is! String) {
+        return false;
+      }
+
+      // Mirror Backend classify_clock_v2 exact elapsed, overflow, plausible
+      // interval [lo, hi], and wall-clock consistency checks.
+      const maxElapsedSpan = 9007199254740991 ~/ 2000;
+      if (r < 0 ||
+          s < r ||
+          q < s ||
+          c < q ||
+          s - r > 5000 ||
+          c - q > 30000 ||
+          (q - r) > maxElapsedSpan ||
+          (c - r) > maxElapsedSpan) {
+        return false;
+      }
+      final eps = 2000000 + ((q - r + 9) ~/ 10);
+      final ceps = 2000000 + ((c - r + 9) ~/ 10);
+      final lo = claimIssued.add(Duration(microseconds: (q - s) * 1000 - eps));
+      final hi = claimIssued.add(Duration(microseconds: (q - r) * 1000 + eps));
+      final clo = claimIssued.add(
+        Duration(microseconds: (c - s) * 1000 - ceps),
+      );
+      final chi = claimIssued.add(
+        Duration(microseconds: (c - r) * 1000 + ceps),
+      );
+      final qw = offlineInstant(qrWallRaw);
+      final cw = offlineInstant(confirmWallRaw);
+      if (qw.isBefore(lo) ||
+          qw.isAfter(hi) ||
+          cw.isBefore(clo) ||
+          cw.isAfter(chi) ||
+          (cw.difference(qw).inMicroseconds - (c - q) * 1000).abs() > ceps) {
+        return false;
+      }
+
+      // Require plausible interval [lo, hi] strictly inside hard bounds
+      // [max(checkpoint.opens, issued_at, assignment_assigned_at), checkpoint.closes).
+      var lowerBound = checkpoint.opens;
+      if (claimIssued.isAfter(lowerBound)) lowerBound = claimIssued;
+      if (claimAssignedAt.isAfter(lowerBound)) lowerBound = claimAssignedAt;
+      if (lo.isBefore(lowerBound) || !hi.isBefore(checkpoint.closes)) {
+        return false;
+      }
+
+      // For submitted claims, validate acknowledgement schema and received_at
+      // bounds (lo > received_at is terminally rejected on Backend).
+      if (status == V2ClaimState.submitted) {
+        final rawAck = row['acknowledgement'] as String?;
+        if (rawAck == null) return false;
+        final ack = v2Acknowledgement(
+          jsonDecode(rawAck),
+          claimPrepId,
+          captureId,
+        );
+        final receivedAt = offlineInstant(ack['received_at']);
+        if (receivedAt.isBefore(claimIssued) || lo.isAfter(receivedAt)) {
+          return false;
+        }
+      }
+
+      return true;
+    } catch (_) {
+      // Any unparseable or malformed local evidence is treated as uncertain.
+      return false;
+    }
+  }
+
   V2Claim createV2Claim({
     required String preparationId,
     required String checkpointId,
@@ -420,6 +708,14 @@ extension OfflineV2Store on SecureAttendanceStore {
       );
       if (blocked.isNotEmpty) {
         throw StateError('Resolve or escalate the original evidence first.');
+      }
+      final redundant = _findRedundantV2ClaimLocked(
+        saved: saved,
+        checkpointId: checkpointId,
+        studentId: studentId,
+      );
+      if (redundant != null) {
+        throw redundant;
       }
       final id = const Uuid().v4();
       final clock = saved.anchor.evidence(

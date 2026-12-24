@@ -1150,6 +1150,462 @@ void main() {
       },
     );
 
+    test('same-device duplicate prevention suppresses redundant queued, attempted, and submitted claims across restarts without network', () async {
+      backend.state = 'OPEN';
+      await prepare();
+      start();
+      // qr=3605200 => qrWall=01:00:04Z, lo>=01:00:01.6Z >= opens(01:00:00Z).
+      final original = await capture(id: '00000123456', qr: 3605200);
+      expect(original.parameters['p_clock']['anomaly'], 'none');
+
+      // Queued duplicate is suppressed at observeQr and atomically in createV2Claim.
+      await expectLater(
+        controller.observeQr('00000123456'),
+        throwsA(
+          isA<V2DuplicateCaptureException>().having(
+            (e) => e.existingStatus,
+            'existingStatus',
+            V2ClaimState.queued,
+          ),
+        ),
+      );
+      expect(
+        () => store.createV2Claim(
+          preparationId: preparationV2,
+          checkpointId: checkpointV2,
+          studentId: '00000123456',
+          qr: observation(3610000),
+          confirmation: observation(3610200),
+        ),
+        throwsA(isA<V2DuplicateCaptureException>()),
+      );
+      expect(store.unresolvedV2Claims(preparationV2), hasLength(1));
+
+      // Persists across SQLCipher restart.
+      await store.close();
+      store = await open();
+      controller = bind();
+      controller.selectFixture(scope);
+      start();
+      await expectLater(
+        controller.observeQr('00000123456'),
+        throwsA(isA<V2DuplicateCaptureException>()),
+      );
+
+      // Attempted claim also suppresses redundant capture.
+      store.markV2Attempted(original);
+      await expectLater(
+        controller.observeQr('00000123456'),
+        throwsA(
+          isA<V2DuplicateCaptureException>().having(
+            (e) => e.existingStatus,
+            'existingStatus',
+            V2ClaimState.attempted,
+          ),
+        ),
+      );
+
+      // Submitted claim with valid acknowledgement suppresses redundant capture.
+      store.acknowledgeV2(original, {
+        'policy_version': 2,
+        'capture_id': original.id,
+        'preparation_id': preparationV2,
+        'received_at': '2027-01-01T01:05:00Z',
+        'status': 'submitted',
+        'replayed': false,
+      });
+      await expectLater(
+        controller.observeQr('00000123456'),
+        throwsA(
+          isA<V2DuplicateCaptureException>().having(
+            (e) => e.existingStatus,
+            'existingStatus',
+            V2ClaimState.submitted,
+          ),
+        ),
+      );
+
+      // Cross-checkpoint isolation: same student on OUT checkpoint is permitted.
+      controller.selectCheckpoint(checkpointV2Out);
+      final outClaim = await capture(id: '00000123456', qr: 7205200);
+      expect(outClaim.parameters['p_checkpoint_id'], checkpointV2Out);
+
+      // Zero backend calls during local duplicate checks or captures.
+      expect(backend.calls, [V2Rpc.prepare]);
+    });
+
+    test('same-device duplicate prevention permits legitimate recapture when preparation was issued in DRAFT (unknown opened_at boundary)', () async {
+      // Default backend.state is 'DRAFT': ev.opened_at is not guaranteed
+      // <= p.issued_at, so Backend lower_bound may exceed lo.
+      await prepare();
+      start();
+      final first = await capture(id: '00000123456', qr: 3605200);
+      expect(first.parameters['p_clock']['anomaly'], 'none');
+      expect(
+        store.findRedundantV2Claim(
+          preparationId: preparationV2,
+          checkpointId: checkpointV2,
+          studentId: '00000123456',
+        ),
+        isNull,
+      );
+      final recapture = await capture(id: '00000123456', qr: 3610200);
+      expect(recapture.id, isNot(first.id));
+      expect(store.unresolvedV2Claims(preparationV2), hasLength(2));
+      expect(backend.calls, [V2Rpc.prepare]);
+    });
+
+    test('same-device duplicate prevention permits legitimate recapture for boundary overlap, uncertain clock, received_at rejection, blocked precedence, cross-event, cross-account, and replaced preparations', () async {
+      backend.state = 'OPEN';
+      await prepare();
+      start();
+
+      // 1. Boundary epsilon overlap near opens (qrWall=01:00:00Z, lo<01:00:00Z)
+      // permits clean recapture once lo >= checkpoint.opens.
+      final openBoundary = await capture(
+        id: 'SYNTHETIC-OPEN-BOUNDARY',
+        qr: 3601200,
+      );
+      expect(openBoundary.parameters['p_clock']['anomaly'], 'none');
+      final openClean = await capture(
+        id: 'SYNTHETIC-OPEN-BOUNDARY',
+        qr: 3606200,
+      );
+      expect(openClean.parameters['p_clock']['anomaly'], 'none');
+      await expectLater(
+        controller.observeQr('SYNTHETIC-OPEN-BOUNDARY'),
+        throwsA(isA<V2DuplicateCaptureException>()),
+      );
+
+      // 2. Boundary epsilon overlap near closes (qrWall<02:00:00Z, hi>=02:00:00Z)
+      // is not treated as demonstrably redundant.
+      final closeBoundary = await capture(
+        id: 'SYNTHETIC-CLOSE-BOUNDARY',
+        qr: 7200200,
+      );
+      expect(closeBoundary.parameters['p_clock']['anomaly'], 'none');
+      expect(
+        store.findRedundantV2Claim(
+          preparationId: preparationV2,
+          checkpointId: checkpointV2,
+          studentId: 'SYNTHETIC-CLOSE-BOUNDARY',
+        ),
+        isNull,
+      );
+
+      // 3. Uncertain clock (inconsistent >30s scan-to-confirm delay) permits recapture.
+      final inconsistent = store.createV2Claim(
+        preparationId: preparationV2,
+        checkpointId: checkpointV2,
+        studentId: 'SYNTHETIC-UNCERTAIN',
+        qr: observation(3606200),
+        confirmation: observation(3645000),
+      );
+      expect(inconsistent.parameters['p_clock']['anomaly'], 'inconsistent');
+      final cleanRecapture = await capture(
+        id: 'SYNTHETIC-UNCERTAIN',
+        qr: 3650000,
+      );
+      expect(cleanRecapture.parameters['p_clock']['anomaly'], 'none');
+      await expectLater(
+        controller.observeQr('SYNTHETIC-UNCERTAIN'),
+        throwsA(isA<V2DuplicateCaptureException>()),
+      );
+
+      // 4. Out-of-window (early) capture permits recapture inside window.
+      final early = await capture(id: 'SYNTHETIC-EARLY-RECAP', qr: 3200);
+      expect(early.parameters['p_clock']['anomaly'], 'none');
+      final inWindow = await capture(id: 'SYNTHETIC-EARLY-RECAP', qr: 3606000);
+      expect(inWindow.parameters['p_clock']['anomaly'], 'none');
+      await expectLater(
+        controller.observeQr('SYNTHETIC-EARLY-RECAP'),
+        throwsA(isA<V2DuplicateCaptureException>()),
+      );
+
+      // 5. Submitted claim with lo > received_at (terminally rejected on Backend)
+      // permits legitimate recapture.
+      final rejectedByReceipt = await capture(
+        id: 'SYNTHETIC-RECEIPT-REJECT',
+        qr: 3610000,
+      );
+      store.markV2Attempted(rejectedByReceipt);
+      store.acknowledgeV2(rejectedByReceipt, {
+        'policy_version': 2,
+        'capture_id': rejectedByReceipt.id,
+        'preparation_id': preparationV2,
+        'received_at': '2027-01-01T00:59:00Z',
+        'status': 'submitted',
+        'replayed': false,
+      });
+      expect(
+        store.findRedundantV2Claim(
+          preparationId: preparationV2,
+          checkpointId: checkpointV2,
+          studentId: 'SYNTHETIC-RECEIPT-REJECT',
+        ),
+        isNull,
+      );
+
+      // 6. Blocked evidence always takes precedence over duplicate suppression
+      // in both observeQr and createV2Claim, even when a clean row coexists.
+      final toBlock = await capture(id: 'SYNTHETIC-BLOCKED', qr: 3606500);
+      store.markV2Attempted(toBlock);
+      store.blockV2(toBlock);
+      expect(
+        store.findRedundantV2Claim(
+          preparationId: preparationV2,
+          checkpointId: checkpointV2,
+          studentId: 'SYNTHETIC-BLOCKED',
+        ),
+        isNull,
+      );
+      expect(
+        () => store.createV2Claim(
+          preparationId: preparationV2,
+          checkpointId: checkpointV2,
+          studentId: 'SYNTHETIC-BLOCKED',
+          qr: observation(3608000),
+          confirmation: observation(3608200),
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            'Resolve or escalate the original evidence first.',
+          ),
+        ),
+      );
+
+      // 7. Cross-event isolation: same staff and student on a different event
+      // is not suppressed.
+      const secondEventId = '92000000-0000-4000-8000-000000000099';
+      const secondPrepId = '94000000-0000-4000-8000-000000000099';
+      final secondEventScope = V2Scope(
+        eventId: secondEventId,
+        assignmentId: assignmentV2,
+        organizationId: organization,
+        checkpoints: scope.checkpoints,
+      );
+      final secondEventReq = store.reserveV2Request(
+        secondEventScope,
+        observation(1000),
+      );
+      store.saveV2Preparation(
+        secondEventReq,
+        V2Preparation.parse(
+          {
+            ...prepResponse(secondEventReq.id, state: 'OPEN'),
+            'preparation_id': secondPrepId,
+            'event_id': secondEventId,
+          },
+          secondEventScope,
+          staffA,
+          secondEventReq.id,
+        ),
+        V2Anchor(observation(1000), observation(1200), 'original'),
+      );
+      final secondEventClaim = store.createV2Claim(
+        preparationId: secondPrepId,
+        checkpointId: checkpointV2,
+        studentId: 'SYNTHETIC-UNCERTAIN',
+        qr: observation(3606200),
+        confirmation: observation(3606400),
+      );
+      expect(secondEventClaim.preparationId, secondPrepId);
+
+      // 8. Mid-window preparation issuance (issued_at > checkpoint.opens):
+      // scan 1s after issued_at has lo < issued_at and permits clean recapture.
+      const midWindowEventId = '92000000-0000-4000-8000-000000000088';
+      const midWindowPrepId = '94000000-0000-4000-8000-000000000088';
+      final midIssued = issued.add(const Duration(hours: 1, minutes: 30));
+      final midScope = V2Scope(
+        eventId: midWindowEventId,
+        assignmentId: assignmentV2,
+        organizationId: organization,
+        checkpoints: scope.checkpoints,
+      );
+      final midReq = store.reserveV2Request(midScope, observation(1000));
+      store.saveV2Preparation(
+        midReq,
+        V2Preparation.parse(
+          {
+            ...prepResponse(midReq.id, state: 'OPEN'),
+            'preparation_id': midWindowPrepId,
+            'event_id': midWindowEventId,
+            'issued_at': midIssued.toIso8601String(),
+          },
+          midScope,
+          staffA,
+          midReq.id,
+        ),
+        V2Anchor(observation(1000), observation(1200), 'original'),
+      );
+      final midTooClose = store.createV2Claim(
+        preparationId: midWindowPrepId,
+        checkpointId: checkpointV2,
+        studentId: 'SYNTHETIC-MID-WINDOW',
+        qr: V2Observation(
+          elapsedMs: 2200,
+          boot: 'boot_8',
+          wallAt: midIssued.add(const Duration(seconds: 1)).toIso8601String(),
+        ),
+        confirmation: V2Observation(
+          elapsedMs: 2400,
+          boot: 'boot_8',
+          wallAt: midIssued
+              .add(const Duration(milliseconds: 1200))
+              .toIso8601String(),
+        ),
+      );
+      expect(midTooClose.parameters['p_clock']['anomaly'], 'none');
+      expect(
+        store.findRedundantV2Claim(
+          preparationId: midWindowPrepId,
+          checkpointId: checkpointV2,
+          studentId: 'SYNTHETIC-MID-WINDOW',
+        ),
+        isNull,
+      );
+      final midClean = store.createV2Claim(
+        preparationId: midWindowPrepId,
+        checkpointId: checkpointV2,
+        studentId: 'SYNTHETIC-MID-WINDOW',
+        qr: V2Observation(
+          elapsedMs: 6200,
+          boot: 'boot_8',
+          wallAt: midIssued.add(const Duration(seconds: 5)).toIso8601String(),
+        ),
+        confirmation: V2Observation(
+          elapsedMs: 6400,
+          boot: 'boot_8',
+          wallAt: midIssued
+              .add(const Duration(milliseconds: 5200))
+              .toIso8601String(),
+        ),
+      );
+      expect(midClean.parameters['p_clock']['anomaly'], 'none');
+      expect(
+        store.findRedundantV2Claim(
+          preparationId: midWindowPrepId,
+          checkpointId: checkpointV2,
+          studentId: 'SYNTHETIC-MID-WINDOW',
+        ),
+        isA<V2DuplicateCaptureException>(),
+      );
+
+      // 9. Cross-account isolation: Staff B is not suppressed by Staff A.
+      final staffBStore = await open(staff: staffB);
+      try {
+        const staffBPrepId = '33333333-3333-4333-8333-333333333333';
+        final staffBScope = V2Scope(
+          eventId: eventV2,
+          assignmentId: assignmentB,
+          organizationId: organization,
+          checkpoints: scope.checkpoints,
+        );
+        final staffBReq = staffBStore.reserveV2Request(
+          staffBScope,
+          observation(1000),
+        );
+        staffBStore.saveV2Preparation(
+          staffBReq,
+          V2Preparation.parse(
+            {
+              ...prepResponse(staffBReq.id, state: 'OPEN'),
+              'preparation_id': staffBPrepId,
+              'assignment_id': assignmentB,
+              'staff_user_id': staffB,
+            },
+            staffBScope,
+            staffB,
+            staffBReq.id,
+          ),
+          V2Anchor(observation(1000), observation(1200), 'original'),
+        );
+        final staffBClaim = staffBStore.createV2Claim(
+          preparationId: staffBPrepId,
+          checkpointId: checkpointV2,
+          studentId: 'SYNTHETIC-UNCERTAIN',
+          qr: observation(3606200),
+          confirmation: observation(3606400),
+        );
+        expect(staffBClaim.state, V2ClaimState.queued);
+      } finally {
+        await staffBStore.close();
+      }
+
+      // 10. Realistic preparation replacement:
+      // Un-uploaded (queued) claim in a fenced prior preparation permits
+      // recapture in a replacement preparation, while a valid submitted claim
+      // in a non-invalidated prior preparation suppresses redundant recapture.
+      final priorSubmitted = await capture(
+        id: 'SYNTHETIC-PRIOR-SUBMITTED',
+        qr: 3607200,
+      );
+      store.markV2Attempted(priorSubmitted);
+      store.acknowledgeV2(priorSubmitted, {
+        'policy_version': 2,
+        'capture_id': priorSubmitted.id,
+        'preparation_id': preparationV2,
+        'received_at': '2027-01-01T01:05:00Z',
+        'status': 'submitted',
+        'replayed': false,
+      });
+      store.stopV2Capture(preparationV2);
+      const replacementPrepId = '44444444-4444-4444-8444-444444444444';
+      final replacementScope = V2Scope(
+        eventId: eventV2,
+        assignmentId: assignmentB,
+        organizationId: organization,
+        checkpoints: scope.checkpoints,
+      );
+      final replacementReq = store.reserveV2Request(
+        replacementScope,
+        observation(1000),
+      );
+      store.saveV2Preparation(
+        replacementReq,
+        V2Preparation.parse(
+          {
+            ...prepResponse(replacementReq.id, state: 'OPEN'),
+            'preparation_id': replacementPrepId,
+            'assignment_id': assignmentB,
+            'staff_user_id': staffA,
+          },
+          replacementScope,
+          staffA,
+          replacementReq.id,
+        ),
+        V2Anchor(observation(1000), observation(1200), 'original'),
+      );
+      // Queued-only claim from fenced prior prep permits recapture.
+      final afterReplacement = store.createV2Claim(
+        preparationId: replacementPrepId,
+        checkpointId: checkpointV2,
+        studentId: 'SYNTHETIC-UNCERTAIN',
+        qr: observation(3606200),
+        confirmation: observation(3606400),
+      );
+      expect(afterReplacement.preparationId, replacementPrepId);
+      // Submitted clean claim from non-invalidated prior prep suppresses.
+      expect(
+        () => store.createV2Claim(
+          preparationId: replacementPrepId,
+          checkpointId: checkpointV2,
+          studentId: 'SYNTHETIC-PRIOR-SUBMITTED',
+          qr: observation(3608200),
+          confirmation: observation(3608400),
+        ),
+        throwsA(
+          isA<V2DuplicateCaptureException>().having(
+            (e) => e.existingStatus,
+            'existingStatus',
+            V2ClaimState.submitted,
+          ),
+        ),
+      );
+    });
+
     test(
       'lost preparation receipt replays request without fresh anchor',
       () async {

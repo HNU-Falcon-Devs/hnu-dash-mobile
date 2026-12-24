@@ -645,6 +645,14 @@ class OfflineV2Controller {
         _captureOperation) {
       throw StateError('Approved Student ID QR required.');
     }
+    final redundant = _store.findRedundantV2Claim(
+      preparationId: _selected!,
+      checkpointId: checkpoint.id,
+      studentId: studentId,
+    );
+    if (redundant != null) {
+      throw redundant;
+    }
     final segment = _segment;
     _captureOperation = true;
     final V2Observation qr;

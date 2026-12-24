@@ -407,4 +407,127 @@ void main() {
       expect(find.text('Open scanner'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'duplicate scan during observation shows Already scanned feedback and resumes on dismiss',
+    (tester) async {
+      void Function(String?)? emitQr;
+      var cancelCalls = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StudentQrScannerPage(
+            scannerBuilder: (_, onValue, _) {
+              emitQr = onValue;
+              return const SizedBox.expand();
+            },
+            session: ScannerSessionConfig(
+              eventTitle: 'QA Event',
+              organizationLabel: 'DASH QA Organization',
+              checkpoints: const [
+                ScannerCheckpointOption(
+                  id: 'cp-1',
+                  label: 'Gate In',
+                  direction: 'IN',
+                  windowLabel: '08:00 – 12:00 PHT',
+                ),
+              ],
+              initialCheckpointId: 'cp-1',
+              initialSavedCount: 1,
+              isLocalOnly: true,
+              confirmTitle: 'Confirm local capture',
+              confirmActionLabel: 'Save & next',
+              confirmNotice: 'Encrypted local storage.',
+              onObserve: (_) async {
+                throw const ScannerDuplicateException(
+                  '••••3456 is already scanned locally for this checkpoint. '
+                  'Existing evidence is preserved.',
+                );
+              },
+              onConfirm: () async =>
+                  const ScannerCommitResult(feedbackMessage: 'Saved'),
+              onCancel: () => cancelCalls++,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      emitQr!('00000123456');
+      await tester.pumpAndSettle();
+
+      expect(find.text('Already scanned'), findsOneWidget);
+      expect(
+        find.textContaining('••••3456 is already scanned locally'),
+        findsOneWidget,
+      );
+      expect(cancelCalls, 1);
+
+      await tester.tap(find.text('Dismiss and resume'));
+      await tester.pumpAndSettle();
+      expect(find.text('Already scanned'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'duplicate race during confirmation shows Already scanned feedback instead of generic error',
+    (tester) async {
+      void Function(String?)? emitQr;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StudentQrScannerPage(
+            scannerBuilder: (_, onValue, _) {
+              emitQr = onValue;
+              return const SizedBox.expand();
+            },
+            session: ScannerSessionConfig(
+              eventTitle: 'QA Event',
+              organizationLabel: 'DASH QA Organization',
+              checkpoints: const [
+                ScannerCheckpointOption(
+                  id: 'cp-1',
+                  label: 'Gate In',
+                  direction: 'IN',
+                  windowLabel: '08:00 – 12:00 PHT',
+                ),
+              ],
+              initialCheckpointId: 'cp-1',
+              initialSavedCount: 1,
+              isLocalOnly: true,
+              confirmTitle: 'Confirm local capture',
+              confirmActionLabel: 'Save & next',
+              confirmNotice: 'Encrypted local storage.',
+              onObserve: (id) async => ScannerObservation(
+                studentId: id,
+                maskedStudentId: maskStudentId(id),
+                checkpointLabel: 'Gate In',
+                checkpointDirection: 'IN',
+              ),
+              onConfirm: () async {
+                throw const ScannerDuplicateException(
+                  '••••3456 is already scanned and submitted for this checkpoint. '
+                  'Existing evidence is preserved.',
+                );
+              },
+              onCancel: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      emitQr!('00000123456');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save & next'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Already scanned'), findsOneWidget);
+      expect(
+        find.textContaining('already scanned and submitted'),
+        findsOneWidget,
+      );
+      expect(find.text('Could not save scan'), findsNothing);
+    },
+  );
 }

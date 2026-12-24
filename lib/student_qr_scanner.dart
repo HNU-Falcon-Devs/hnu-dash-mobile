@@ -75,6 +75,14 @@ class ScannerCommitResult {
   final bool closeScanner;
 }
 
+/// Signals that a scan was suppressed because a demonstrably redundant capture
+/// already exists for the current scope.
+class ScannerDuplicateException implements Exception {
+  const ScannerDuplicateException(this.message);
+
+  final String message;
+}
+
 /// Configuration for continuous contextual scanning with inline confirmation.
 class ScannerSessionConfig {
   const ScannerSessionConfig({
@@ -442,6 +450,19 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
         _warningAcknowledged = !observation.requiresWarningAck;
         _phase = _ScanPhase.confirming;
       });
+    } on ScannerDuplicateException catch (e) {
+      if (!mounted || epoch != _sessionEpoch || _phase == _ScanPhase.closed) {
+        return;
+      }
+      session.onCancel();
+      unawaited(HapticFeedback.heavyImpact());
+      setState(() {
+        _pending = null;
+        _warningAcknowledged = false;
+        _phase = _ScanPhase.error;
+        _errorTitle = 'Already scanned';
+        _errorMessage = e.message;
+      });
     } catch (_) {
       session.onCancel();
       if (!mounted || epoch != _sessionEpoch || _phase == _ScanPhase.closed) {
@@ -527,6 +548,19 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
       if (_foreground && !_checkpointPickerOpen) {
         _setDetectionActive(true);
       }
+    } on ScannerDuplicateException catch (e) {
+      if (!mounted || epoch != _sessionEpoch || _phase == _ScanPhase.closed) {
+        return;
+      }
+      session.onCancel();
+      unawaited(HapticFeedback.heavyImpact());
+      setState(() {
+        _pending = null;
+        _warningAcknowledged = false;
+        _phase = _ScanPhase.error;
+        _errorTitle = 'Already scanned';
+        _errorMessage = e.message;
+      });
     } catch (_) {
       session.onCancel();
       if (!mounted || epoch != _sessionEpoch || _phase == _ScanPhase.closed) {
