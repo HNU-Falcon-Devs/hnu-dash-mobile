@@ -363,6 +363,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     } catch (error) {
       if (_current(epoch) && lease.isNotEmpty) {
         await controller.rollbackDiscoveryReconciliation(lease);
+        lease = V2ReconciliationLease.empty;
       }
       if (_current(epoch)) {
         setState(
@@ -372,6 +373,11 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         );
       }
     } finally {
+      // R8-F02 / R8-F01: Retire any remaining un-reconciled or cancelled lease
+      // ownership without erasing durable uncertainty.
+      if (lease.isNotEmpty) {
+        await controller.cancelDiscoveryReconciliation(lease);
+      }
       if (mounted && epoch == _epoch) {
         setState(() {
           _loading = false;
@@ -386,16 +392,16 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
 
   Future<V2AssignedEvent> _readDetail(V2AssignedEvent event, int epoch) async {
     var lease = V2ReconciliationLease.empty;
-    final hasCapturable = controller.savedPreparations.any(
-      (s) => s.scope.eventId == event.eventId && s.canCapture,
-    );
-    if (hasCapturable) {
-      lease = await controller.beginDiscoveryReconciliation([event.eventId]);
-      if (!_current(epoch)) {
-        throw StateError('Event detail check interrupted.');
-      }
-    }
     try {
+      final hasCapturable = controller.savedPreparations.any(
+        (s) => s.scope.eventId == event.eventId && s.canCapture,
+      );
+      if (hasCapturable) {
+        lease = await controller.beginDiscoveryReconciliation([event.eventId]);
+        if (!_current(epoch)) {
+          throw StateError('Event detail check interrupted.');
+        }
+      }
       final detail = await widget.discovery.detail(
         event,
         () => _current(epoch),
@@ -413,6 +419,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       if (_current(epoch)) {
         if (lease.isNotEmpty) {
           await controller.rollbackDiscoveryReconciliation(lease);
+          lease = V2ReconciliationLease.empty;
         }
         if (denied) {
           try {
@@ -427,6 +434,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       if (_current(epoch)) {
         if (lease.isNotEmpty) {
           await controller.rollbackDiscoveryReconciliation(lease);
+          lease = V2ReconciliationLease.empty;
         }
         try {
           controller.fenceAssignment(event);
@@ -438,8 +446,13 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     } catch (_) {
       if (_current(epoch) && lease.isNotEmpty) {
         await controller.rollbackDiscoveryReconciliation(lease);
+        lease = V2ReconciliationLease.empty;
       }
       rethrow;
+    } finally {
+      if (lease.isNotEmpty) {
+        await controller.cancelDiscoveryReconciliation(lease);
+      }
     }
   }
 

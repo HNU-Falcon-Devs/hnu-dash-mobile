@@ -1236,6 +1236,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           _scanStoreReady &&
           scanGateway is SupabaseStaffScanGateway) {
         await scanGateway.rollbackV2Reconciliation(lease);
+        lease = V2ReconciliationLease.empty;
       }
       if (!current()) return;
       setState(() {
@@ -1243,6 +1244,11 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         if (_hasSameSessionContent) _refreshFailedOffline = true;
       });
     } finally {
+      // R8-F02 / R8-F01: Retire any remaining un-reconciled or cancelled lease
+      // ownership without erasing durable uncertainty.
+      if (lease.isNotEmpty && scanGateway is SupabaseStaffScanGateway) {
+        await scanGateway.cancelV2Reconciliation(lease);
+      }
       if (current()) setState(() => _v2Loading = false);
     }
   }

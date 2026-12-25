@@ -124,10 +124,24 @@ class V2CaptureFenceState {
     }
   }
 
-  void releaseLease(V2ReconciliationLease lease, {bool authoritative = false}) {
+  /// Releases [lease]'s ownership for [eventIds] (or all [lease.eventIds] when
+  /// [eventIds] is omitted, e.g. on full transport rollback).
+  ///
+  /// When [authoritative] is true, [eventIds] scopes release strictly to the
+  /// events that actually received authoritative reconciliation (R8-F01);
+  /// omitted or failed events retain both their lease ownership and durable
+  /// uncertainty.
+  void releaseLease(
+    V2ReconciliationLease lease, {
+    Iterable<String>? eventIds,
+    bool authoritative = false,
+  }) {
     if (lease.isEmpty) return;
     final token = lease.token!;
-    for (final id in lease.eventIds) {
+    final targets = eventIds == null
+        ? lease.eventIds
+        : lease.eventIds.intersection(eventIds.toSet());
+    for (final id in targets) {
       final owners = activeReconciliationLeases[id];
       owners?.remove(token);
       if (owners != null && owners.isEmpty) {
@@ -140,6 +154,29 @@ class V2CaptureFenceState {
           !preExistingUncertainEvents.contains(id) &&
           !activeReconciliationLeases.containsKey(id)) {
         uncertainEvents.remove(id);
+      }
+    }
+  }
+
+  /// Retires [lease]'s active operation ownership for any events it still
+  /// owns, promoting those unresolved events to [preExistingUncertainEvents]
+  /// so durable uncertainty remains until authoritative reconciliation while
+  /// preventing abandoned leases from blocking future recovery (R8-F02).
+  ///
+  /// Idempotent: events already released by authoritative reconciliation or
+  /// rollback are untouched.
+  void cancelLease(V2ReconciliationLease lease) {
+    if (lease.isEmpty) return;
+    final token = lease.token!;
+    for (final id in lease.eventIds) {
+      final owners = activeReconciliationLeases[id];
+      if (owners == null || !owners.remove(token)) continue;
+      if (owners.isEmpty) {
+        activeReconciliationLeases.remove(id);
+      }
+      if (!confirmedTerminalEvents.contains(id)) {
+        preExistingUncertainEvents.add(id);
+        uncertainEvents.add(id);
       }
     }
   }
@@ -304,6 +341,7 @@ class V2ReconciliationLease {
 abstract interface class V2FencePersistence {
   Future<V2ReconciliationLease> beginReconciliation(Iterable<String> eventIds);
   Future<void> rollbackReconciliation(V2ReconciliationLease lease);
+  Future<void> cancelReconciliation(V2ReconciliationLease lease);
   Future<bool> persist();
 }
 
@@ -385,6 +423,7 @@ class OfflineV2Controller {
   V2PendingQr? _pending;
   bool _warningAccepted = false;
   final _warnings = V2Warnings();
+  final Set<V2ReconciliationLease> _ownedLeases = <V2ReconciliationLease>{};
 
   bool get collecting => _collecting;
   String? get selectedCheckpoint => _checkpoint;
@@ -456,7 +495,15 @@ class OfflineV2Controller {
     _ensureOwner();
     final persistence = _fencePersistence;
     if (persistence == null) return V2ReconciliationLease.empty;
-    return persistence.beginReconciliation(eventIds);
+    final lease = await persistence.beginReconciliation(eventIds);
+    if (lease.isNotEmpty) {
+      if (accountAvailable) {
+        _ownedLeases.add(lease);
+      } else {
+        _fenceState.cancelLease(lease);
+      }
+    }
+    return lease;
   }
 
   /// Releases only this operation's reconciliation ownership after a clean
@@ -466,8 +513,25 @@ class OfflineV2Controller {
   Future<void> rollbackDiscoveryReconciliation(
     V2ReconciliationLease lease,
   ) async {
+    _ownedLeases.remove(lease);
     if (!accountAvailable || lease.isEmpty) return;
     await _fencePersistence?.rollbackReconciliation(lease);
+  }
+
+  /// Retires this operation's remaining lease ownership on cancellation,
+  /// navigation invalidation, or partial completion without erasing durable
+  /// event-level uncertainty (R8-F02).
+  Future<void> cancelDiscoveryReconciliation(
+    V2ReconciliationLease lease,
+  ) async {
+    _ownedLeases.remove(lease);
+    if (lease.isEmpty) return;
+    final persistence = _fencePersistence;
+    if (persistence != null && accountAvailable) {
+      await persistence.cancelReconciliation(lease);
+    } else {
+      _fenceState.cancelLease(lease);
+    }
   }
 
   /// Persists the current shared fence/uncertainty state durably.
@@ -593,6 +657,10 @@ class OfflineV2Controller {
 
   /// Async variant of [observeAssignment] that awaits durable persistence of
   /// shared fence/uncertainty state before returning.
+  ///
+  /// When [lease] is provided, releases ONLY [event.eventId] on successful
+  /// authoritative reconciliation (R8-F01); any other events in [lease] retain
+  /// their ownership and durable uncertainty.
   Future<void> observeAssignmentAsync(
     V2AssignedEvent event, {
     V2ReconciliationLease lease = V2ReconciliationLease.empty,
@@ -604,7 +672,11 @@ class OfflineV2Controller {
       sqlFailure = error;
     }
     if (lease.isNotEmpty && sqlFailure == null) {
-      _fenceState.releaseLease(lease, authoritative: true);
+      _fenceState.releaseLease(
+        lease,
+        eventIds: [event.eventId],
+        authoritative: true,
+      );
     }
     if (accountAvailable && _fencePersistence != null) {
       final clearedOk = await _fencePersistence.persist();
@@ -733,6 +805,10 @@ class OfflineV2Controller {
   /// The ordinary Staff gateway owns the shared store and closes it itself.
   void detach() {
     suspend();
+    for (final lease in _ownedLeases.toList()) {
+      _fenceState.cancelLease(lease);
+    }
+    _ownedLeases.clear();
     _invalidated = true;
     _selected = null;
     _scope = null;
@@ -1182,13 +1258,15 @@ class OfflineV2Controller {
         (eventHasCapturablePrep || _fenceState.unrecoveredDurableState)) {
       try {
         lease = await persistence.beginReconciliation([eventId]);
+        if (lease.isNotEmpty) _ownedLeases.add(lease);
       } catch (_) {
         _fenceState.accountUncertain = true;
         if (!allowRecoveryOnMarkerFailure) rethrow;
       }
     }
-    _ensureNetwork(epoch);
+    var leaseHandled = false;
     try {
+      _ensureNetwork(epoch);
       final session = await _session(epoch);
       final raw = await _call(
         V2Rpc.status,
@@ -1250,8 +1328,10 @@ class OfflineV2Controller {
             _fenceState.confirmedTerminalEvents.remove(eventId);
           }
         } else if (lease.isNotEmpty) {
-          _fenceState.releaseLease(lease);
+          _fenceState.cancelLease(lease);
         }
+        leaseHandled = true;
+        _ownedLeases.remove(lease);
         if (persistence != null && accountAvailable) {
           final persisted = await persistence.persist();
           if (!persisted) {
@@ -1270,14 +1350,20 @@ class OfflineV2Controller {
         if (statusPersisted) {
           _fenceState.fencedPreparations.remove(id);
           if (lease.isNotEmpty) {
-            _fenceState.releaseLease(lease, authoritative: true);
+            _fenceState.releaseLease(
+              lease,
+              eventIds: [eventId],
+              authoritative: true,
+            );
           } else if (_fenceState.canClearNonTerminalUncertainty(eventId)) {
             _fenceState.preExistingUncertainEvents.remove(eventId);
             _fenceState.uncertainEvents.remove(eventId);
           }
         } else if (lease.isNotEmpty) {
-          _fenceState.releaseLease(lease);
+          _fenceState.cancelLease(lease);
         }
+        leaseHandled = true;
+        _ownedLeases.remove(lease);
         if (persistence != null && accountAvailable) {
           final persisted = await persistence.persist();
           if (!persisted) _fenceState.accountUncertain = true;
@@ -1285,11 +1371,17 @@ class OfflineV2Controller {
       } else {
         // Authoritative non-terminal OPEN/DRAFT status reconciled cleanly.
         if (lease.isNotEmpty) {
-          _fenceState.releaseLease(lease, authoritative: true);
+          _fenceState.releaseLease(
+            lease,
+            eventIds: [eventId],
+            authoritative: true,
+          );
         } else if (_fenceState.canClearNonTerminalUncertainty(eventId)) {
           _fenceState.preExistingUncertainEvents.remove(eventId);
           _fenceState.uncertainEvents.remove(eventId);
         }
+        leaseHandled = true;
+        _ownedLeases.remove(lease);
         if (persistence != null && accountAvailable) {
           // R6-F05: Never clear accountUncertain while durable state remains
           // unrecovered; persist() will first attempt recovery and merge any
@@ -1330,7 +1422,9 @@ class OfflineV2Controller {
         // preparation ID; never convert to an event-wide terminal fence.
         _fenceState.fencedPreparations.add(id);
         if (lease.isNotEmpty) {
-          _fenceState.releaseLease(lease);
+          _fenceState.releaseLease(lease, eventIds: [eventId]);
+          leaseHandled = true;
+          _ownedLeases.remove(lease);
         }
         if (_selected == id) stop();
         try {
@@ -1344,6 +1438,8 @@ class OfflineV2Controller {
           if (!persisted) _fenceState.accountUncertain = true;
         }
       } else if (persistence != null && accountAvailable && lease.isNotEmpty) {
+        leaseHandled = true;
+        _ownedLeases.remove(lease);
         await persistence.rollbackReconciliation(lease);
       }
       rethrow;
@@ -1353,7 +1449,9 @@ class OfflineV2Controller {
       // affected preparation without replacing retained server evidence.
       _fenceState.fencedPreparations.add(id);
       if (lease.isNotEmpty) {
-        _fenceState.releaseLease(lease);
+        _fenceState.releaseLease(lease, eventIds: [eventId]);
+        leaseHandled = true;
+        _ownedLeases.remove(lease);
       }
       if (_selected == id) stop();
       try {
@@ -1372,7 +1470,9 @@ class OfflineV2Controller {
       // Wrong-policy/malformed responses are unsafe to recover from locally.
       _fenceState.fencedPreparations.add(id);
       if (lease.isNotEmpty) {
-        _fenceState.releaseLease(lease);
+        _fenceState.releaseLease(lease, eventIds: [eventId]);
+        leaseHandled = true;
+        _ownedLeases.remove(lease);
       }
       if (_selected == id) stop();
       try {
@@ -1391,9 +1491,16 @@ class OfflineV2Controller {
       // only this operation's lease while preserving any prior unresolved
       // uncertainty, confirmed terminal state, or other active leases (R7-B01).
       if (persistence != null && accountAvailable && lease.isNotEmpty) {
+        leaseHandled = true;
+        _ownedLeases.remove(lease);
         await persistence.rollbackReconciliation(lease);
       }
       rethrow;
+    } finally {
+      if (!leaseHandled && lease.isNotEmpty) {
+        _ownedLeases.remove(lease);
+        _fenceState.cancelLease(lease);
+      }
     }
   }
 

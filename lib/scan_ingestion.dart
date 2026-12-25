@@ -571,6 +571,22 @@ class SupabaseStaffScanGateway
     ).rollbackReconciliation(lease);
   }
 
+  /// Retires [lease]'s active operation ownership on cancellation, navigation
+  /// invalidation, or partial completion without erasing durable event-level
+  /// uncertainty (R8-F02).
+  Future<void> cancelV2Reconciliation(V2ReconciliationLease lease) async {
+    final staff = _staffUserId;
+    if (staff == null || _currentStaffId() != staff || lease.isEmpty) {
+      return;
+    }
+    final epoch = _bindingEpoch;
+    await _GatewayFencePersistence(
+      this,
+      staff,
+      epoch,
+    ).cancelReconciliation(lease);
+  }
+
   /// Applies the capture fence to saved Policy-2 preparations when event
   /// discovery observes terminal, non-terminal, or contradictory status.
   /// Updates the shared account-scoped [V2CaptureFenceState] synchronously
@@ -581,6 +597,17 @@ class SupabaseStaffScanGateway
   /// were needed), and `false` if any durable write failed while the shared
   /// fence remains enforced. Never treats a failed write as durable.
   bool observeV2Discovery(List<V2AssignedEvent> events) {
+    final result = _observeV2DiscoveryDetailed(events);
+    final staff = _staffUserId;
+    final epoch = _bindingEpoch;
+    if (staff != null && _secureValues != null && _isBoundOwner(staff, epoch)) {
+      unawaited(_GatewayFencePersistence(this, staff, epoch).persist());
+    }
+    return result.persistedAll;
+  }
+
+  ({bool persistedAll, Set<String> reconciledEventIds})
+  _observeV2DiscoveryDetailed(List<V2AssignedEvent> events) {
     final store = _store;
     final staff = _staffUserId;
     final state = _activeFenceState;
@@ -589,11 +616,12 @@ class SupabaseStaffScanGateway
         state == null ||
         state.owner != staff ||
         _currentStaffId() != staff) {
-      return false;
+      return (persistedAll: false, reconciledEventIds: const <String>{});
     }
     for (final event in events) {
       if (event.terminal) {
         state.confirmedTerminalEvents.add(event.eventId);
+        state.preExistingUncertainEvents.add(event.eventId);
         state.uncertainEvents.add(event.eventId);
       }
     }
@@ -601,6 +629,7 @@ class SupabaseStaffScanGateway
     var persistedAll = true;
     final failedTerminalEvents = <String>{};
     final failedNonTerminalEvents = <String>{};
+    final reconciledEventIds = <String>{};
 
     // Bounded reconciliation for any previously known terminal events or
     // preparation-specific fences whose durable SQLCipher write failed earlier.
@@ -669,6 +698,7 @@ class SupabaseStaffScanGateway
         state.activeReconciliationLeases.remove(event.eventId);
         state.preExistingUncertainEvents.remove(event.eventId);
         state.uncertainEvents.remove(event.eventId);
+        reconciledEventIds.add(event.eventId);
         if (!store.savedV2Preparations().any(
           (s) => s.scope.eventId == event.eventId && s.canCapture,
         )) {
@@ -677,32 +707,40 @@ class SupabaseStaffScanGateway
       } else if (!event.terminal &&
           eventSqlOk &&
           !failedNonTerminalEvents.contains(event.eventId) &&
-          state.canClearNonTerminalUncertainty(event.eventId)) {
-        state.preExistingUncertainEvents.remove(event.eventId);
-        state.uncertainEvents.remove(event.eventId);
+          !state.confirmedTerminalEvents.contains(event.eventId)) {
+        reconciledEventIds.add(event.eventId);
+        if (state.canClearNonTerminalUncertainty(event.eventId)) {
+          state.preExistingUncertainEvents.remove(event.eventId);
+          state.uncertainEvents.remove(event.eventId);
+        }
       }
     }
 
-    final epoch = _bindingEpoch;
-    if (_secureValues != null) {
-      unawaited(_GatewayFencePersistence(this, staff, epoch).persist());
-    }
-    return persistedAll;
+    return (persistedAll: persistedAll, reconciledEventIds: reconciledEventIds);
   }
 
   /// Async variant of [observeV2Discovery] that awaits durable persistence of
   /// shared fence/uncertainty state in secure storage before returning.
+  ///
+  /// When [lease] is provided, releases ONLY the exact events whose
+  /// authoritative reconciliation succeeded (R8-F01); omitted or failed events
+  /// retain protection and durable uncertainty.
   Future<bool> observeV2DiscoveryAsync(
     List<V2AssignedEvent> events, {
     V2ReconciliationLease lease = V2ReconciliationLease.empty,
   }) async {
     final staff = _staffUserId;
     final epoch = _bindingEpoch;
-    final sqlOk = observeV2Discovery(events);
+    final result = _observeV2DiscoveryDetailed(events);
+    final sqlOk = result.persistedAll;
     if (staff == null || !_isBoundOwner(staff, epoch)) return false;
     final state = _activeFenceState!;
-    if (lease.isNotEmpty && sqlOk) {
-      state.releaseLease(lease, authoritative: true);
+    if (lease.isNotEmpty && result.reconciledEventIds.isNotEmpty) {
+      state.releaseLease(
+        lease,
+        eventIds: result.reconciledEventIds,
+        authoritative: true,
+      );
     }
     final persistence = _GatewayFencePersistence(this, staff, epoch);
     final persisted = await persistence.persist();
@@ -1887,6 +1925,24 @@ class _GatewayFencePersistence implements V2FencePersistence {
           }
         }
         state.accountUncertain = true;
+      }
+    });
+  }
+
+  @override
+  Future<void> cancelReconciliation(V2ReconciliationLease lease) async {
+    if (lease.isEmpty || !_gateway._isBoundOwner(_owner, _epoch)) {
+      return;
+    }
+    await _gateway._runSerializedMarkerOp(_owner, () async {
+      if (!_gateway._isBoundOwner(_owner, _epoch)) return;
+      final state = _gateway._activeFenceState!;
+      state.cancelLease(lease);
+      // Persist any promoted uncertainty without deleting durable markers.
+      if (state.uncertainEvents.isNotEmpty ||
+          state.confirmedTerminalEvents.isNotEmpty ||
+          state.fencedPreparations.isNotEmpty) {
+        await _persistLocked(state);
       }
     });
   }
