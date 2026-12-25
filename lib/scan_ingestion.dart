@@ -686,11 +686,20 @@ class SupabaseStaffScanGateway
               state.fencedPreparations.add(id);
             }
           } catch (_) {
+            // R9-B01: Failed discovery persistence retains durable uncertainty
+            // and preparation protection so rollback cannot reopen capture.
             persistedAll = false;
             eventSqlOk = false;
+            state.fencedPreparations.add(id);
+            state.preExistingUncertainEvents.add(event.eventId);
+            state.uncertainEvents.add(event.eventId);
             failedNonTerminalEvents.add(event.eventId);
           }
         }
+      }
+      if (!event.terminal && !eventSqlOk) {
+        state.preExistingUncertainEvents.add(event.eventId);
+        state.uncertainEvents.add(event.eventId);
       }
       if (event.terminal &&
           eventSqlOk &&

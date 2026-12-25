@@ -626,10 +626,21 @@ class OfflineV2Controller {
             if (_selected == id) stop();
           }
         } catch (error) {
+          // R9-B01: A failed discovery persistence (e.g. contradictory DRAFT
+          // capture_closed write failure) MUST retain durable uncertainty and
+          // preparation-level protection so rollback cannot reopen capture.
           allNonTerminalHealthy = false;
+          _fenceState.fencedPreparations.add(id);
+          _fenceState.preExistingUncertainEvents.add(event.eventId);
+          _fenceState.uncertainEvents.add(event.eventId);
+          if (_selected == id) stop();
           firstFailure ??= error;
         }
       }
+    }
+    if (!event.terminal && !allNonTerminalHealthy) {
+      _fenceState.preExistingUncertainEvents.add(event.eventId);
+      _fenceState.uncertainEvents.add(event.eventId);
     }
     if (event.terminal && allTerminalPersisted) {
       _fenceState.activeReconciliationLeases.remove(event.eventId);
@@ -1486,14 +1497,28 @@ class OfflineV2Controller {
         if (!persisted) _fenceState.accountUncertain = true;
       }
       rethrow;
-    } catch (_) {
-      // Transient transport/session failure without server response: release
-      // only this operation's lease while preserving any prior unresolved
-      // uncertainty, confirmed terminal state, or other active leases (R7-B01).
-      if (persistence != null && accountAvailable && lease.isNotEmpty) {
+    } catch (error) {
+      // R9-B02: Suspension, backgrounding, account invalidation, or other
+      // lifecycle interruptions are NOT evidence that an event is safe to
+      // capture. Retire only this operation's token via cancelReconciliation
+      // so durable uncertainty remains protected.
+      if (persistence != null && lease.isNotEmpty) {
         leaseHandled = true;
         _ownedLeases.remove(lease);
-        await persistence.rollbackReconciliation(lease);
+        final interrupted =
+            error is StateError ||
+            !accountAvailable ||
+            !_foreground() ||
+            epoch != _networkEpoch;
+        if (interrupted) {
+          if (accountAvailable) {
+            await persistence.cancelReconciliation(lease);
+          } else {
+            _fenceState.cancelLease(lease);
+          }
+        } else {
+          await persistence.rollbackReconciliation(lease);
+        }
       }
       rethrow;
     } finally {
