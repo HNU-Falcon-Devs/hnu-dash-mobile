@@ -326,7 +326,7 @@ void main() {
     await tester.tap(find.byKey(const Key('drawer-sync')));
     await tester.pumpAndSettle();
     expect(find.text('Assigned events'), findsNothing);
-    expect(find.text('Secure sync unavailable'), findsOneWidget);
+    expect(find.text('Uploads unavailable'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Assigned events'), findsOneWidget);
@@ -404,7 +404,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('drawer-sync')));
     await tester.pumpAndSettle();
-    expect(find.text('Evidence received'), findsOneWidget);
+    expect(find.text('Uploaded'), findsOneWidget);
   });
 
   testWidgets('injected unsupported scan never reaches the gateway', (
@@ -463,8 +463,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('home-sync-banner')));
     await tester.pumpAndSettle();
-    expect(find.text('Retry'), findsOneWidget);
-    await tester.tap(find.text('Retry'));
+    expect(find.text('Retry upload'), findsOneWidget);
+    await tester.tap(find.text('Retry upload'));
     await tester.pumpAndSettle();
     expect(scanGateway.retriedIds, ['synthetic-pending-id']);
     expect(find.textContaining('Original receipt recovered.'), findsOneWidget);
@@ -481,7 +481,10 @@ void main() {
     await tester.tap(find.text('BSIT Assembly'));
     await tester.pumpAndSettle();
     expect(find.text('BSIT Assembly'), findsNothing);
-    expect(find.textContaining('access could not be verified'), findsOneWidget);
+    expect(
+      find.textContaining('access to this event needs to be updated'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('refresh drops stale assignments and errors can be retried', (
@@ -500,7 +503,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('workspace-error')), findsOneWidget);
     gateway.fail = false;
-    await tester.tap(find.text('Retry'));
+    await tester.tap(find.text('Try again'));
     await tester.pumpAndSettle();
     expect(find.text('No organizations yet'), findsOneWidget);
   });

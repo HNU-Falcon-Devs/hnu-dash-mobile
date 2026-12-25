@@ -132,13 +132,13 @@ class DashSyncTab extends StatelessWidget {
         ? const DashStatusPill(
             status: DashStatus.error,
             icon: Icons.gpp_bad_outlined,
-            label: 'Blocked',
+            label: 'Needs help',
           )
         : counts.attempted > 0
         ? const DashStatusPill(
             status: DashStatus.warning,
             icon: Icons.sync_problem_rounded,
-            label: 'Upload unconfirmed',
+            label: 'Upload interrupted',
           )
         : saved.canCapture
         ? const DashStatusPill(
@@ -149,7 +149,7 @@ class DashSyncTab extends StatelessWidget {
         : const DashStatusPill(
             status: DashStatus.info,
             icon: Icons.cloud_upload_outlined,
-            label: 'Ready to check status',
+            label: 'Check status',
           );
 
     return Card(
@@ -169,7 +169,7 @@ class DashSyncTab extends StatelessWidget {
                   DashStatusPill(
                     status: DashStatus.warning,
                     icon: Icons.pending_outlined,
-                    label: '${counts.unresolved} unresolved',
+                    label: '${counts.unresolved} waiting',
                   ),
               ],
             ),
@@ -187,22 +187,22 @@ class DashSyncTab extends StatelessWidget {
             DashMetricStrip(
               items: [
                 DashMetricItem(
-                  label: 'Queued',
+                  label: 'Waiting',
                   count: counts.queued,
                   status: DashStatus.warning,
                 ),
                 DashMetricItem(
-                  label: 'Retry',
+                  label: 'Needs retry',
                   count: counts.attempted,
                   status: DashStatus.warning,
                 ),
                 DashMetricItem(
-                  label: 'Submitted',
+                  label: 'Uploaded',
                   count: counts.submitted,
                   status: DashStatus.success,
                 ),
                 DashMetricItem(
-                  label: 'Blocked',
+                  label: 'Needs help',
                   count: counts.blocked,
                   status: DashStatus.error,
                 ),
@@ -215,11 +215,9 @@ class DashSyncTab extends StatelessWidget {
                 final stack = constraints.maxWidth < 310 || scale >= 19;
                 final primary = FilledButton.icon(
                   onPressed: canTap ? () => onOpenV2Preparation(item) : null,
-                  icon: const Icon(Icons.cloud_sync_outlined, size: 18),
+                  icon: const Icon(Icons.cloud_upload_outlined, size: 18),
                   label: Text(
-                    counts.attempted > 0
-                        ? 'Recover uploads'
-                        : 'Check status & sync',
+                    counts.attempted > 0 ? 'Retry uploads' : 'Check & upload',
                   ),
                 );
                 final resume = saved.canCapture
@@ -231,7 +229,7 @@ class DashSyncTab extends StatelessWidget {
                           Icons.qr_code_scanner_rounded,
                           size: 18,
                         ),
-                        label: const Text('Resume'),
+                        label: const Text('Scan'),
                       )
                     : null;
                 if (resume == null) return primary;
@@ -267,32 +265,32 @@ class DashSyncTab extends StatelessWidget {
       ScanStatus.pending => (
         DashStatus.warning,
         Icons.pending_actions_rounded,
-        'Pending — retry required',
+        'Waiting to retry',
       ),
       ScanStatus.accepted => (
         DashStatus.success,
         Icons.check_circle_outline_rounded,
-        'Evidence received',
+        'Uploaded',
       ),
       ScanStatus.rejected => (
         DashStatus.error,
         Icons.cancel_outlined,
-        'Rejected by server',
+        'Not accepted',
       ),
       ScanStatus.duplicate => (
         DashStatus.info,
         Icons.content_copy_rounded,
-        'Duplicate scan',
+        'Already scanned',
       ),
       ScanStatus.blocked => (
         DashStatus.error,
         Icons.gpp_bad_outlined,
-        'Blocked — contact support',
+        'Needs help',
       ),
       ScanStatus.legacy => (
         DashStatus.neutral,
         Icons.archive_outlined,
-        'Legacy — unassigned',
+        'Older saved scan',
       ),
     };
 
@@ -321,7 +319,8 @@ class DashSyncTab extends StatelessWidget {
             const SizedBox(height: DashSpace.sm),
             if (record.status == ScanStatus.blocked) ...[
               Text(
-                'Terminal conflict — no retry. Original evidence is preserved.',
+                'This scan couldn\'t be uploaded. It\'s kept on this device — '
+                'share this ID with your organization Head or support.',
                 style: theme.textTheme.bodySmall,
               ),
               const SizedBox(height: DashSpace.xs),
@@ -333,14 +332,14 @@ class DashSyncTab extends StatelessWidget {
               ),
             ] else if (receipt == null)
               Text(
-                'No server receipt saved yet. Retry the same original attempt.',
+                'Not uploaded yet. Tap Retry upload to try sending it again.',
                 style: theme.textTheme.bodySmall,
               )
             else
               Text(
-                'Server received: ${manilaTime(DateTime.parse(receipt))}'
-                '${record.status == ScanStatus.accepted ? ' · Not finalized attendance' : ''}'
-                '${record.replayed == true ? '\nOriginal receipt recovered' : ''}',
+                'Uploaded: ${manilaTime(DateTime.parse(receipt))}'
+                '${record.status == ScanStatus.accepted ? ' · Waiting for Head to finalize' : ''}'
+                '${record.replayed == true ? '\nEarlier upload confirmed' : ''}',
                 style: theme.textTheme.bodySmall?.copyWith(
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
@@ -354,7 +353,7 @@ class DashSyncTab extends StatelessWidget {
                       ? null
                       : () => onRetryOnlineScan(record),
                   icon: const Icon(Icons.refresh_rounded, size: 18),
-                  label: const Text('Retry'),
+                  label: const Text('Retry upload'),
                 ),
               ),
             ],
@@ -461,15 +460,15 @@ class DashSyncTab extends StatelessWidget {
         if (!scanGatewayAvailable) ...[
           const DashStateCard(
             icon: Icons.lock_outline_rounded,
-            title: 'Secure sync unavailable',
-            message: 'Secure activity is unavailable in this configuration.',
+            title: 'Uploads unavailable',
+            message: 'Offline storage isn\'t available in this app setup.',
           ),
         ] else ...[
           if (scanStoreError != null) ...[
             DashNotice(
               status: DashStatus.error,
               icon: Icons.error_outline_rounded,
-              title: 'Secure storage error',
+              title: 'Device storage unavailable',
               message: scanStoreError!,
               action: SizedBox.shrink(key: const Key('scan-store-error')),
             ),
@@ -489,7 +488,7 @@ class DashSyncTab extends StatelessWidget {
                     const SizedBox(width: DashSpace.md),
                     Expanded(
                       child: Text(
-                        'Opening encrypted attendance storage…',
+                        'Loading your saved scans…',
                         style: theme.textTheme.bodyMedium,
                       ),
                     ),
@@ -505,7 +504,7 @@ class DashSyncTab extends StatelessWidget {
               child: DashNotice(
                 status: DashStatus.info,
                 icon: Icons.info_outline_rounded,
-                title: 'Sync update',
+                title: 'Upload status',
                 message: scanMessage!,
                 action: SizedBox.shrink(key: const Key('scan-result-message')),
               ),
@@ -518,10 +517,10 @@ class DashSyncTab extends StatelessWidget {
             const DashNotice(
               status: DashStatus.warning,
               icon: Icons.pending_actions_rounded,
-              title: 'Pending scan blocks new captures',
+              title: 'Retry pending scan first',
               message:
-                  'Retry the pending attempt below before scanning another ID. '
-                  'Blocked conflicts remain saved for support.',
+                  'Retry your pending scan below before scanning another '
+                  'student. Any scan that needs help stays saved on this device.',
             ),
             const SizedBox(height: DashSpace.md),
           ],
@@ -529,8 +528,8 @@ class DashSyncTab extends StatelessWidget {
           // Policy-2 saved preparations (primary sync workflow).
           if (supportsV2 && v2Preparations.isNotEmpty) ...[
             const DashSectionHeader(
-              title: 'Saved offline preparations',
-              trailing: 'Account-scoped',
+              title: 'Saved for offline',
+              trailing: 'On this device',
             ),
             const SizedBox(height: DashSpace.sm),
             for (final item in v2Preparations)
@@ -885,15 +884,15 @@ class DashSyncTab extends StatelessWidget {
             DashStateCard(
               icon: Icons.cloud_done_outlined,
               useBrandIcon: true,
-              title: 'Nothing to sync yet',
+              title: 'All caught up',
               message:
-                  'Offline preparations and scans you capture for assigned '
-                  'events will appear here.',
+                  'Saved offline events and attendance scans waiting to be '
+                  'uploaded will appear here.',
               action: supportsV2
                   ? OutlinedButton.icon(
                       onPressed: scanBusy ? null : onOpenV2Workspace,
-                      icon: const Icon(Icons.folder_open_rounded, size: 18),
-                      label: const Text('Open recovery workspace'),
+                      icon: const Icon(Icons.event_note_rounded, size: 18),
+                      label: const Text('View offline events'),
                     )
                   : null,
             ),

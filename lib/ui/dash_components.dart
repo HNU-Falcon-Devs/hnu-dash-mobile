@@ -199,9 +199,9 @@ class DashAlphaStrip extends StatelessWidget {
                 ),
                 const SizedBox(height: DashSpace.md),
                 Text(
-                  'Local scans save encrypted on this device and are not '
-                  'finalized attendance. Official attendance is determined by '
-                  'the Backend after sync and organizer finalization.',
+                  'Scans saved on this device are encrypted and aren\'t final '
+                  'attendance yet. Official attendance is confirmed after you '
+                  'upload and your organization Head finalizes the event.',
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
@@ -797,7 +797,7 @@ class DashTechnicalDisclosure extends StatelessWidget {
   const DashTechnicalDisclosure({
     super.key,
     required this.rows,
-    this.title = 'Support & technical details',
+    this.title = 'Support details',
     this.initiallyExpanded = false,
   });
 
@@ -1056,7 +1056,7 @@ class _DashSplashMarkPainter extends CustomPainter {
 class DashOfflineStrip extends StatelessWidget {
   const DashOfflineStrip({
     super.key,
-    this.message = 'Offline · Same-session data retained · Local scan ready',
+    this.message = 'You\'re offline · Saved events are ready for scanning',
   });
 
   final String message;

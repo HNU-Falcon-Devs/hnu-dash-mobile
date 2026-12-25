@@ -1207,10 +1207,10 @@ void main() {
         await tester.pumpAndSettle();
 
         // Open continuous scanner from resumed preparation.
-        await tester.scrollUntilVisible(find.text('Scan QR'), 120);
-        await tester.ensureVisible(find.text('Scan QR'));
+        await tester.scrollUntilVisible(find.text('Open QR scanner'), 120);
+        await tester.ensureVisible(find.text('Open QR scanner'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Scan QR'));
+        await tester.tap(find.text('Open QR scanner'));
         await tester.pumpAndSettle();
 
         // 1. Matched student displays frozen name + year level prominently.
@@ -1234,9 +1234,9 @@ void main() {
         expect(find.text('Mikaela S. Alonzo'), findsNothing);
         expect(find.text('Student details unavailable'), findsOneWidget);
 
-        await tester.ensureVisible(find.text('Save & next'));
+        await tester.ensureVisible(find.text('Save & scan next'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Save & next'));
+        await tester.tap(find.text('Save & scan next'));
         await tester.pumpAndSettle();
 
         // 2. Unmatched student (not in frozen metadata) is nonblocking!
@@ -1247,9 +1247,9 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('Student details unavailable'), findsOneWidget);
-        await tester.ensureVisible(find.text('Save & next'));
+        await tester.ensureVisible(find.text('Save & scan next'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Save & next'));
+        await tester.tap(find.text('Save & scan next'));
         await tester.pumpAndSettle();
 
         // 3. Backgrounding immediately hides visible identity and dismisses scanner.
@@ -1284,9 +1284,9 @@ void main() {
         expect(rosterCalls, 1); // Deduplicate a restoration while in flight.
 
         // Local confirmation is independent of the outstanding network read.
-        await tester.ensureVisible(find.text('Save & next'));
+        await tester.ensureVisible(find.text('Save & scan next'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Save & next'));
+        await tester.tap(find.text('Save & scan next'));
         await tester.pumpAndSettle();
         expect(store.unresolvedV2Claims(prep.id), hasLength(3));
         expect(rosterResponse.isCompleted, isFalse);
@@ -1449,7 +1449,7 @@ void main() {
           OfflineCheckpoint(_cp1, 'Morning Entry', 'IN', startsUtc, expiresUtc),
         ],
       );
-      expect(msg, contains('Offline preparation saved'));
+      expect(msg, contains('Event saved for offline scanning'));
 
       // Roster metadata automatically downloaded & lookup resolves.
       final student = await gateway.lookupOfflineRosterStudent(
@@ -1611,7 +1611,7 @@ void main() {
         expect(rosterCalls, 1);
 
         // Even while roster revalidation is stalled/offline, Resume local collection succeeds.
-        final resumeButton = find.text('Resume local collection');
+        final resumeButton = find.text('Continue scanning');
         await tester.scrollUntilVisible(resumeButton, 120);
         await tester.ensureVisible(resumeButton);
         await tester.tap(resumeButton);

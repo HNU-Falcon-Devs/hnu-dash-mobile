@@ -105,10 +105,10 @@ class DashHomeView extends StatelessWidget {
           ? DashStatus.info
           : DashStatus.warning;
       final subtitle = readyLocal
-          ? 'Ready offline${queued > 0 ? ' · $queued queued' : ''}'
+          ? 'Ready offline${queued > 0 ? ' · $queued saved' : ''}'
           : event.state == 'SYNCING'
-          ? 'Sync open${queued + attempted > 0 ? ' · ${queued + attempted} to upload' : ''}'
-          : 'Needs offline prep';
+          ? 'Ready to upload${queued + attempted > 0 ? ' · ${queued + attempted} waiting' : ''}'
+          : 'Save for offline';
       items.add(
         _UpcomingItem(
           title: event.title,
@@ -138,9 +138,9 @@ class DashHomeView extends StatelessWidget {
             organizationNames,
           ),
           subtitle: prep.saved.canCapture
-              ? 'Ready offline${prep.counts.queued > 0 ? ' · ${prep.counts.queued} queued' : ''}'
-              : '${prep.counts.unresolved} unresolved locally',
-          schedule: 'Saved locally',
+              ? 'Ready offline${prep.counts.queued > 0 ? ' · ${prep.counts.queued} saved' : ''}'
+              : '${prep.counts.unresolved} waiting to upload',
+          schedule: 'Saved on this device',
           status: prep.saved.canCapture
               ? DashStatus.success
               : DashStatus.warning,
@@ -191,7 +191,7 @@ class DashHomeView extends StatelessWidget {
           tag: ready
               ? 'Ready offline'
               : e.state == 'SYNCING'
-              ? 'Sync open'
+              ? 'Ready to upload'
               : 'Assigned',
           assigned: true,
         ),
@@ -243,9 +243,9 @@ class DashHomeView extends StatelessWidget {
 
     final showSyncNotice = syncBadgeCount > 0 || hasBlockingOnlinePending;
     final syncSummaryText = hasBlockingOnlinePending && queuedTotal == 0
-        ? 'Pending online scan requires retry before new captures'
-        : '${queuedTotal > 0 ? '$queuedTotal queued locally' : '$syncBadgeCount awaiting review'}'
-              '${attemptedTotal > 0 ? ' · $attemptedTotal unconfirmed' : ''}';
+        ? 'Retry the pending scan before scanning another student'
+        : '${queuedTotal > 0 ? '$queuedTotal ${queuedTotal == 1 ? 'scan' : 'scans'} saved on this device' : '$syncBadgeCount ${syncBadgeCount == 1 ? 'scan' : 'scans'} waiting'}'
+              '${attemptedTotal > 0 ? ' · $attemptedTotal ${attemptedTotal == 1 ? 'needs' : 'need'} retry' : ''}';
 
     final trailingMeta = lastUpdated != null
         ? 'Updated ${manilaShortClock(lastUpdated!)}'
@@ -291,10 +291,10 @@ class DashHomeView extends StatelessWidget {
           if (showSyncNotice) ...[
             _ContextualSyncBanner(
               title: hasBlockingOnlinePending && unresolvedPrepCount == 0
-                  ? 'Pending scan needs sync review'
+                  ? 'Pending scan needs retry'
                   : '$syncEventsCount '
-                        '${syncEventsCount == 1 ? 'event needs' : 'events need'} '
-                        'sync attention',
+                        '${syncEventsCount == 1 ? 'event has' : 'events have'} '
+                        'scans to upload',
               subtitle: syncSummaryText,
               onTap: scanBusy ? null : onGoToSync,
             ),
@@ -309,13 +309,13 @@ class DashHomeView extends StatelessWidget {
             DashStateCard(
               icon: Icons.cloud_off_rounded,
               status: DashStatus.error,
-              title: 'Could not load workspace',
+              title: 'Couldn\'t load your events',
               message: discoveryError!,
               messageKey: const Key('workspace-error'),
               action: FilledButton.icon(
                 onPressed: loading ? null : () => onRefresh(),
                 icon: const Icon(Icons.refresh_rounded),
-                label: const Text('Retry'),
+                label: const Text('Try again'),
               ),
             ),
             const SizedBox(height: DashSpace.md),
@@ -369,7 +369,7 @@ class DashHomeView extends StatelessWidget {
                         _StatDivider(color: scheme.outlineVariant),
                         _UpcomingStat(count: upcoming.length, label: 'Active'),
                         _StatDivider(color: scheme.outlineVariant),
-                        _UpcomingStat(count: prepCount, label: 'Needs prep'),
+                        _UpcomingStat(count: prepCount, label: 'Not saved yet'),
                       ],
                     ),
                   ),
@@ -705,7 +705,7 @@ class _ContextualSyncBanner extends StatelessWidget {
                       vertical: 6,
                     ),
                     child: Text(
-                      'Review',
+                      'Upload',
                       style: theme.textTheme.labelMedium?.copyWith(
                         color: colors.foreground,
                         fontWeight: FontWeight.w700,

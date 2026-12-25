@@ -145,7 +145,7 @@ void main() {
         expect(observeCalls, 1);
 
         // Explicitly acknowledge warning.
-        await tester.tap(find.text('Continue'));
+        await tester.tap(find.text('Continue anyway'));
         await tester.pumpAndSettle();
         expect(ackCalls, 1);
         expect(find.text('Confirm local capture'), findsOneWidget);
@@ -174,7 +174,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(detectionLog, [false, true]);
-        expect(find.text('Local · 1 queued'), findsOneWidget);
+        expect(find.text('Offline · 1 queued'), findsOneWidget);
         expect(cancelCalls, 0);
 
         // 2. Switch checkpoint cleanly while idle scanning.
@@ -210,7 +210,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(confirmCalls, 2);
-        expect(find.text('Local · 2 queued'), findsOneWidget);
+        expect(find.text('Offline · 2 queued'), findsOneWidget);
       },
     );
 
@@ -274,7 +274,7 @@ void main() {
         expect(detectionLog, [false, true, false]);
         await tester.tap(find.text('Save & next'));
         await tester.pumpAndSettle();
-        expect(find.text('Could not save scan'), findsOneWidget);
+        expect(find.text('Couldn\'t save scan'), findsOneWidget);
         expect(detectionLog, [false, true, false]);
 
         // Emitting another QR while in error state is ignored.
@@ -283,7 +283,7 @@ void main() {
         expect(observeCalls, 2);
 
         // Explicit dismissal re-arms detection cleanly.
-        await tester.tap(find.text('Dismiss and resume'));
+        await tester.tap(find.text('Try again'));
         await tester.pumpAndSettle();
         expect(detectionLog, [false, true, false, true]);
       },
@@ -706,19 +706,19 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.scrollUntilVisible(find.text('Scan QR'), 120);
-        await tester.ensureVisible(find.text('Scan QR'));
+        await tester.scrollUntilVisible(find.text('Open QR scanner'), 120);
+        await tester.ensureVisible(find.text('Open QR scanner'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Scan QR'));
+        await tester.tap(find.text('Open QR scanner'));
         await tester.pumpAndSettle();
 
         emitQr(qr);
         await tester.pumpAndSettle();
-        expect(find.text('Schedule warning'), findsOneWidget);
-        await tester.tap(find.text('Continue'));
+        expect(find.text('Outside scheduled time'), findsOneWidget);
+        await tester.tap(find.text('Continue anyway'));
         await tester.pumpAndSettle();
-        expect(find.text('Confirm local capture'), findsOneWidget);
-        await tester.tap(find.text('Save & next'));
+        expect(find.text('Confirm attendance'), findsOneWidget);
+        await tester.tap(find.text('Save & scan next'));
         await tester.pumpAndSettle();
 
         final claims = store.unresolvedV2Claims(prepId);
@@ -726,11 +726,11 @@ void main() {
         final clockPayload = claims.single.parameters['p_clock'] as Map;
         expect(clockPayload['qr_elapsed_ms'], 2000);
         expect(clockPayload['confirmation_elapsed_ms'], 5500);
-        expect(find.text('Local · 1 queued'), findsOneWidget);
+        expect(find.text('Offline · 1 saved'), findsOneWidget);
 
-        await tester.tap(find.text('Stop scanning'));
+        await tester.tap(find.text('Done scanning'));
         await tester.pumpAndSettle();
-        expect(find.text('Stop collecting'), findsOneWidget);
+        expect(find.text('Done scanning'), findsOneWidget);
       },
     );
   });
@@ -855,7 +855,7 @@ void main() {
 
           await tester.tap(find.byKey(const Key('home-sync-banner')));
           await tester.pumpAndSettle();
-          expect(find.text('Pending — retry required'), findsOneWidget);
+          expect(find.text('Waiting to retry'), findsOneWidget);
           await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
           await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
 

@@ -295,6 +295,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   // Policy-2 direct Events & Sync snapshot state
   List<V2AssignedEvent> _v2Events = [];
   Map<String, String> _v2OrganizationNames = const {};
+  Map<String, String> _persistedOrganizationNames = const {};
   bool _v2Loading = false;
   bool _v2LoadedOnce = false;
   String? _v2Error;
@@ -342,9 +343,19 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   String? _scanMessage;
 
   Map<String, String> get _mergedOrganizationNames => {
+    ..._persistedOrganizationNames,
     ..._v2OrganizationNames,
     ...?_identity?.organizationNames,
   };
+
+  void _persistOrganizationNames(Map<String, String> names) {
+    if (names.isEmpty) return;
+    final gateway = widget.scanGateway;
+    if (gateway is SupabaseStaffScanGateway) {
+      gateway.saveOrganizationNames(names);
+    }
+    _persistedOrganizationNames = {..._persistedOrganizationNames, ...names};
+  }
 
   int get _syncBadgeCount {
     var total = 0;
@@ -599,6 +610,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _busy = false;
       _v2Events = [];
       _v2OrganizationNames = const {};
+      _persistedOrganizationNames = const {};
       _v2Loading = false;
       _v2LoadedOnce = false;
       _v2Error = null;
@@ -708,11 +720,18 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       final installUnresolved = gateway is SupabaseStaffScanGateway
           ? gateway.readInstallationUnresolved()
           : 0;
+      final savedOrgNames = gateway is SupabaseStaffScanGateway
+          ? gateway.readOrganizationNames()
+          : const <String, String>{};
       setState(() {
         _scanRecords = records;
         _hasUnresolvedScans = unresolved;
         _v2Preparations = v2Preps;
         _installationUnresolved = installUnresolved;
+        _persistedOrganizationNames = {
+          ..._persistedOrganizationNames,
+          ...savedOrgNames,
+        };
         _scanStoreReady = true;
         _offlineCounts = counts ?? const OfflineQueueCounts(0, 0, 0);
         _offlineRecords = offlineRecords ?? [];
@@ -762,11 +781,18 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       final installUnresolved = gateway is SupabaseStaffScanGateway
           ? gateway.readInstallationUnresolved()
           : 0;
+      final savedOrgNames = gateway is SupabaseStaffScanGateway
+          ? gateway.readOrganizationNames()
+          : const <String, String>{};
       setState(() {
         _scanRecords = records;
         _hasUnresolvedScans = unresolved;
         _v2Preparations = v2Preps;
         _installationUnresolved = installUnresolved;
+        _persistedOrganizationNames = {
+          ..._persistedOrganizationNames,
+          ...savedOrgNames,
+        };
         _offlineCounts = counts ?? const OfflineQueueCounts(0, 0, 0);
         _offlineRecords = offlineRecords ?? [];
         _offlineSyncGroups = syncGroups;
@@ -833,6 +859,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     try {
       final identity = await gateway.accountIdentity(owner, current);
       if (!current()) return;
+      _persistOrganizationNames(identity.organizationNames);
       setState(() {
         _identity = identity;
         _identityLoading = false;
@@ -1081,6 +1108,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         current,
       );
       if (current() && names.isNotEmpty) {
+        _persistOrganizationNames(names);
         setState(() {
           _v2OrganizationNames = {..._v2OrganizationNames, ...names};
         });
@@ -1088,7 +1116,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     } catch (_) {
       if (!current()) return;
       setState(() {
-        _v2Error = 'Could not refresh assigned events.';
+        _v2Error = 'Couldn\'t refresh your assigned events. Check your connection and try again.';
         if (_hasSameSessionContent) _refreshFailedOffline = true;
       });
     } finally {
@@ -1175,7 +1203,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       if (!_valid(version, id)) return;
       setState(() {
         _busy = false;
-        _error = 'Could not load events. Check your connection and tap Retry.';
+        _error = 'Couldn\'t load your events. Check your internet connection and try again.';
         if (_hasSameSessionContent) _refreshFailedOffline = true;
       });
     }
@@ -1208,7 +1236,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         _checkpoints = [];
         _selectedCheckpoint = null;
         _busy = false;
-        _error = 'Event access could not be verified. Refresh assignments.';
+        _error = 'Your access to this event needs to be updated. Refresh your events or contact your organization Head.';
       });
     }
   }
@@ -2010,7 +2038,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     } catch (_) {
       if (_validScanAccount(account, generation)) {
         setState(() {
-          _scanMessage = 'Event operations unavailable. Evidence retained.';
+          _scanMessage =
+              'Event attendance couldn\'t be opened. Your saved scans are still '
+              'safe on this device.';
         });
       }
     } finally {
@@ -2020,9 +2050,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         if (uncertainExit && _validScanAccount(account, generation)) {
           setState(() {
             _scanMessage =
-                'Operation outcome may be unknown. Original evidence is '
-                'retained; open Sync to check status or retry only the '
-                'original saved request.';
+                'Your last upload may still be finishing. Open Uploads to '
+                'check status or retry — your saved scans are still safe on '
+                'this device.';
           });
         }
       }
@@ -2646,13 +2676,13 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                 Flexible(
                   child: Text(
                     _selected != null
-                        ? 'Event Operations'
+                        ? 'Event attendance'
                         : activeOrg != null
                         ? activeOrg.name
                         : switch (destination) {
                             DashDestination.home => 'HNU DASH',
                             DashDestination.events => 'Events',
-                            DashDestination.sync => 'Sync and recovery',
+                            DashDestination.sync => 'Uploads',
                             DashDestination.settings => 'Settings',
                           },
                     overflow: TextOverflow.ellipsis,
@@ -2692,10 +2722,46 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           children: [
             const DashAlphaStrip(),
             if (_showOfflineStrip) const DashOfflineStrip(),
+            if (_activatingGeneration != null &&
+                !_offlineMode &&
+                _selected == null)
+              Semantics(
+                liveRegion: true,
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: DashSpace.lg,
+                    vertical: DashSpace.sm,
+                  ),
+                  color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                  child: Text(
+                    'Checking for staff invitations…',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              ),
             if (_showInvitationRetry && !_offlineMode && _selected == null)
-              const Text(
-                'Invitations could not be checked. Refresh assignments online to retry.',
-                textAlign: TextAlign.center,
+              Padding(
+                key: const Key('invitation-retry-banner'),
+                padding: const EdgeInsets.fromLTRB(
+                  DashSpace.lg,
+                  DashSpace.md,
+                  DashSpace.lg,
+                  0,
+                ),
+                child: DashNotice(
+                  status: DashStatus.warning,
+                  icon: Icons.mark_email_unread_outlined,
+                  title: 'Couldn\'t check for staff invitations',
+                  message:
+                      'Check your internet connection and try again to load '
+                      'newly assigned events.',
+                  action: OutlinedButton.icon(
+                    onPressed: _busy ? null : () => _refresh(),
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Try again'),
+                  ),
+                ),
               ),
             if (showTopLinearProgress) const LinearProgressIndicator(),
             Expanded(child: bodyContent),

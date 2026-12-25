@@ -114,7 +114,7 @@ void main() {
       expect(requests.single['p_checkpoint_id'], 'checkpoint-a');
       expect(requests.single['p_student_id'], '00000123456');
       expect(result.record?.status, ScanStatus.accepted);
-      expect(result.message, contains('not finalized attendance'));
+      expect(result.message, contains('finalize attendance'));
       final saved = await openedStore.readRecent();
       expect(saved.single.status, ScanStatus.accepted);
       expect(saved.single.receivedAt, '2026-11-08T02:15:00Z');
@@ -140,10 +140,10 @@ void main() {
         expect(result.record?.status.name, outcome);
         expect(result.record?.replayed, isTrue);
         if (outcome == 'rejected') {
-          expect(result.message, contains('reason is not exposed'));
+          expect(result.message, contains('not accepted'));
           expect(result.message, isNot(contains('roster')));
         } else {
-          expect(result.message, contains('duplicate attempt'));
+          expect(result.message, contains('already scanned'));
         }
       }
     },
@@ -169,7 +169,7 @@ void main() {
         studentId: '00000123456',
       );
       expect(initial.record?.status, ScanStatus.pending);
-      expect(initial.message, contains('same scan ID'));
+      expect(initial.message, contains('retry it in Uploads'));
       expect(initial.message, isNot(contains('private transport detail')));
 
       final retry = await gateway.retry(initial.record!.scanId);

@@ -2220,7 +2220,7 @@ void main() {
         expect(find.text('Other registered assembly'), findsNothing);
         await tester.tap(find.text('Registered assembly'));
         await tester.pumpAndSettle();
-        expect(find.text('Prepare offline'), findsOneWidget);
+        expect(find.text('Save for offline'), findsOneWidget);
         expect(backend.calls, [V2Rpc.prepare]);
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
@@ -2240,12 +2240,12 @@ void main() {
         binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         await tester.pump();
         expect(find.text('Synthetic assembly'), findsOneWidget);
-        await tester.tap(find.text('Check status & sync'));
+        await tester.tap(find.text('Check & upload'));
         await tester.pumpAndSettle();
         gateway.pendingLegacy!.completeError(StateError('Legacy unavailable'));
         await tester.pumpAndSettle();
         expect(find.text('Synthetic assembly'), findsOneWidget);
-        expect(find.text('Queued'), findsOneWidget);
+        expect(find.text('Waiting'), findsOneWidget);
         expect(backend.calls, [V2Rpc.prepare]);
         expect(
           store.unresolvedV2Claims(preparationV2).single.payload,
@@ -2304,30 +2304,32 @@ void main() {
       );
       await tester.tap(find.text('Open policy 2'));
       await tester.pumpAndSettle();
-      expect(find.text('Stop collecting'), findsOneWidget);
-      final guidance = find.textContaining('Server status unknown. Scans save');
+      expect(find.text('Done scanning'), findsOneWidget);
+      final guidance = find.textContaining(
+        'Scans save directly on this device',
+      );
       expect(guidance, findsOneWidget);
       expect(
         tester.getTopLeft(guidance).dy,
-        lessThan(tester.getTopLeft(find.text('Scan QR')).dy),
+        lessThan(tester.getTopLeft(find.text('Open QR scanner')).dy),
       );
       tester.view.physicalSize = const Size(390, 844);
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(find.text('Scan QR'), 120);
-      await tester.ensureVisible(find.text('Scan QR'));
+      await tester.scrollUntilVisible(find.text('Open QR scanner'), 120);
+      await tester.ensureVisible(find.text('Open QR scanner'));
       await tester.pumpAndSettle();
-      expect(find.text('Scan QR').hitTestable(), findsOneWidget);
+      expect(find.text('Open QR scanner').hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.text('Stop collecting'), findsOneWidget);
+      expect(find.text('Done scanning'), findsOneWidget);
       expect(
-        find.textContaining('Stop collecting before leaving'),
+        find.textContaining('Tap Done scanning before leaving'),
         findsOneWidget,
       );
-      await tester.scrollUntilVisible(find.text('Stop collecting'), 120);
-      await tester.ensureVisible(find.text('Stop collecting'));
-      await tester.tap(find.text('Stop collecting'));
+      await tester.scrollUntilVisible(find.text('Done scanning'), 120);
+      await tester.ensureVisible(find.text('Done scanning'));
+      await tester.tap(find.text('Done scanning'));
       await tester.pumpAndSettle();
       expect(controller.collecting, isFalse);
       await tester.binding.handlePopRoute();
@@ -2383,15 +2385,15 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Synthetic assembly'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Check server status'));
+      await tester.tap(find.text('Check event status'));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('v2-sync-action')));
       await tester.pump();
       expect(backend.submitStarted!.isCompleted, isTrue);
       await tester.binding.handlePopRoute();
       await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text('Leave pending operation?'), findsOneWidget);
-      await tester.tap(find.text('Leave and retain evidence'));
+      expect(find.text('Leave while action is running?'), findsOneWidget);
+      await tester.tap(find.text('Leave'));
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.text('Open policy 2'), findsOneWidget);
       expect(controller.accountAvailable, isFalse);
@@ -2440,7 +2442,7 @@ void main() {
         await tester.pump();
         await tester.tap(find.text('Synthetic assembly'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Resume local collection'));
+        await tester.tap(find.text('Continue scanning'));
         await tester.pumpAndSettle();
         expect(controller.collecting, isTrue);
         expect(controller.selected!.anchor.response!.elapsedMs, 1200);
@@ -2503,8 +2505,11 @@ void main() {
           store.unresolvedV2Claims(preparationV2).single.payload,
           claim.payload,
         );
-        expect(find.text('Capture closed'), findsWidgets);
-        expect(find.textContaining('server denied access'), findsOneWidget);
+        expect(find.text('Scanning closed'), findsWidgets);
+        expect(
+          find.textContaining('organization access needs to be updated'),
+          findsOneWidget,
+        );
         expect(backend.sent, isEmpty);
         await tester.pumpWidget(const SizedBox.shrink());
       },
@@ -2557,13 +2562,13 @@ void main() {
       await tester.tap(find.text('Synthetic assembly').first);
       await tester.pumpAndSettle();
       expect(find.text('Open'), findsWidgets);
-      expect(find.text('Server status not checked yet'), findsOneWidget);
+      expect(find.text('Check event status first'), findsOneWidget);
       backend.state = 'SYNCING';
-      await tester.tap(find.text('Check server status'));
+      await tester.tap(find.text('Check event status'));
       await tester.pumpAndSettle();
-      expect(find.text('Sync open'), findsWidgets);
-      expect(find.textContaining('Server acknowledged: 0'), findsOneWidget);
-      expect(find.text('Server status not checked yet'), findsNothing);
+      expect(find.text('Ready to upload'), findsWidgets);
+      expect(find.textContaining('Uploaded so far: 0'), findsOneWidget);
+      expect(find.text('Check event status first'), findsNothing);
       final sync = find.byKey(const Key('v2-sync-action'));
       expect(tester.widget<ButtonStyleButton>(sync).onPressed, isNotNull);
       expect(backend.sent, isEmpty);
@@ -2615,14 +2620,11 @@ void main() {
           tester.widget<ButtonStyleButton>(syncButton()).onPressed,
           isNull,
         );
-        expect(
-          find.textContaining('Current eligibility is unknown'),
-          findsOneWidget,
-        );
+        expect(find.textContaining('Check event status first'), findsOneWidget);
         expect(backend.sent, isEmpty);
 
         Future<void> status() async {
-          await tester.tap(find.text('Check server status'));
+          await tester.tap(find.text('Check event status'));
           await tester.pumpAndSettle();
         }
 
@@ -2638,22 +2640,23 @@ void main() {
           isNull,
         );
         expect(
-          find.textContaining('Wait for the event Head to close collection'),
+          find.textContaining(
+            'Wait for your organization Head to open uploads',
+          ),
           findsOneWidget,
         );
-        expect(
-          find.textContaining('Reconnecting alone does not enable new uploads'),
-          findsOneWidget,
-        );
+        expect(find.textContaining('Scanning is still open'), findsOneWidget);
         backend.state = 'SYNCING';
         await status();
         expect(
           tester.widget<ButtonStyleButton>(syncButton()).onPressed,
           isNotNull,
         );
-        expect(find.textContaining('Last check: SYNCING'), findsOneWidget);
+        expect(find.textContaining('Tap Upload below'), findsOneWidget);
         expect(
-          find.textContaining('Wait for the event Head to close collection'),
+          find.textContaining(
+            'Wait for your organization Head to open uploads',
+          ),
           findsNothing,
         );
         expect(backend.sent, isEmpty); // Status refresh never uploads.
@@ -2716,18 +2719,18 @@ void main() {
       }
 
       Future<void> status() async {
-        await tester.tap(find.text('Check server status'));
+        await tester.tap(find.text('Check event status'));
         await tester.pumpAndSettle();
       }
 
       backend.denyStatus = true;
       await status();
-      expect(find.textContaining('server denied access'), findsOneWidget);
       expect(
-        find.textContaining('Current eligibility is unknown'),
+        find.textContaining('organization access needs to be updated'),
         findsOneWidget,
       );
-      expect(find.textContaining('Last check: SYNCING'), findsNothing);
+      expect(find.textContaining('Check event status first'), findsOneWidget);
+      expect(find.textContaining('Tap Upload below'), findsNothing);
       expect(controller.selected!.captureClosed, isTrue);
       expect(backend.sent, isEmpty);
       backend.denyStatus = false;
@@ -2735,21 +2738,24 @@ void main() {
       await status();
       await sync();
       expect(
-        find.textContaining('server lifecycle restriction'),
+        find.textContaining('no longer available for this action'),
         findsOneWidget,
       );
       expect(controller.counts!.queued, 1);
       backend.denySubmit = '42501';
       await status();
       await sync();
-      expect(find.textContaining('server denied access'), findsOneWidget);
+      expect(
+        find.textContaining('organization access needs to be updated'),
+        findsOneWidget,
+      );
       expect(controller.counts!.queued, 1);
       backend.denySubmit = null;
       backend.loseSubmit = true;
       await status();
       await sync();
       expect(
-        find.textContaining('server outcome may be unknown'),
+        find.textContaining('Attendance couldn\'t be uploaded'),
         findsOneWidget,
       );
       expect(controller.counts!.attempted, 1);
@@ -2759,23 +2765,29 @@ void main() {
       );
       expect(find.textContaining('synthetic denial'), findsNothing);
       backend.denySubmit = '42501';
-      await tester.tap(find.text('Recover original attempted uploads'));
+      await tester.tap(find.text('Retry interrupted uploads'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('server denied access'), findsOneWidget);
+      expect(
+        find.textContaining('organization access needs to be updated'),
+        findsOneWidget,
+      );
       expect(controller.counts!.attempted, 1);
       backend.denySubmit = null;
       backend.malformedAck = true;
-      await tester.tap(find.text('Recover original attempted uploads'));
+      await tester.tap(find.text('Retry interrupted uploads'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('could not be validated'), findsOneWidget);
+      expect(
+        find.textContaining('Couldn\'t confirm the update'),
+        findsOneWidget,
+      );
       expect(controller.counts!.attempted, 1);
       backend.malformedAck = false;
-      await tester.tap(find.text('Recover original attempted uploads'));
+      await tester.tap(find.text('Retry interrupted uploads'));
       await tester.pumpAndSettle();
       expect(controller.counts!.submitted, 1);
       expect(backend.sent, List.filled(6, claim.parameters));
       expect(
-        find.textContaining('server outcome may be unknown'),
+        find.textContaining('Attendance couldn\'t be uploaded'),
         findsNothing,
       );
       expect(controller.canResume, isFalse);
@@ -2819,27 +2831,30 @@ void main() {
       await tester.pumpAndSettle();
 
       Future<void> status() async {
-        await tester.tap(find.text('Check server status'));
+        await tester.tap(find.text('Check event status'));
         await tester.pumpAndSettle();
       }
 
       backend.statusFailure = '55000';
       await status();
       expect(
-        find.textContaining('server lifecycle restriction'),
+        find.textContaining('no longer available for this action'),
         findsOneWidget,
       );
       expect(find.textContaining('synthetic private detail'), findsNothing);
       backend.statusFailure = null;
       backend.malformedStatus = true;
       await status();
-      expect(find.textContaining('could not be validated'), findsOneWidget);
-      expect(find.textContaining('Server acknowledged:'), findsNothing);
+      expect(
+        find.textContaining('Couldn\'t confirm the update'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Uploaded so far:'), findsNothing);
       backend.malformedStatus = false;
       backend.state = 'DRAFT';
       await status();
       expect(
-        find.textContaining('server status contradicts retained evidence'),
+        find.textContaining('event status doesn\'t match your saved scans'),
         findsOneWidget,
       );
       expect(controller.selected!.captureClosed, isTrue);
@@ -2857,27 +2872,28 @@ void main() {
       backend.releaseSubmit!.complete();
       await tester.pumpAndSettle();
       expect(
-        find.textContaining('server outcome may be unknown'),
+        find.textContaining('Attendance couldn\'t be uploaded'),
         findsNothing,
       );
       expect(find.textContaining('not confirmed'), findsNothing);
       expect(controller.counts!.attempted, 1);
-      expect(find.text('Retry'), findsOneWidget);
+      expect(find.text('Needs retry'), findsOneWidget);
       expect(
         store.unresolvedV2Claims(preparationV2).single.payload,
         claim.payload,
       );
       expect(
-        find.textContaining('Original upload acknowledgement is unconfirmed'),
+        find.textContaining('Some uploads were interrupted'),
         findsOneWidget,
       );
 
-      final recovery = find.text('Recover original attempted uploads');
-      final warning = find.textContaining(
-        'Original upload acknowledgement is unconfirmed: 1 scan.',
-      );
+      final recovery = find.text('Retry interrupted uploads');
+      final warning = find.textContaining('1 scan wasn\'t confirmed yet.');
       expect(warning, findsOneWidget);
-      expect(find.textContaining('may already have received'), findsOneWidget);
+      expect(
+        find.textContaining('Your saved scans are still on this device'),
+        findsOneWidget,
+      );
       expect(
         tester.getTopLeft(warning).dy,
         lessThan(tester.getTopLeft(recovery).dy),
@@ -2892,7 +2908,7 @@ void main() {
       epoch++;
       changes.add(staffB);
       await tester.pump();
-      expect(find.text('Original Staff session unavailable.'), findsOneWidget);
+      expect(find.text('You\'ve been signed out'), findsOneWidget);
       expect(find.textContaining('Synthetic assembly'), findsNothing);
       owner = staffA;
       epoch++;
@@ -2900,7 +2916,7 @@ void main() {
       backend.releaseSubmit!.complete();
       await tester.pumpAndSettle();
       expect(find.textContaining('not confirmed'), findsNothing);
-      expect(find.text('Original Staff session unavailable.'), findsOneWidget);
+      expect(find.text('You\'ve been signed out'), findsOneWidget);
       expect(
         store.unresolvedV2Claims(preparationV2).single.payload,
         claim.payload,
@@ -2923,10 +2939,10 @@ void main() {
       await tester.tap(find.text('Synthetic assembly'));
       await tester.pumpAndSettle();
       expect(
-        find.textContaining('Original upload acknowledgement is unconfirmed'),
+        find.textContaining('Some uploads were interrupted'),
         findsOneWidget,
       );
-      await tester.tap(find.text('Recover original attempted uploads'));
+      await tester.tap(find.text('Retry interrupted uploads'));
       await tester.pumpAndSettle();
       expect(controller.counts!.submitted, 1);
       expect(backend.sent, List.filled(3, claim.parameters));
@@ -2974,65 +2990,62 @@ void main() {
 
         final complete = find.byKey(const Key('v2-complete-action'));
         expect(tester.widget<ButtonStyleButton>(complete).onPressed, isNull);
-        await tester.tap(find.text('Check server status'));
+        await tester.tap(find.text('Check event status'));
         await tester.pumpAndSettle();
         expect(tester.widget<ButtonStyleButton>(complete).onPressed, isNotNull);
         await tester.tap(complete);
         await tester.pump(const Duration(milliseconds: 300));
-        expect(find.text('Complete preparation?'), findsOneWidget);
+        expect(find.text('Finish uploading for this event?'), findsOneWidget);
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         await tester.pumpAndSettle();
-        expect(find.text('Complete preparation?'), findsNothing);
+        expect(find.text('Finish uploading for this event?'), findsNothing);
         expect(backend.completions, isEmpty);
         expect(controller.selected!.intent, isNull);
         tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.resumed,
         );
         expect(tester.widget<ButtonStyleButton>(complete).onPressed, isNull);
-        await tester.tap(find.text('Check server status'));
+        await tester.tap(find.text('Check event status'));
         await tester.pumpAndSettle();
         backend.loseComplete = true;
         await tester.tap(complete);
         await tester.pump(const Duration(milliseconds: 300));
         expect(
-          find.textContaining('1 scan has been acknowledged by the server.'),
+          find.textContaining('1 scan has been uploaded.'),
           findsOneWidget,
         );
         expect(
-          find.textContaining('permanently ends collection for it'),
+          find.textContaining('stops further scanning for this event'),
           findsOneWidget,
         );
         expect(backend.completions, isEmpty);
-        await tester.tap(find.text('Complete with 1 scan'));
+        await tester.tap(find.text('Finish (1 scan)'));
         await tester.pumpAndSettle();
         expect(backend.completions, [1]);
         expect(controller.selected!.intent, 1);
         expect(controller.selected!.completionReceipt, isNull);
         expect(
-          find.textContaining('server outcome may be unknown'),
+          find.textContaining('Your saved scans are still on this device'),
           findsOneWidget,
         );
         expect(
-          find.textContaining('Original completion receipt is not saved'),
+          find.textContaining('We couldn\'t confirm your final count'),
           findsOneWidget,
         );
         expect(find.textContaining('synthetic lost response'), findsNothing);
 
-        await tester.tap(find.text('Retry saved declaration'));
+        await tester.tap(find.text('Retry final count'));
         await tester.pump(const Duration(milliseconds: 300));
-        expect(
-          find.textContaining('Preparation: $preparationV2'),
-          findsWidgets,
-        );
-        const retryMessage = 'Retry the original saved declaration of 1 scan.';
+        expect(find.textContaining('Retry finish (1 scan)'), findsOneWidget);
+        const retryMessage = 'This retries your earlier final count of 1 scan.';
         expect(find.textContaining(retryMessage), findsOneWidget);
-        await tester.tap(find.text('Retry declaration (1 scan)'));
+        await tester.tap(find.text('Retry finish (1 scan)'));
         await tester.pumpAndSettle();
         expect(backend.completions, [1, 1]);
         expect(controller.selected!.completionReceipt!['replayed'], isTrue);
         expect(controller.selected!.disposition, 'completed');
         expect(
-          find.textContaining('This preparation is accounted as completed'),
+          find.textContaining('Your scan count has been submitted'),
           findsOneWidget,
         );
         expect(tester.widget<ButtonStyleButton>(complete).onPressed, isNull);
@@ -3073,7 +3086,7 @@ void main() {
       await tester.pumpAndSettle();
       final complete = find.byKey(const Key('v2-complete-action'));
       Future<void> status() async {
-        await tester.tap(find.text('Check server status'));
+        await tester.tap(find.text('Check event status'));
         await tester.pumpAndSettle();
       }
 
@@ -3081,24 +3094,24 @@ void main() {
       await status();
       expect(tester.widget<ButtonStyleButton>(complete).onPressed, isNull);
       expect(
-        find.textContaining('Wait for the event Head to close collection'),
+        find.textContaining('Wait for your organization Head to open uploads'),
         findsOneWidget,
       );
       backend.state = 'SYNCING';
       backend.sealed = true;
       await status();
-      expect(find.textContaining('Uploads are sealed'), findsWidgets);
+      expect(find.textContaining('Uploads are closed'), findsWidgets);
       expect(tester.widget<ButtonStyleButton>(complete).onPressed, isNotNull);
       expect(backend.completions, isEmpty);
       await tester.tap(complete);
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('Complete preparation?'), findsOneWidget);
+      expect(find.text('Finish uploading for this event?'), findsOneWidget);
       expect(backend.completions, isEmpty);
       expect(
-        find.textContaining('0 scans have been acknowledged by the server.'),
+        find.textContaining('0 scans have been uploaded.'),
         findsOneWidget,
       );
-      await tester.tap(find.text('Complete with 0 scans'));
+      await tester.tap(find.text('Finish (0 scans)'));
       await tester.pumpAndSettle();
       expect(backend.completions, [0]);
       expect(backend.sent, isEmpty);
@@ -3162,9 +3175,12 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Synthetic assembly').first);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Check server status'));
+      await tester.tap(find.text('Check event status'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('server denied access'), findsOneWidget);
+      expect(
+        find.textContaining('organization access needs to be updated'),
+        findsOneWidget,
+      );
       await tester.scrollUntilVisible(
         find.text('Other synthetic assembly').first,
         200,
@@ -3172,7 +3188,10 @@ void main() {
       await tester.tap(find.text('Other synthetic assembly').first);
       await tester.pumpAndSettle();
       expect(controller.selected!.preparation.id, otherPreparation);
-      expect(find.textContaining('server denied access'), findsNothing);
+      expect(
+        find.textContaining('organization access needs to be updated'),
+        findsNothing,
+      );
       expect(
         store.readV2Preparation(preparationV2).preparation.id,
         preparationV2,

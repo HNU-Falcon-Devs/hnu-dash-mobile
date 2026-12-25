@@ -200,6 +200,7 @@ class SecureAttendanceStore {
               CREATE INDEX IF NOT EXISTS offline_v2_duplicate_lookup
               ON offline_v2_claims(staff_user_id,event_id,checkpoint_id,student_id,status);
             ''');
+            _createOrganizationDisplayNamesSchema(database);
             return;
           }
         }
@@ -300,6 +301,7 @@ class SecureAttendanceStore {
       ''');
       _createV2Schema(database);
       _createRosterMetadataSchema(database);
+      _createOrganizationDisplayNamesSchema(database);
       database.execute('PRAGMA user_version = 5;');
       database.execute('COMMIT;');
     } catch (_) {
@@ -1057,6 +1059,59 @@ class SecureAttendanceStore {
       [claim.id, staffUserId, claim.preparationId],
     );
     if (rows.length != 1) throw StateError('Blocked claim was not saved.');
+  }
+
+  static void _createOrganizationDisplayNamesSchema(Database database) {
+    database.execute('''
+      CREATE TABLE IF NOT EXISTS organization_display_names (
+        staff_user_id TEXT NOT NULL,
+        organization_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        PRIMARY KEY (staff_user_id, organization_id)
+      );
+    ''');
+  }
+
+  /// Stores advisory organization display names scoped to [staffUserId] inside
+  /// the encrypted store so cold offline launches retain human-readable names.
+  void saveOrganizationDisplayNames(Map<String, String> names) {
+    _ensureOpen();
+    if (names.isEmpty) return;
+    _database.execute('BEGIN IMMEDIATE;');
+    try {
+      for (final entry in names.entries) {
+        final orgId = entry.key.trim();
+        final name = entry.value.trim();
+        if (orgId.isEmpty || name.isEmpty) continue;
+        _database.execute(
+          '''
+          INSERT INTO organization_display_names (staff_user_id, organization_id, name)
+          VALUES (?, ?, ?)
+          ON CONFLICT(staff_user_id, organization_id)
+          DO UPDATE SET name = excluded.name;
+          ''',
+          [staffUserId, orgId, name],
+        );
+      }
+      _database.execute('COMMIT;');
+    } catch (_) {
+      _database.execute('ROLLBACK;');
+      rethrow;
+    }
+  }
+
+  /// Reads account-scoped organization display names from the encrypted store.
+  Map<String, String> readOrganizationDisplayNames() {
+    _ensureOpen();
+    final rows = _database.select(
+      'SELECT organization_id, name FROM organization_display_names '
+      'WHERE staff_user_id = ?;',
+      [staffUserId],
+    );
+    return Map.unmodifiable({
+      for (final row in rows)
+        row['organization_id'] as String: row['name'] as String,
+    });
   }
 
   Future<void> close() async {

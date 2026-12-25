@@ -327,6 +327,39 @@ class SupabaseStaffScanGateway
     return _store!.installationUnresolvedCount();
   }
 
+  /// Reads account-scoped organization display names cached in SQLCipher for
+  /// cold offline launches.
+  Map<String, String> readOrganizationNames() {
+    final store = _store;
+    final staff = _staffUserId;
+    if (store == null || staff == null || _currentStaffId() != staff) {
+      return const {};
+    }
+    try {
+      return store.readOrganizationDisplayNames();
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// Saves account-scoped organization display names into SQLCipher so cold
+  /// offline launches retain human-readable names instead of raw IDs.
+  void saveOrganizationNames(Map<String, String> names) {
+    final store = _store;
+    final staff = _staffUserId;
+    if (names.isEmpty ||
+        store == null ||
+        staff == null ||
+        _currentStaffId() != staff) {
+      return;
+    }
+    try {
+      store.saveOrganizationDisplayNames(names);
+    } catch (_) {
+      // Display names are advisory only; never fail workspace loading.
+    }
+  }
+
   /// Exclusive lease for the ordinary policy-2 route; legacy operations
   /// cannot run while the successor controller holds the shared handle.
   OfflineV2Controller openV2Workspace(bool Function() foreground) {
@@ -531,7 +564,7 @@ class SupabaseStaffScanGateway
       return const ScanAttemptResult(
         record: null,
         message:
-            'Resolve the existing pending attempt before scanning another ID.',
+            'Retry the pending scan in Uploads before scanning another ID.',
         retryAllowed: false,
       );
     }
@@ -689,7 +722,7 @@ class SupabaseStaffScanGateway
     if (current != null &&
         current.eventId == eventId &&
         current.assignmentId == assignmentId) {
-      return 'An existing preparation is active. Enter offline capture mode explicitly.';
+      return 'This event is already saved for offline scanning. Open Uploads to start offline mode.';
     }
     suspendOffline();
     final epoch = ++_offlineEpoch;
@@ -706,7 +739,7 @@ class SupabaseStaffScanGateway
     try {
       if (await store.hasUnresolvedRecords()) {
         ensureContext();
-        return 'Resolve the pending online attempt before preparing offline.';
+        return 'Retry the pending scan in Uploads before saving this event for offline use.';
       }
       ensureContext();
       final request = store.offlineRequest(eventId, assignmentId);
@@ -754,7 +787,7 @@ class SupabaseStaffScanGateway
       // needs the original dispatch from this account's uninterrupted process.
       final anchor = parsed.replayed ? original : dispatch;
       if (anchor == null) {
-        return 'Original preparation recovered without a safe time anchor. Existing evidence is retained; prepare again when the old lease expires.';
+        return 'This event was restored, but offline scanning cannot start right now. Your saved scans are still on this device.';
       }
       _offlineGuard = OfflineTimeGuard(
         preparation: parsed,
@@ -777,20 +810,20 @@ class SupabaseStaffScanGateway
           () => captureEpoch == _captureEpoch && _offlineEpoch == epoch,
         );
       }
-      return 'Offline preparation saved. Enter offline capture mode explicitly.';
+      return 'Event saved for offline scanning. Open Uploads to start offline mode.';
     } on PostgrestException catch (error) {
       ensureContext();
       if (error.code == '42501') {
         invalidateOffline();
-        return 'Offline access could not be verified. Refresh assignments or contact support.';
+        return 'Your organization access needs to be updated. Contact your organization Head.';
       }
       if (error.code == '55000') {
-        return 'A new preparation is not currently permitted. An earlier preparation may still be active; refresh and retry explicitly.';
+        return 'This event cannot be saved for offline scanning right now. Refresh your events and try again.';
       }
-      return 'No valid preparation was confirmed. The request ID is retained; retry the same request or contact support.';
+      return 'Could not save this event for offline scanning. Check your connection and try again.';
     } catch (_) {
       ensureContext();
-      return 'No valid preparation was confirmed. The request ID is retained; retry explicitly.';
+      return 'Could not save this event for offline scanning. Check your connection and try again.';
     }
   });
 
@@ -811,7 +844,7 @@ class SupabaseStaffScanGateway
         guard == null ||
         guard.preparation.id != preparationId) {
       throw const OfflineCaptureException(
-        'No safely prepared offline context. Reconnect and prepare again.',
+        'This event is no longer available for offline scanning. Connect to the internet and save it again.',
       );
     }
     _ensureBoundAccount(store, staff);
@@ -1058,12 +1091,12 @@ class SupabaseStaffScanGateway
     // Do not filter by client time: an authorized replay can outlive expiry.
     final queued = store.readQueuedOffline(preparationId);
     if (queued.isEmpty) {
-      return 'No queued claims for this preparation. Reload local evidence.';
+      return 'No saved scans are waiting to upload for this event.';
     }
     for (final claim in queued) {
       _ensureBoundAccount(store, staff);
       if (!shouldContinue()) {
-        return 'Sync paused outside the foreground. Resume explicitly.';
+        return 'Upload paused because the app left the screen. Your saved scans are still on this device — tap Upload to continue.';
       }
       if (claim.staffId != staff || claim.preparationId != preparationId) {
         throw StateError('Offline claim owner mismatch.');
@@ -1074,10 +1107,10 @@ class SupabaseStaffScanGateway
         if (session == null ||
             session.staffUserId != staff ||
             session.accessToken.isEmpty) {
-          return 'Sync paused: sign in as the original Staff account. Saved evidence is retained.';
+          return 'Upload paused. Sign in with the same HNU account to continue. Your saved scans are still on this device.';
         }
         if (!shouldContinue()) {
-          return 'Sync paused outside the foreground. Resume explicitly.';
+          return 'Upload paused because the app left the screen. Your saved scans are still on this device — tap Upload to continue.';
         }
         final response = await upload(claim.parameters, session.accessToken);
         _ensureBoundAccount(store, staff);
@@ -1089,28 +1122,28 @@ class SupabaseStaffScanGateway
         if (error.code == '23505' || error.code == '22023') {
           store.blockOffline(claim);
           onProgress(store.offlineCounts());
-          return 'Sync paused: immutable evidence conflicts or is invalid. Contact support with the capture UUID; do not replace it.';
+          return 'A saved scan could not be accepted. It has been kept on this device — contact your organization Head or support with the scan details.';
         }
         if (error.code == '42501') {
           _stopPreparation(preparationId, terminal: true);
-          return 'Sync paused: access could not be verified. Sign in again or contact support.';
+          return 'Your organization access needs to be updated. Contact your organization Head.';
         }
         if (error.code == '55000') {
           _stopPreparation(preparationId, terminal: true);
-          return 'Sync paused: the server is not accepting this claim. Contact support; the original UUID is retained.';
+          return 'This event is not accepting uploads right now. Your saved scans are still on this device — contact your organization Head.';
         }
-        return 'Sync paused: no durable acknowledgement confirmed. Retry the original queued claim explicitly.';
+        return 'Attendance couldn\'t be uploaded. Your saved scans are still on this device — check your connection and try again.';
       } catch (_) {
         _ensureBoundAccount(store, staff);
-        return 'Sync paused: no durable acknowledgement confirmed. Retry the original queued claim explicitly.';
+        return 'Attendance couldn\'t be uploaded. Your saved scans are still on this device — check your connection and try again.';
       }
     }
-    return 'Selected preparation upload pass finished. Submitted claims await review; other evidence is unchanged.';
+    return 'Saved scans uploaded. Your organization Head will review and finalize attendance.';
   });
 
   ScanAttemptResult _pendingResult(ScanRecord record) => ScanAttemptResult(
     record: record,
-    message: 'No authoritative receipt was confirmed. This attempt is saved as pending. Retry it manually using the same scan ID.',
+    message: 'Attendance couldn\'t be uploaded. Your saved scan is still on this device — retry it in Uploads.',
     retryAllowed: true,
   );
 
@@ -1141,7 +1174,7 @@ class SupabaseStaffScanGateway
         );
         return ScanAttemptResult(
           record: blocked,
-          message: 'This scan ID conflicts with existing Backend evidence. Do not create a replacement scan; contact support.',
+          message: 'This scan could not be accepted because of a conflict. It has been kept on this device — contact your organization Head or support.',
           retryAllowed: false,
         );
       case '42501':
@@ -1150,7 +1183,7 @@ class SupabaseStaffScanGateway
         }
         return ScanAttemptResult(
           record: record,
-          message: 'Access could not be verified. No receipt was confirmed. Sign in again or contact your event manager before retrying.',
+          message: 'Your organization access needs to be updated. Contact your organization Head before retrying.',
           retryAllowed: true,
         );
       case '55000':
@@ -1159,7 +1192,7 @@ class SupabaseStaffScanGateway
         }
         return ScanAttemptResult(
           record: record,
-          message: 'The event is not currently accepting new scans. No receipt was returned. Retry this same attempt only if the event is reopened.',
+          message: 'This event is no longer available for scanning. Retry this scan only if the event reopens.',
           retryAllowed: true,
         );
       case '22023':
@@ -1173,19 +1206,19 @@ class SupabaseStaffScanGateway
             staffUserId: record.staffUserId,
             status: ScanStatus.blocked,
           ),
-          message: 'The Backend rejected this immutable scan payload. No receipt was returned. Do not create a replacement scan; contact support.',
+          message: 'This scan could not be accepted. It has been kept on this device — contact your organization Head or support.',
           retryAllowed: false,
         );
       case '40001':
         return ScanAttemptResult(
           record: record,
-          message: 'The Backend could not confirm durable receipt storage. This attempt remains pending; retry the same scan ID manually.',
+          message: 'Attendance couldn\'t be uploaded. Your saved scan is still on this device — retry it in Uploads.',
           retryAllowed: true,
         );
       default:
         return ScanAttemptResult(
           record: record,
-          message: 'No authoritative receipt was confirmed. This attempt is saved as pending. Retry it manually using the same scan ID.',
+          message: 'Attendance couldn\'t be uploaded. Your saved scan is still on this device — retry it in Uploads.',
           retryAllowed: true,
         );
     }
@@ -1217,15 +1250,15 @@ class SupabaseStaffScanGateway
 
   String _receiptMessage(_ParsedReceipt receipt) {
     final replay = receipt.replayed
-        ? ' The original receipt was recovered.'
+        ? ' Your earlier upload was confirmed.'
         : '';
     switch (receipt.outcome) {
       case ScanStatus.accepted:
-        return 'Backend accepted the scan evidence. This is not finalized attendance.$replay';
+        return 'Scan uploaded. Your organization Head will finalize attendance.$replay';
       case ScanStatus.rejected:
-        return 'Backend recorded a rejected attempt. The reason is not exposed.$replay';
+        return 'Scan was not accepted for this event.$replay';
       case ScanStatus.duplicate:
-        return 'Backend recorded a duplicate attempt; no additional accepted capture was created.$replay';
+        return 'This student was already scanned for this checkpoint.$replay';
       case ScanStatus.pending:
       case ScanStatus.blocked:
       case ScanStatus.legacy:

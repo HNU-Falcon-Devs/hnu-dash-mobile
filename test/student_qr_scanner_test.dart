@@ -159,23 +159,25 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.text(
-        closedAlpha ? 'Camera permission is required to scan an HNU ID.' : 'Camera permission is required to scan an approved synthetic test QR code.',
+        closedAlpha
+            ? 'HNU DASH needs camera access to scan student HNU IDs.'
+            : 'HNU DASH needs camera access to scan approved test QR codes.',
       ),
       findsOneWidget,
     );
 
-    final settings = find.widgetWithText(FilledButton, 'Open app settings');
-    final retry = find.widgetWithText(OutlinedButton, 'Retry camera');
+    final settings = find.widgetWithText(FilledButton, 'Open settings');
+    final retry = find.widgetWithText(OutlinedButton, 'Check camera again');
     expect(settings, findsOneWidget);
     expect(retry, findsOneWidget);
     expect(tester.takeException(), isNull);
-    await tester.ensureVisible(find.text('Open app settings'));
-    await tester.tap(find.text('Open app settings'));
+    await tester.ensureVisible(find.text('Open settings'));
+    await tester.tap(find.text('Open settings'));
     await tester.pumpAndSettle();
     expect(openedSettings, isTrue);
 
-    await tester.ensureVisible(find.text('Retry camera'));
-    await tester.tap(find.text('Retry camera'));
+    await tester.ensureVisible(find.text('Check camera again'));
+    await tester.tap(find.text('Check camera again'));
     await tester.pumpAndSettle();
     expect(find.text('Simulate permission denial'), findsOneWidget);
   });
@@ -389,14 +391,14 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Deny permission'));
       await tester.pumpAndSettle();
-      expect(find.text('Open app settings'), findsOneWidget);
+      expect(find.text('Open settings'), findsOneWidget);
 
       // Transient inactive -> resumed keeps the denial panel reachable.
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await tester.pump();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
-      expect(find.text('Retry camera'), findsOneWidget);
+      expect(find.text('Check camera again'), findsOneWidget);
       expect(find.text('Open scanner'), findsNothing);
 
       // Real backgrounding (paused) pops the scanner cleanly.
@@ -463,7 +465,7 @@ void main() {
       );
       expect(cancelCalls, 1);
 
-      await tester.tap(find.text('Dismiss and resume'));
+      await tester.tap(find.text('Try again'));
       await tester.pumpAndSettle();
       expect(find.text('Already scanned'), findsNothing);
     },

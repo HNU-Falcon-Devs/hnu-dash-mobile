@@ -180,19 +180,19 @@ OrganizationReadException _classifyRpcError(Object error) {
     if (code == 'PGRST202' || code == '42883' || code == '404') {
       return const OrganizationReadException(
         OrganizationReadFailureKind.contractNotReleased,
-        'Organization summaries are pending Backend release.',
+        'This list is not available yet.',
       );
     }
     if (code == '42501') {
       return const OrganizationReadException(
         OrganizationReadFailureKind.accessDenied,
-        'Organization access could not be verified.',
+        'Your organization access needs to be updated. Contact your organization Head.',
       );
     }
   }
   return const OrganizationReadException(
     OrganizationReadFailureKind.unavailable,
-    'Could not load organization details. Check your connection and retry.',
+    'Could not load organization details. Check your internet connection and try again.',
   );
 }
 

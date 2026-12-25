@@ -174,9 +174,9 @@ class DashNavigationDrawer extends StatelessWidget {
                   const SizedBox(height: 2),
                   navItem(
                     key: const Key('drawer-sync'),
-                    icon: Icons.cloud_sync_outlined,
-                    selectedIcon: Icons.cloud_sync_rounded,
-                    label: 'Sync and recovery',
+                    icon: Icons.cloud_upload_outlined,
+                    selectedIcon: Icons.cloud_upload_rounded,
+                    label: 'Uploads',
                     selected:
                         activeOrganizationId == null &&
                         currentDestination == DashDestination.sync,
@@ -339,8 +339,8 @@ class DashNavigationDrawer extends StatelessWidget {
               ),
               child: Text(
                 offline
-                    ? 'Offline · Local prepared scans active'
-                    : 'Verified @hnu.edu.ph session',
+                    ? 'You\'re offline · Saved events ready'
+                    : 'Signed in with @hnu.edu.ph',
                 style: theme.textTheme.bodySmall,
               ),
             ),
