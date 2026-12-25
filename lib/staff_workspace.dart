@@ -296,6 +296,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   List<V2AssignedEvent> _v2Events = [];
   Map<String, String> _v2OrganizationNames = const {};
   Map<String, String> _persistedOrganizationNames = const {};
+  Map<String, String> _pendingOrganizationNames = const {};
   bool _v2Loading = false;
   bool _v2LoadedOnce = false;
   String? _v2Error;
@@ -316,6 +317,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   OfflinePreparationStatus? _preparationStatus;
   DialogRoute<bool>? _offlineConfirmationRoute;
   Route<String>? _scannerRoute;
+  bool _scannerAwaitingSettings = false;
   bool _offlineMode = false;
   bool _foreground = true;
   bool _backgrounded = false;
@@ -348,13 +350,19 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     ...?_identity?.organizationNames,
   };
 
-  void _persistOrganizationNames(Map<String, String> names) {
-    if (names.isEmpty) return;
-    final gateway = widget.scanGateway;
-    if (gateway is SupabaseStaffScanGateway) {
-      gateway.saveOrganizationNames(names);
-    }
+  void _persistOrganizationNames(
+    Map<String, String> names, {
+    required String owner,
+    required int generation,
+  }) {
+    if (names.isEmpty || !_validScanAccount(owner, generation)) return;
     _persistedOrganizationNames = {..._persistedOrganizationNames, ...names};
+    final gateway = widget.scanGateway;
+    if (_scanStoreReady && gateway is OrganizationNameCacheGateway) {
+      (gateway as OrganizationNameCacheGateway).saveOrganizationNames(names);
+    } else {
+      _pendingOrganizationNames = {..._pendingOrganizationNames, ...names};
+    }
   }
 
   int get _syncBadgeCount {
@@ -436,6 +444,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
 
   bool get _showOfflineStrip =>
       _offlineMode || (_refreshFailedOffline && _hasSameSessionContent);
+
+  bool get _hasOfflineReadyEvent =>
+      _offlineMode || _v2Preparations.any((p) => p.saved.canCapture);
 
   @override
   void initState() {
@@ -568,7 +579,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _v2Loading = false;
     });
     _syncEpoch++;
-    _exitOffline();
+    if (!_scannerAwaitingSettings) {
+      _exitOffline();
+    }
     setState(() => _preparationStatus = null);
   }
 
@@ -583,6 +596,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     _v2DiscoveryEpoch++;
     _syncEpoch++;
     _offlineTimer?.cancel();
+    _scannerAwaitingSettings = false;
     _dismissOfflineConfirmation();
     _dismissScannerRoute();
     setState(() {
@@ -611,6 +625,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _v2Events = [];
       _v2OrganizationNames = const {};
       _persistedOrganizationNames = const {};
+      _pendingOrganizationNames = const {};
       _v2Loading = false;
       _v2LoadedOnce = false;
       _v2Error = null;
@@ -704,6 +719,14 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       if (!_validScan(version, id)) return;
       await gateway.openForAccount(id);
       if (!_validScan(version, id)) return;
+      if (_pendingOrganizationNames.isNotEmpty &&
+          gateway is OrganizationNameCacheGateway) {
+        final pending = Map<String, String>.from(_pendingOrganizationNames);
+        _pendingOrganizationNames = const {};
+        (gateway as OrganizationNameCacheGateway).saveOrganizationNames(
+          pending,
+        );
+      }
       final records = await gateway.readRecent();
       final unresolved = await gateway.hasUnresolvedRecords();
       if (!_validScan(version, id)) return;
@@ -720,8 +743,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       final installUnresolved = gateway is SupabaseStaffScanGateway
           ? gateway.readInstallationUnresolved()
           : 0;
-      final savedOrgNames = gateway is SupabaseStaffScanGateway
-          ? gateway.readOrganizationNames()
+      final savedOrgNames = gateway is OrganizationNameCacheGateway
+          ? (gateway as OrganizationNameCacheGateway).readOrganizationNames()
           : const <String, String>{};
       setState(() {
         _scanRecords = records;
@@ -781,8 +804,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       final installUnresolved = gateway is SupabaseStaffScanGateway
           ? gateway.readInstallationUnresolved()
           : 0;
-      final savedOrgNames = gateway is SupabaseStaffScanGateway
-          ? gateway.readOrganizationNames()
+      final savedOrgNames = gateway is OrganizationNameCacheGateway
+          ? (gateway as OrganizationNameCacheGateway).readOrganizationNames()
           : const <String, String>{};
       setState(() {
         _scanRecords = records;
@@ -859,7 +882,11 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     try {
       final identity = await gateway.accountIdentity(owner, current);
       if (!current()) return;
-      _persistOrganizationNames(identity.organizationNames);
+      _persistOrganizationNames(
+        identity.organizationNames,
+        owner: owner,
+        generation: generation,
+      );
       setState(() {
         _identity = identity;
         _identityLoading = false;
@@ -1108,7 +1135,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         current,
       );
       if (current() && names.isNotEmpty) {
-        _persistOrganizationNames(names);
+        _persistOrganizationNames(names, owner: owner, generation: generation);
         setState(() {
           _v2OrganizationNames = {..._v2OrganizationNames, ...names};
         });
@@ -1265,6 +1292,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           StudentQrScannerPage(
             contextTitle: event.title,
             contextSubtitle: '${checkpoint.label} (${checkpoint.direction})',
+            onAwaitingSettingsChanged: (awaiting) {
+              _scannerAwaitingSettings = awaiting;
+            },
           ),
     );
     _scannerRoute = scannerRoute;
@@ -1272,6 +1302,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     try {
       rawStudentId = await Navigator.of(context).push<String>(scannerRoute);
     } finally {
+      _scannerAwaitingSettings = false;
       if (identical(_scannerRoute, scannerRoute)) {
         _scannerRoute = null;
       }
@@ -1625,6 +1656,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
               contextTitle: preparation.title,
               contextSubtitle:
                   '${checkpoint.label} (${checkpoint.direction}) · Offline',
+              onAwaitingSettingsChanged: (awaiting) {
+                _scannerAwaitingSettings = awaiting;
+              },
             ),
       );
       _scannerRoute = scannerRoute;
@@ -1632,6 +1666,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       try {
         rawStudentId = await Navigator.of(context).push<String>(scannerRoute);
       } finally {
+        _scannerAwaitingSettings = false;
         if (identical(_scannerRoute, scannerRoute)) {
           _scannerRoute = null;
         }
@@ -1651,7 +1686,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       final confirmation = DialogRoute<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('Confirm offline capture'),
+          title: const Text('Confirm offline scan'),
           scrollable: true,
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1695,7 +1730,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
               ),
               const SizedBox(height: DashSpace.md),
               Text(
-                'Save locally as unverified evidence, not finalized attendance.',
+                'Saved on this device. Your organization Head will finalize '
+                'attendance after you upload.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
@@ -1707,7 +1743,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Save offline claim'),
+              child: const Text('Save scan'),
             ),
           ],
         ),
@@ -1729,8 +1765,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       if (!_validScanAccount(account, generation)) return;
       setState(() {
         _scanMessage =
-            'Saved locally — unverified offline claim. No upload or '
-            'attendance acceptance was performed.';
+            'Scan saved on this device. Upload when you\'re back online.';
       });
       await _refreshScanRecords(account);
     } on OfflineCaptureException catch (error) {
@@ -1855,13 +1890,13 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       final confirmation = DialogRoute<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('Confirm immutable completion'),
+          title: const Text('Finish uploading for this event?'),
           scrollable: true,
           content: Text(
-            '${item.preparation.title}\nPreparation: $id\n'
-            'Acknowledged claims: $count\n'
-            'This stops new capture for this preparation. This declaration '
-            'is not proof of all evidence or accepted attendance.',
+            '${item.preparation.title}\n\n'
+            'Uploaded scans: $count\n'
+            'Finishing stops further scanning for this event on your device. '
+            'Your organization Head will still review and finalize attendance.',
           ),
           actions: [
             TextButton(
@@ -1870,7 +1905,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Declare completion'),
+              child: const Text('Finish & submit count'),
             ),
           ],
         ),
@@ -2200,7 +2235,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             status: DashStatus.warning,
             icon: Icons.lock_outline_rounded,
             title: 'Event is not open',
-            message: 'Last observed event is not OPEN. Refresh assignments.',
+            message:
+                'This event isn\'t open for scanning right now. Refresh your '
+                'events to check again.',
           )
         else
           const DashNotice(
@@ -2208,8 +2245,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             icon: Icons.qr_code_scanner_rounded,
             title: 'Choose a checkpoint',
             message:
-                'Select a checkpoint below. The server validates each online '
-                'scan; received evidence is not finalized attendance.',
+                'Select a checkpoint below to start scanning. Your '
+                'organization Head will finalize attendance.',
           ),
         if (_scanMessage != null) ...[
           const SizedBox(height: DashSpace.md),
@@ -2260,16 +2297,18 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           DashNotice(
             status: DashStatus.success,
             icon: Icons.offline_pin_outlined,
-            title: 'Preparation saved',
-            message: 'Preparation saved. Open Sync to enter offline mode.',
+            title: 'Saved for offline',
+            message:
+                'This event is saved for offline scanning. Open Uploads to '
+                'start offline scanning.',
             action: OutlinedButton.icon(
               onPressed: () => setState(() {
                 _selected = null;
                 _activeOrganizationId = null;
                 _destination = DashDestination.sync;
               }),
-              icon: const Icon(Icons.cloud_sync_outlined, size: 18),
-              label: const Text('Open Sync'),
+              icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+              label: const Text('Open Uploads'),
             ),
           ),
         ],
@@ -2294,7 +2333,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                 ? _prepareOffline
                 : null,
             icon: const Icon(Icons.download_for_offline_outlined, size: 18),
-            label: const Text('Prepare offline (online)'),
+            label: const Text('Save for offline'),
           ),
       ],
     );
@@ -2599,7 +2638,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         if (_offlineMode) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Exit offline capture mode before leaving.'),
+              content: Text('Exit offline scanning before leaving.'),
             ),
           );
         } else if (_selected != null && !_scanBusy) {
@@ -2624,6 +2663,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                 organizations: orgs,
                 syncBadgeCount: badgeCount,
                 offline: _showOfflineStrip,
+                hasOfflineReadyEvents: _hasOfflineReadyEvent,
                 canNavigate: canChangeDestination,
                 onSelectDestination: (next) {
                   Navigator.of(context).pop();
@@ -2721,7 +2761,12 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         body: Column(
           children: [
             const DashAlphaStrip(),
-            if (_showOfflineStrip) const DashOfflineStrip(),
+            if (_showOfflineStrip)
+              DashOfflineStrip(
+                message: _hasOfflineReadyEvent
+                    ? 'You\'re offline · Offline-ready events can still be scanned'
+                    : 'You\'re offline · Showing last loaded info',
+              ),
             if (_activatingGeneration != null &&
                 !_offlineMode &&
                 _selected == null)

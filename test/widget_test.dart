@@ -298,7 +298,9 @@ void main() {
     await tester.tap(find.text('Closed Assembly').hitTestable());
     await tester.pumpAndSettle();
     expect(
-      find.text('Last observed event is not OPEN. Refresh assignments.'),
+      find.text(
+        'This event isn\'t open for scanning right now. Refresh your events to check again.',
+      ),
       findsOneWidget,
     );
     expect(tester.widget<DashCheckpointCard>(checkpoint).selected, isFalse);

@@ -101,6 +101,13 @@ abstract interface class OfflineRosterMetadataGateway {
   void clearRosterMetadataForAccountChange();
 }
 
+/// Optional account-scoped display-name cache backed by SQLCipher so cold
+/// offline launches retain human-readable organization names.
+abstract interface class OrganizationNameCacheGateway {
+  Map<String, String> readOrganizationNames();
+  void saveOrganizationNames(Map<String, String> names);
+}
+
 typedef CurrentStaffId = String? Function();
 
 /// Immutable identity and bearer token captured for one RPC submission.
@@ -170,7 +177,8 @@ class SupabaseStaffScanGateway
     implements
         StaffScanGateway,
         OfflineScanGateway,
-        OfflineRosterMetadataGateway {
+        OfflineRosterMetadataGateway,
+        OrganizationNameCacheGateway {
   SupabaseStaffScanGateway.forSupabase(
     SupabaseClient client, {
     required SecureValueStore secureValues,
@@ -329,6 +337,7 @@ class SupabaseStaffScanGateway
 
   /// Reads account-scoped organization display names cached in SQLCipher for
   /// cold offline launches.
+  @override
   Map<String, String> readOrganizationNames() {
     final store = _store;
     final staff = _staffUserId;
@@ -344,6 +353,7 @@ class SupabaseStaffScanGateway
 
   /// Saves account-scoped organization display names into SQLCipher so cold
   /// offline launches retain human-readable names instead of raw IDs.
+  @override
   void saveOrganizationNames(Map<String, String> names) {
     final store = _store;
     final staff = _staffUserId;
@@ -1006,7 +1016,7 @@ class SupabaseStaffScanGateway
       if (!before.drained ||
           before.counts.submitted != count ||
           (before.intent != null && before.intent != count)) {
-        return 'Completion requires the unchanged local acknowledged count and no unresolved claims.';
+        return 'Upload all waiting scans before finishing this event.';
       }
       final status = await _readPreparationStatus(
         store,
@@ -1019,15 +1029,15 @@ class SupabaseStaffScanGateway
       if (status.accounting != null) {
         return status.accounting!.disposition == 'completed' &&
                 status.accounting!.declared == count
-            ? 'Server records completion for this count; evidence is retained.'
-            : 'Server accounting differs from local evidence. Contact support.';
+            ? 'Your final scan count is already recorded. Your saved scans stay on this device.'
+            : 'Your uploaded count doesn\'t match the event total. Contact your organization Head or support.';
       }
       if (!status.canComplete ||
           status.uploaded != count ||
           !current.drained ||
           current.counts.submitted != count ||
           !shouldContinue()) {
-        return 'Completion unavailable or count mismatch. Preserve evidence and reload status.';
+        return 'This event can\'t be finished right now. Check event status and try again.';
       }
       final rpc = _complete;
       if (rpc == null) throw StateError('Completion unavailable.');
@@ -1043,7 +1053,7 @@ class SupabaseStaffScanGateway
       }, session.accessToken);
       _ensureBoundAccount(store, staff);
       if (!shouldContinue()) {
-        return 'Completion response interrupted. Reload status; saved declaration is retained.';
+        return 'We couldn\'t confirm your final count. Check event status to see if it went through.';
       }
       final accounting = OfflineAccounting.acknowledgement(
         raw,
@@ -1051,10 +1061,10 @@ class SupabaseStaffScanGateway
         count,
       );
       store.recordAccounting(preparationId, accounting);
-      return 'Preparation completed on the server. Claims still await manager review.';
+      return 'Finished uploading. Your organization Head will review and finalize attendance.';
     } catch (_) {
       _ensureBoundAccount(store, staff);
-      return 'Completion not confirmed. Any saved declaration is retained; reload status or retry the same count.';
+      return 'We couldn\'t confirm your final count. Check event status or retry submitting the same count.';
     }
   });
 

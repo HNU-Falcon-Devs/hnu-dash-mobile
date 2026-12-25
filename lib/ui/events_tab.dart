@@ -289,8 +289,14 @@ class DashEventsTab extends StatelessWidget {
               icon: Icons.wifi_off_rounded,
               title: 'You\'re offline',
               message:
-                  'Couldn\'t refresh your events. Events already saved on this '
-                  'device are still ready for scanning.',
+                  standaloneLocalPreps.any((p) => p.saved.canCapture) ||
+                      filteredV2.any(
+                        (e) => _findPrep(e)?.saved.canCapture == true,
+                      )
+                  ? 'Couldn\'t refresh your events. Events already saved for '
+                        'offline scanning are still available.'
+                  : 'Couldn\'t refresh your events. Connect to the internet '
+                        'and try again.',
               action: OutlinedButton.icon(
                 onPressed: v2Loading ? null : () => onRefresh(),
                 icon: const Icon(Icons.refresh_rounded, size: 18),

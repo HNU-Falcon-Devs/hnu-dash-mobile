@@ -243,10 +243,13 @@ class DashAccountDialog extends StatelessWidget {
                           status: DashStatus.warning,
                           icon: Icons.cloud_off_rounded,
                           title: 'Account details unavailable offline',
-                          message:
-                              'Connect to the internet and try again to '
-                              'refresh your account details. Your saved scans '
-                              'are still safe on this device.',
+                          message: onRefreshIdentity == null
+                              ? 'Account details aren\'t available right now. '
+                                    'Your saved scans are still safe on this '
+                                    'device.'
+                              : 'Connect to the internet and tap Try again to '
+                                    'refresh your account details. Your saved '
+                                    'scans are still safe on this device.',
                           action: onRefreshIdentity == null
                               ? null
                               : OutlinedButton.icon(

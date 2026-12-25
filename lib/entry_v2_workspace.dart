@@ -73,6 +73,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
   String? _verifiedPreparationId;
   bool _leaving = false;
   bool _leavePromptOpen = false;
+  bool _scannerAwaitingSettings = false;
   final _taskScroll = ScrollController();
 
   void _dismissActiveRoute() {
@@ -116,6 +117,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       if (!controller.accountAvailable) {
         controller.detach();
         _epoch++;
+        _scannerAwaitingSettings = false;
         if (mounted) {
           _dismissActiveRoute();
           setState(() {
@@ -175,6 +177,11 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
     _foreground = false;
     _rosterReconnect.cancelQueued();
     if (state == AppLifecycleState.inactive) {
+      return;
+    }
+    if (_scannerAwaitingSettings &&
+        controller.collecting &&
+        controller.accountAvailable) {
       return;
     }
     _backgrounded = true;
@@ -645,12 +652,16 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         builder: (_) => StudentQrScannerPage(
           scannerBuilder: widget.scannerBuilder,
           session: session,
+          onAwaitingSettingsChanged: (awaiting) {
+            _scannerAwaitingSettings = awaiting;
+          },
         ),
       );
       _activeRoute = route;
       await Navigator.of(context, rootNavigator: true).push(route);
       if (identical(_activeRoute, route)) _activeRoute = null;
     } finally {
+      _scannerAwaitingSettings = false;
       activePending = null;
       controller.cancelQr();
     }
@@ -1223,7 +1234,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                   '${counts.attempted} '
                   '${counts.attempted == 1 ? "scan wasn't" : "scans weren't"} '
                   'confirmed yet. Your saved scans are still on this device — '
-                  'tap Retry interrupted uploads below.',
+                  'tap $syncLabel below.',
             ),
             const SizedBox(height: DashSpace.md),
           ],

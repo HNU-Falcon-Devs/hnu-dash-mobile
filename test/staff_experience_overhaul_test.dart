@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -13,7 +14,10 @@ import 'package:hnu_dash_mobile/secure_value_store.dart';
 import 'package:hnu_dash_mobile/staff_invitations.dart';
 import 'package:hnu_dash_mobile/staff_workspace.dart';
 import 'package:hnu_dash_mobile/student_qr_scanner.dart';
+import 'package:hnu_dash_mobile/ui/account_sheet.dart';
+import 'package:hnu_dash_mobile/ui/dash_components.dart';
 import 'package:hnu_dash_mobile/ui/dash_drawer.dart';
+import 'package:hnu_dash_mobile/ui/events_tab.dart';
 import 'package:hnu_dash_mobile/ui/home_view.dart';
 import 'package:hnu_dash_mobile/ui/organization_workspace.dart';
 import 'package:hnu_dash_mobile/ui/settings_view.dart';
@@ -424,4 +428,473 @@ void main() {
       );
     }
   });
+
+  group('WP-R1-06-R1 Codex blocking finding regressions', () {
+    testWidgets(
+      'Finding 1: camera settings recovery survives Android paused->resumed and still enforces session fencing',
+      (tester) async {
+        var settingsOpened = 0;
+        var builderMounts = 0;
+        var sessionValid = true;
+        final authStream = StreamController<String?>.broadcast();
+        addTearDown(authStream.close);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.light),
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: Center(
+                  child: FilledButton(
+                    onPressed: () {
+                      Navigator.of(context).push<void>(
+                        MaterialPageRoute(
+                          builder: (_) => StudentQrScannerPage(
+                            openSettings: () async {
+                              settingsOpened++;
+                              return true;
+                            },
+                            session: ScannerSessionConfig(
+                              eventTitle: 'CCS General Assembly',
+                              organizationLabel: 'CCS',
+                              checkpoints: const [
+                                ScannerCheckpointOption(
+                                  id: _cpId,
+                                  label: 'Morning Entry',
+                                  direction: 'IN',
+                                  windowLabel: '08:00 – 10:00 PHT',
+                                ),
+                              ],
+                              initialCheckpointId: _cpId,
+                              initialSavedCount: 0,
+                              isLocalOnly: true,
+                              confirmTitle: 'Confirm attendance',
+                              confirmActionLabel: 'Save & scan next',
+                              confirmNotice: 'Saved on this device.',
+                              onObserve: (_) => throw UnimplementedError(),
+                              onConfirm: () => throw UnimplementedError(),
+                              onCancel: () {},
+                              isSessionValid: () => sessionValid,
+                              accountChanges: authStream.stream,
+                            ),
+                            scannerBuilder: (_, _, onProblem) {
+                              builderMounts++;
+                              return Center(
+                                child: FilledButton(
+                                  onPressed: () => onProblem(
+                                    ScannerProblem.permissionDenied,
+                                  ),
+                                  child: const Text('Deny'),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      );
+                    },
+                    child: const Text('Open scanner'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Open scanner'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Deny'));
+        await tester.pumpAndSettle();
+        expect(find.text('Open settings'), findsOneWidget);
+
+        // Tap Open settings, then simulate full Android inactive -> paused -> resumed.
+        await tester.tap(find.text('Open settings'));
+        await tester.pumpAndSettle();
+        expect(settingsOpened, 1);
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+
+        // Scanner route stayed open and camera automatically restarted.
+        expect(find.text('Open scanner'), findsNothing);
+        expect(find.text('Deny'), findsOneWidget);
+        expect(builderMounts, 2);
+
+        // Deny again, tap Open settings, invalidate session while paused -> pops on resume.
+        await tester.tap(find.text('Deny'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Open settings'));
+        await tester.pumpAndSettle();
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        sessionValid = false;
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Open scanner'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Finding 2: org names fetched before SQLCipher opens are persisted for the same account and never leak across account switches',
+      (tester) async {
+        final authChanges = StreamController<String?>.broadcast();
+        addTearDown(authChanges.close);
+        final openGateA = Completer<void>();
+        final openGateB = Completer<void>();
+        final savedByAccount = <String, Map<String, String>>{};
+
+        final gateway = _RaceIdentityGateway(
+          initialAccount: _staffA,
+          authStream: authChanges.stream,
+          identities: {
+            _staffA: AccountIdentity.parse({
+              'user_id': _staffA,
+              'verified_email': 'staffa@hnu.edu.ph',
+              'student': null,
+              'organization_roles': [
+                {'organization_id': _orgId, 'role': 'staff'},
+              ],
+              'platform_admin': false,
+            }, _staffA),
+            _staffB: AccountIdentity.parse({
+              'user_id': _staffB,
+              'verified_email': 'staffb@hnu.edu.ph',
+              'student': null,
+              'organization_roles': const [],
+              'platform_admin': false,
+            }, _staffB),
+          },
+          orgNamesByAccount: {
+            _staffA: const {_orgId: 'College of Computer Studies'},
+            _staffB: const {},
+          },
+        );
+        final scanGateway = _DelayedOrgCacheScanGateway(
+          openGates: {_staffA: openGateA, _staffB: openGateB},
+          savedByAccount: savedByAccount,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.light),
+            home: StaffWorkspace(gateway: gateway, scanGateway: scanGateway),
+          ),
+        );
+        // Identity resolves BEFORE SQLCipher finishes opening.
+        await tester.pump();
+        await tester.pump();
+        expect(savedByAccount[_staffA], isNull);
+
+        // Now SQLCipher opens for Staff A -> pending org names flush to Staff A.
+        openGateA.complete();
+        await tester.pumpAndSettle();
+        expect(savedByAccount[_staffA], {
+          _orgId: 'College of Computer Studies',
+        });
+
+        // Account switch to Staff B before Staff B store opens: never leaks Staff A's names.
+        gateway.currentAccount = _staffB;
+        authChanges.add(_staffB);
+        await tester.pump();
+        openGateB.complete();
+        await tester.pumpAndSettle();
+        expect(savedByAccount[_staffB], isNull);
+      },
+    );
+
+    testWidgets(
+      'Finding 3 & 4: legacy uploads hide raw UUIDs in Support details, avoid jargon, and never show misleading offline or retry instructions',
+      (tester) async {
+        final blockedClaim = OfflineClaim(
+          id: '88888888-0000-4000-8000-000000000001',
+          preparationId: _prepId,
+          eventId: _eventId,
+          checkpointId: _cpId,
+          studentId: '00000123456',
+          staffId: _staffA,
+          claimedAt: DateTime.utc(2026, 12, 26, 1, 0),
+          status: OfflineClaimStatus.blocked,
+          receivedAt: null,
+          replayed: null,
+        );
+        final legacyOnlineRecord = const ScanRecord(
+          scanId: '99999999-0000-4000-8000-000000000001',
+          eventId: _eventId,
+          checkpointId: null,
+          studentId: '00000123456',
+          staffUserId: null,
+          status: ScanStatus.legacy,
+          legacy: true,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.light),
+            home: Scaffold(
+              body: DashSyncTab(
+                scanGatewayAvailable: true,
+                scanStoreReady: true,
+                scanStoreError: null,
+                scanBusy: false,
+                scanMessage: null,
+                supportsV2: false,
+                v2Preparations: const [],
+                installationUnresolved: 0,
+                organizationNames: const {},
+                onOpenV2Preparation: (_, {autoResume = false}) {},
+                onOpenV2Workspace: () {},
+                supportsLegacyOffline: true,
+                offlineMode: false,
+                offlinePreparation: null,
+                offlineCheckpoint: null,
+                offlineCounts: const OfflineQueueCounts(2, 0, 1),
+                offlineRecords: [blockedClaim],
+                offlineOffset: 0,
+                offlineTotal: 1,
+                offlineSyncGroups: const [
+                  OfflineSyncGroup(_prepId, 'Legacy Event', 2),
+                ],
+                syncPreparationId: _prepId,
+                preparations: const [],
+                preparationOffset: 0,
+                statusPreparationId: null,
+                selectedPreparation: null,
+                preparationStatus: null,
+                canCaptureOffline: false,
+                mayComplete: false,
+                hasUnresolvedScans: false,
+                scanRecords: [legacyOnlineRecord],
+                busy: false,
+                onEnterOffline: () {},
+                onExitOffline: () {},
+                onSelectOfflineCheckpoint: (_) {},
+                onStartOfflineCapture: () {},
+                onSelectSyncPreparation: (_) {},
+                onSyncOffline: () {},
+                onReloadLocalEvidence: () {},
+                onSelectStatusPreparation: (_) {},
+                onPagePreparations: (_) {},
+                onCheckPreparationStatus: () {},
+                onCompleteSelectedPreparation: () {},
+                onPageOfflineRecords: (_) {},
+                onRetryOnlineScan: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // No jargon or raw UUIDs in ordinary visible text.
+        expect(find.textContaining('Legacy offline evidence'), findsNothing);
+        expect(find.textContaining('Sync queued claims'), findsNothing);
+        expect(find.textContaining(_prepId), findsNothing);
+        expect(
+          find.textContaining('88888888-0000-4000-8000-000000000001'),
+          findsNothing,
+        );
+        // Legacy online scan without a Retry button must NOT instruct user to tap Retry upload.
+        await tester.scrollUntilVisible(
+          find.textContaining('cannot be uploaded'),
+          150,
+        );
+        expect(find.textContaining('Tap Retry upload'), findsNothing);
+        expect(find.textContaining('cannot be uploaded'), findsOneWidget);
+
+        // Truthful offline strip & drawer when no offline-ready event exists.
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.light),
+            home: Scaffold(
+              body: Column(
+                children: [
+                  const DashOfflineStrip(),
+                  Expanded(
+                    child: DashEventsTab(
+                      supportsV2: true,
+                      v2Events: const [],
+                      v2Preparations: const [],
+                      v2Loading: false,
+                      v2LoadedOnce: true,
+                      v2Error: 'Offline',
+                      legacyEvents: [
+                        StaffEvent(
+                          _eventId,
+                          'Online Only Event',
+                          DateTime.utc(2026, 12, 26, 0),
+                          DateTime.utc(2026, 12, 26, 9),
+                          'OPEN',
+                          organizationId: _orgId,
+                        ),
+                      ],
+                      legacyBusy: false,
+                      legacyLoadedOnce: true,
+                      legacyError: null,
+                      organizationNames: const {
+                        _orgId: 'College of Computer Studies',
+                      },
+                      selectedOrganizationId: null,
+                      onSelectOrganization: (_) {},
+                      lastUpdated: null,
+                      hasBlockingOnlinePending: false,
+                      scanStoreReady: true,
+                      scanStoreError: null,
+                      scanBusy: false,
+                      scanMessage: null,
+                      onRefresh: () async {},
+                      onGoToSync: () {},
+                      onOpenV2Event: (_) {},
+                      onOpenV2Preparation: (_, {autoResume = false}) {},
+                      onOpenLegacyEvent: (_) {},
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('ready for scanning'), findsNothing);
+        expect(find.textContaining('Showing last loaded info'), findsOneWidget);
+
+        // Account dialog with no refresh action must not say "tap Try again".
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.light),
+            home: DashAccountDialog(
+              supportsIdentity: true,
+              identity: null,
+              identityLoading: false,
+              identityUnavailable: true,
+              organizations: const [],
+              unresolvedCount: 0,
+              offline: true,
+              onRefreshIdentity: null,
+              canOpenOrganization: false,
+              onSelectOrganization: (_) {},
+              onOpenSettings: null,
+              canSignOut: false,
+              onSignOut: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('tap Try again'), findsNothing);
+        expect(find.text('Try again'), findsNothing);
+      },
+    );
+  });
+}
+
+class _RaceIdentityGateway implements StaffGateway, AccountIdentityGateway {
+  _RaceIdentityGateway({
+    required String initialAccount,
+    required this.authStream,
+    required this.identities,
+    required this.orgNamesByAccount,
+  }) : currentAccount = initialAccount;
+
+  String? currentAccount;
+  final Stream<String?> authStream;
+  final Map<String, AccountIdentity> identities;
+  final Map<String, Map<String, String>> orgNamesByAccount;
+
+  @override
+  String? get account => currentAccount;
+  @override
+  Stream<String?> get authChanges => authStream;
+  @override
+  Future<void> signIn() async {}
+  @override
+  Future<void> signOut() async {}
+  @override
+  Future<List<StaffEvent>> events() async => const [];
+  @override
+  Future<List<Checkpoint>> checkpoints(String eventId) async => const [];
+
+  @override
+  Future<AccountIdentity> accountIdentity(
+    String owner,
+    bool Function() current,
+  ) async {
+    final base = identities[owner]!;
+    return _FakeAccountIdentity(base, orgNamesByAccount[owner] ?? const {});
+  }
+}
+
+class _FakeAccountIdentity implements AccountIdentity {
+  const _FakeAccountIdentity(this._base, this.organizationNames);
+
+  final AccountIdentity _base;
+  @override
+  final Map<String, String> organizationNames;
+
+  @override
+  String get email => _base.email;
+  @override
+  String? get studentName => _base.studentName;
+  @override
+  List<({String organizationId, String role})> get affiliations =>
+      _base.affiliations;
+}
+
+class _DelayedOrgCacheScanGateway
+    implements StaffScanGateway, OrganizationNameCacheGateway {
+  _DelayedOrgCacheScanGateway({
+    required this.openGates,
+    required this.savedByAccount,
+  });
+
+  final Map<String, Completer<void>> openGates;
+  final Map<String, Map<String, String>> savedByAccount;
+  String? _openAccount;
+
+  @override
+  Future<void> openForAccount(String staffUserId) async {
+    await openGates[staffUserId]?.future;
+    _openAccount = staffUserId;
+  }
+
+  @override
+  Future<void> close() async {
+    _openAccount = null;
+  }
+
+  @override
+  Future<List<ScanRecord>> readRecent() async => const [];
+
+  @override
+  Future<bool> hasUnresolvedRecords() async => false;
+
+  @override
+  Future<ScanAttemptResult> capture({
+    required String eventId,
+    required String checkpointId,
+    required String studentId,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<ScanAttemptResult> retry(String scanId) => throw UnimplementedError();
+
+  @override
+  Map<String, String> readOrganizationNames() {
+    final id = _openAccount;
+    if (id == null) return const {};
+    return Map.unmodifiable(savedByAccount[id] ?? const {});
+  }
+
+  @override
+  void saveOrganizationNames(Map<String, String> names) {
+    final id = _openAccount;
+    if (id == null) return;
+    savedByAccount[id] = {...?savedByAccount[id], ...names};
+  }
 }

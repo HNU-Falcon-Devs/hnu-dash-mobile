@@ -1056,7 +1056,7 @@ class _DashSplashMarkPainter extends CustomPainter {
 class DashOfflineStrip extends StatelessWidget {
   const DashOfflineStrip({
     super.key,
-    this.message = 'You\'re offline · Saved events are ready for scanning',
+    this.message = 'You\'re offline · Showing last loaded info',
   });
 
   final String message;

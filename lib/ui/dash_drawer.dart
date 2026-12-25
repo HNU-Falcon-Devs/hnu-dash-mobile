@@ -43,6 +43,7 @@ class DashNavigationDrawer extends StatelessWidget {
     required this.organizations,
     required this.syncBadgeCount,
     required this.offline,
+    this.hasOfflineReadyEvents = false,
     required this.canNavigate,
     required this.onSelectDestination,
     required this.onSelectOrganization,
@@ -53,6 +54,7 @@ class DashNavigationDrawer extends StatelessWidget {
   final List<DashOrgEntry> organizations;
   final int syncBadgeCount;
   final bool offline;
+  final bool hasOfflineReadyEvents;
   final bool canNavigate;
   final ValueChanged<DashDestination> onSelectDestination;
   final ValueChanged<String> onSelectOrganization;
@@ -339,7 +341,9 @@ class DashNavigationDrawer extends StatelessWidget {
               ),
               child: Text(
                 offline
-                    ? 'You\'re offline · Saved events ready'
+                    ? (hasOfflineReadyEvents
+                          ? 'You\'re offline · Offline-ready events available'
+                          : 'You\'re offline')
                     : 'Signed in with @hnu.edu.ph',
                 style: theme.textTheme.bodySmall,
               ),

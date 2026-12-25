@@ -320,19 +320,28 @@ class DashSyncTab extends StatelessWidget {
             if (record.status == ScanStatus.blocked) ...[
               Text(
                 'This scan couldn\'t be uploaded. It\'s kept on this device — '
-                'share this ID with your organization Head or support.',
+                'contact your organization Head or support.',
                 style: theme.textTheme.bodySmall,
               ),
-              const SizedBox(height: DashSpace.xs),
-              SelectableText(
-                'Scan ID: ${record.scanId}',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  fontFamily: 'monospace',
-                ),
+              const SizedBox(height: DashSpace.sm),
+              DashTechnicalDisclosure(
+                rows: [
+                  (label: 'Scan ID', value: record.scanId, copyable: true),
+                ],
               ),
-            ] else if (receipt == null)
+            ] else if (record.status == ScanStatus.legacy)
               Text(
-                'Not uploaded yet. Tap Retry upload to try sending it again.',
+                'Older saved scan from before account sign-in. Kept on this '
+                'device and cannot be uploaded.',
+                style: theme.textTheme.bodySmall,
+              )
+            else if (receipt == null)
+              Text(
+                offlineMode
+                    ? 'Not uploaded yet. Exit offline scanning and connect to '
+                          'the internet to retry.'
+                    : 'Not uploaded yet. Tap Retry upload below to try sending '
+                          'it again.',
                 style: theme.textTheme.bodySmall,
               )
             else
@@ -370,17 +379,17 @@ class DashSyncTab extends StatelessWidget {
       OfflineClaimStatus.queued => (
         DashStatus.warning,
         Icons.offline_pin_outlined,
-        'Queued locally (unverified)',
+        'Waiting to upload',
       ),
       OfflineClaimStatus.submitted => (
         DashStatus.info,
         Icons.cloud_done_outlined,
-        'Submitted for review',
+        'Uploaded',
       ),
       OfflineClaimStatus.blocked => (
         DashStatus.error,
         Icons.gpp_bad_outlined,
-        'Blocked — contact support',
+        'Needs help',
       ),
     };
     return Card(
@@ -406,19 +415,23 @@ class DashSyncTab extends StatelessWidget {
             ),
             const SizedBox(height: DashSpace.sm),
             Text(
-              'Claimed: ${manilaTime(claim.claimedAt)} (device time)'
-              '${received == null ? '' : '\nServer received: ${manilaTime(received)}'}',
+              'Scanned: ${manilaTime(claim.claimedAt)} (device time)'
+              '${received == null ? '' : '\nUploaded: ${manilaTime(received)}'}',
               style: theme.textTheme.bodySmall?.copyWith(
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
             if (claim.status == OfflineClaimStatus.blocked) ...[
-              const SizedBox(height: DashSpace.xs),
-              SelectableText(
-                'Capture ID: ${claim.id}\nPreparation ID: ${claim.preparationId}',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  fontFamily: 'monospace',
-                ),
+              const SizedBox(height: DashSpace.sm),
+              DashTechnicalDisclosure(
+                rows: [
+                  (label: 'Capture ID', value: claim.id, copyable: true),
+                  (
+                    label: 'Preparation ID',
+                    value: claim.preparationId,
+                    copyable: true,
+                  ),
+                ],
               ),
             ],
           ],
@@ -514,13 +527,19 @@ class DashSyncTab extends StatelessWidget {
 
           // Unresolved legacy online pending warning (always surfaced first!).
           if (hasUnresolvedScans) ...[
-            const DashNotice(
+            DashNotice(
               status: DashStatus.warning,
               icon: Icons.pending_actions_rounded,
-              title: 'Retry pending scan first',
-              message:
-                  'Retry your pending scan below before scanning another '
-                  'student. Any scan that needs help stays saved on this device.',
+              title: 'Pending scan needs attention',
+              message: offlineMode
+                  ? 'Exit offline scanning and connect to the internet to '
+                        'retry your pending scan.'
+                  : scanRecords.any((r) => r.status == ScanStatus.pending)
+                  ? 'Retry your pending scan below before scanning another '
+                        'student.'
+                  : 'A saved scan needs attention before scanning another '
+                        'student. Refresh saved scans or contact your '
+                        'organization Head.',
             ),
             const SizedBox(height: DashSpace.md),
           ],
@@ -544,7 +563,7 @@ class DashSyncTab extends StatelessWidget {
           if (showLegacyOfflineSection) ...[
             if (supportsV2 && v2Preparations.isNotEmpty)
               const SizedBox(height: DashSpace.md),
-            const DashSectionHeader(title: 'Legacy offline evidence'),
+            const DashSectionHeader(title: 'Older offline scans'),
             const SizedBox(height: DashSpace.sm),
             Card(
               child: Padding(
@@ -555,24 +574,24 @@ class DashSyncTab extends StatelessWidget {
                     Semantics(
                       liveRegion: true,
                       label:
-                          'Locally queued: ${offlineCounts.queued}, '
-                          'Submitted for review: ${offlineCounts.submitted}, '
-                          'Blocked: ${offlineCounts.blocked}',
+                          'Waiting to upload: ${offlineCounts.queued}, '
+                          'Uploaded: ${offlineCounts.submitted}, '
+                          'Needs help: ${offlineCounts.blocked}',
                       child: DashMetricStrip(
                         key: const Key('offline-queue-counts'),
                         items: [
                           DashMetricItem(
-                            label: 'Queued',
+                            label: 'Waiting',
                             count: offlineCounts.queued,
                             status: DashStatus.warning,
                           ),
                           DashMetricItem(
-                            label: 'Submitted',
+                            label: 'Uploaded',
                             count: offlineCounts.submitted,
                             status: DashStatus.success,
                           ),
                           DashMetricItem(
-                            label: 'Blocked',
+                            label: 'Needs help',
                             count: offlineCounts.blocked,
                             status: DashStatus.error,
                           ),
@@ -581,8 +600,9 @@ class DashSyncTab extends StatelessWidget {
                     ),
                     const SizedBox(height: DashSpace.sm),
                     Text(
-                      'Queued = local only · Submitted = awaiting review, '
-                      'not finalized attendance.',
+                      'Waiting scans stay on this device until you upload '
+                      'them. Your organization Head will review and finalize '
+                      'attendance.',
                       style: theme.textTheme.bodySmall,
                     ),
                     if (offlinePreparation != null && !offlineMode) ...[
@@ -590,15 +610,15 @@ class DashSyncTab extends StatelessWidget {
                       const Divider(),
                       const SizedBox(height: DashSpace.md),
                       Text(
-                        'Prepared: ${offlinePreparation!.title}',
+                        'Saved for offline: ${offlinePreparation!.title}',
                         style: theme.textTheme.titleSmall?.copyWith(
                           fontWeight: FontWeight.w700,
                         ),
                       ),
                       const SizedBox(height: DashSpace.xs),
                       Text(
-                        'Requires an online status check before entering '
-                        'offline mode.',
+                        'Connect to the internet to check event status before '
+                        'starting offline scanning.',
                         style: theme.textTheme.bodySmall,
                       ),
                       const SizedBox(height: DashSpace.md),
@@ -608,7 +628,7 @@ class DashSyncTab extends StatelessWidget {
                             ? null
                             : onEnterOffline,
                         icon: const Icon(Icons.offline_pin_outlined, size: 18),
-                        label: const Text('Enter offline capture mode'),
+                        label: const Text('Start offline scanning'),
                       ),
                     ],
                     if (offlineMode && offlinePreparation != null) ...[
@@ -616,11 +636,12 @@ class DashSyncTab extends StatelessWidget {
                       DashNotice(
                         status: DashStatus.warning,
                         icon: Icons.wifi_off_rounded,
-                        title: 'OFFLINE MODE — ${offlinePreparation!.title}',
+                        title:
+                            'Offline scanning — ${offlinePreparation!.title}',
                         message:
-                            'Lease expires: '
+                            'Available until '
                             '${manilaTime(offlinePreparation!.expires)}. '
-                            'Saved locally only; server reviews after sync.',
+                            'Scans save on this device until you upload them.',
                       ),
                       const SizedBox(height: DashSpace.md),
                       for (final cp in offlinePreparation!.checkpoints)
@@ -639,8 +660,8 @@ class DashSyncTab extends StatelessWidget {
                       if (offlineCheckpoint != null && !canCaptureOffline) ...[
                         const SizedBox(height: DashSpace.xs),
                         Text(
-                          'Capture is unavailable until the checkpoint and '
-                          'lease bounds are safely established.',
+                          'Scanning isn\'t available for this checkpoint right '
+                          'now.',
                           style: theme.textTheme.bodySmall,
                         ),
                       ],
@@ -653,13 +674,13 @@ class DashSyncTab extends StatelessWidget {
                         label: const Text(
                           closedAlpha
                               ? 'Scan HNU ID offline'
-                              : 'Scan synthetic ID offline',
+                              : 'Scan test ID offline',
                         ),
                       ),
                       const SizedBox(height: DashSpace.sm),
                       OutlinedButton(
                         onPressed: onExitOffline,
-                        child: const Text('Exit offline capture mode'),
+                        child: const Text('Exit offline scanning'),
                       ),
                     ],
                     if (offlineSyncGroups.isNotEmpty) ...[
@@ -667,7 +688,7 @@ class DashSyncTab extends StatelessWidget {
                       const Divider(),
                       const SizedBox(height: DashSpace.md),
                       Text(
-                        'Select one preparation to upload its queued scans.',
+                        'Choose an event to upload its saved scans.',
                         style: theme.textTheme.bodySmall,
                       ),
                       const SizedBox(height: DashSpace.sm),
@@ -677,14 +698,14 @@ class DashSyncTab extends StatelessWidget {
                         dropdownColor: theme.colorScheme.surface,
                         iconEnabledColor: theme.colorScheme.onSurfaceVariant,
                         value: syncPreparationId,
-                        hint: const Text('Select preparation to sync'),
+                        hint: const Text('Choose an event to upload'),
                         items: [
                           for (final group in offlineSyncGroups)
                             DropdownMenuItem(
                               value: group.id,
                               child: Text(
-                                '${group.title} • ${group.queued} queued\n${group.id}',
-                                maxLines: 2,
+                                '${group.title} · ${group.queued} waiting',
+                                maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
@@ -700,13 +721,13 @@ class DashSyncTab extends StatelessWidget {
                             ? null
                             : onSyncOffline,
                         icon: const Icon(Icons.cloud_upload_outlined, size: 18),
-                        label: const Text('Sync queued claims (online)'),
+                        label: const Text('Upload saved scans'),
                       ),
                       const SizedBox(height: DashSpace.xs),
                       TextButton.icon(
                         onPressed: scanBusy ? null : onReloadLocalEvidence,
                         icon: const Icon(Icons.refresh_rounded, size: 18),
-                        label: const Text('Reload local evidence'),
+                        label: const Text('Refresh saved scans'),
                       ),
                     ],
                     if (preparations.isNotEmpty) ...[
@@ -714,7 +735,7 @@ class DashSyncTab extends StatelessWidget {
                       const Divider(),
                       const SizedBox(height: DashSpace.md),
                       Text(
-                        'Complete or recover a legacy preparation',
+                        'Finish an older offline event',
                         style: theme.textTheme.titleSmall?.copyWith(
                           fontWeight: FontWeight.w700,
                         ),
@@ -726,14 +747,14 @@ class DashSyncTab extends StatelessWidget {
                         dropdownColor: theme.colorScheme.surface,
                         iconEnabledColor: theme.colorScheme.onSurfaceVariant,
                         value: statusPreparationId,
-                        hint: const Text('Select preparation for status'),
+                        hint: const Text('Choose an event'),
                         items: [
                           for (final item in preparations)
                             DropdownMenuItem(
                               value: item.preparation.id,
                               child: Text(
-                                '${item.preparation.title}\n${item.preparation.id}',
-                                maxLines: 2,
+                                item.preparation.title,
+                                maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
@@ -749,7 +770,7 @@ class DashSyncTab extends StatelessWidget {
                                 : () => onPagePreparations(
                                     preparationOffset - 10,
                                   ),
-                            child: const Text('Previous preparations'),
+                            child: const Text('Previous'),
                           ),
                           TextButton(
                             onPressed: scanBusy || preparations.length < 10
@@ -757,7 +778,7 @@ class DashSyncTab extends StatelessWidget {
                                 : () => onPagePreparations(
                                     preparationOffset + 10,
                                   ),
-                            child: const Text('Next preparations'),
+                            child: const Text('Next'),
                           ),
                         ],
                       ),
@@ -770,38 +791,38 @@ class DashSyncTab extends StatelessWidget {
                               value: item.preparation.title,
                             ),
                             DashKeyValueRow(
-                              label: 'Local queue',
+                              label: 'Saved scans',
                               value:
-                                  '${item.counts.queued} queued, '
-                                  '${item.counts.blocked} blocked, '
-                                  '${item.counts.submitted} submitted',
+                                  '${item.counts.queued} waiting, '
+                                  '${item.counts.blocked} needs help, '
+                                  '${item.counts.submitted} uploaded',
                             ),
                             if (item.intent != null)
                               DashKeyValueRow(
-                                label: 'Saved declaration',
-                                value: '${item.intent} acknowledged',
+                                label: 'Submitted count',
+                                value: '${item.intent} uploaded',
                               ),
                             if (item.accounting != null)
                               DashKeyValueRow(
-                                label: 'Retained server accounting',
+                                label: 'Recorded status',
                                 value:
                                     '${item.accounting!.disposition} '
                                     '(${item.accounting!.uploaded} uploaded)',
                               ),
                             DashKeyValueRow(
-                              label: 'Server status',
+                              label: 'Event status',
                               value: preparationStatus == null
                                   ? 'Not checked yet'
                                   : '${preparationStatus!.eventState} · '
-                                        '${preparationStatus!.uploaded} durable'
-                                        '${preparationStatus!.sealedAt != null ? " (sealed)" : ""}',
+                                        '${preparationStatus!.uploaded} uploaded'
+                                        '${preparationStatus!.sealedAt != null ? " (uploads closed)" : ""}',
                             ),
                           ],
                         ),
                         if (item.intent != null && item.accounting == null) ...[
                           const SizedBox(height: DashSpace.sm),
                           const Text(
-                            'Completion unconfirmed — capture stopped.',
+                            'Final count wasn\'t confirmed yet — scanning is closed.',
                           ),
                         ],
                         if (item.accounting != null &&
@@ -809,13 +830,13 @@ class DashSyncTab extends StatelessWidget {
                                 item.counts.submitted) ...[
                           const SizedBox(height: DashSpace.sm),
                           const Text(
-                            'Accounting differs from local evidence. Contact support.',
+                            'Scan counts don\'t match yet. Contact your organization Head or support.',
                           ),
                         ],
                         const SizedBox(height: DashSpace.md),
                         OutlinedButton(
                           onPressed: scanBusy ? null : onCheckPreparationStatus,
-                          child: const Text('Check server status (online)'),
+                          child: const Text('Check event status'),
                         ),
                         const SizedBox(height: DashSpace.sm),
                         OutlinedButton(
@@ -824,9 +845,19 @@ class DashSyncTab extends StatelessWidget {
                               : onCompleteSelectedPreparation,
                           child: Text(
                             item.intent == null
-                                ? 'Complete preparation (online)'
-                                : 'Retry saved declaration (online)',
+                                ? 'Finish & submit count'
+                                : 'Retry final count',
                           ),
+                        ),
+                        const SizedBox(height: DashSpace.sm),
+                        DashTechnicalDisclosure(
+                          rows: [
+                            (
+                              label: 'Preparation ID',
+                              value: item.preparation.id,
+                              copyable: true,
+                            ),
+                          ],
                         ),
                       ],
                     ],
@@ -837,7 +868,7 @@ class DashSyncTab extends StatelessWidget {
             if (offlineRecords.isNotEmpty) ...[
               const SizedBox(height: DashSpace.md),
               DashSectionHeader(
-                title: 'Legacy offline scans',
+                title: 'Saved offline scans',
                 trailing:
                     '${offlineOffset + 1}–${offlineOffset + offlineRecords.length} of $offlineTotal',
               ),
@@ -854,13 +885,13 @@ class DashSyncTab extends StatelessWidget {
                     onPressed: scanBusy || offlineOffset == 0
                         ? null
                         : () => onPageOfflineRecords(offlineOffset - 10),
-                    child: const Text('Previous claims'),
+                    child: const Text('Previous'),
                   ),
                   TextButton(
                     onPressed: scanBusy || offlineOffset + 10 >= offlineTotal
                         ? null
                         : () => onPageOfflineRecords(offlineOffset + 10),
-                    child: const Text('Next claims'),
+                    child: const Text('Next'),
                   ),
                 ],
               ),

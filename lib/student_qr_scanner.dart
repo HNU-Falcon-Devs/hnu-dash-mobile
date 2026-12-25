@@ -149,6 +149,7 @@ class StudentQrScannerPage extends StatefulWidget {
     this.session,
     this.contextTitle,
     this.contextSubtitle,
+    this.onAwaitingSettingsChanged,
   });
 
   final ScannerSurfaceBuilder? scannerBuilder;
@@ -157,6 +158,7 @@ class StudentQrScannerPage extends StatefulWidget {
   final ScannerSessionConfig? session;
   final String? contextTitle;
   final String? contextSubtitle;
+  final ValueChanged<bool>? onAwaitingSettingsChanged;
 
   @override
   State<StudentQrScannerPage> createState() => _StudentQrScannerPageState();
@@ -236,6 +238,12 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
         if (_problem == ScannerProblem.permissionDenied &&
             _openedSettingsForPermission) {
           _openedSettingsForPermission = false;
+          widget.onAwaitingSettingsChanged?.call(false);
+          if (_session?.isSessionValid != null &&
+              !_session!.isSessionValid!()) {
+            _terminateSafely(popRoute: true);
+            return;
+          }
           unawaited(_retryCamera());
         } else if (_problem == null) {
           _setDetectionActive(true);
@@ -246,6 +254,17 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
     _foreground = false;
     if (state == AppLifecycleState.inactive) {
       _suspendForInactive();
+      return;
+    }
+    if (_openedSettingsForPermission &&
+        _problem == ScannerProblem.permissionDenied &&
+        _phase == _ScanPhase.scanning) {
+      // User explicitly left for system app settings to grant camera access.
+      // No student identity or pending scan is visible; keep the route so
+      // returning from settings can safely recheck session & restart camera.
+      _toastTimer?.cancel();
+      _setDetectionActive(false);
+      unawaited(_safeStopCamera());
       return;
     }
     _terminateSafely(popRoute: true);
@@ -339,6 +358,10 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
         _phase == _ScanPhase.confirming ||
         _phase == _ScanPhase.error;
     _phase = _ScanPhase.closed;
+    if (_openedSettingsForPermission) {
+      _openedSettingsForPermission = false;
+      widget.onAwaitingSettingsChanged?.call(false);
+    }
     _pending = null;
     _warningAcknowledged = false;
     _toastTimer?.cancel();
@@ -735,6 +758,10 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
 
   Future<void> _retryCamera() async {
     if (!mounted || !_foreground || _phase != _ScanPhase.scanning) return;
+    if (_openedSettingsForPermission) {
+      _openedSettingsForPermission = false;
+      widget.onAwaitingSettingsChanged?.call(false);
+    }
     if (widget.scannerBuilder == null) {
       // Replace the failed controller so remounting MobileScanner starts from a
       // clean state without stale MobileScannerState.error re-triggering
@@ -756,8 +783,22 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
   }
 
   Future<void> _openSettings() async {
-    _openedSettingsForPermission = true;
-    await widget.openSettings();
+    if (_problem == ScannerProblem.permissionDenied) {
+      _openedSettingsForPermission = true;
+      widget.onAwaitingSettingsChanged?.call(true);
+    }
+    try {
+      final opened = await widget.openSettings();
+      if (!opened && _openedSettingsForPermission && mounted) {
+        _openedSettingsForPermission = false;
+        widget.onAwaitingSettingsChanged?.call(false);
+      }
+    } catch (_) {
+      if (_openedSettingsForPermission) {
+        _openedSettingsForPermission = false;
+        widget.onAwaitingSettingsChanged?.call(false);
+      }
+    }
   }
 
   Widget _problemPanel(ScannerProblem problem) {
