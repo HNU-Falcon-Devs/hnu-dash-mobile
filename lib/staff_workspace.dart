@@ -238,6 +238,7 @@ class StaffWorkspace extends StatefulWidget {
     this.appearanceBusy = false,
     this.appearanceError,
     this.onAppearanceChanged,
+    @visibleForTesting this.v2DiscoveryFactory,
   });
 
   final StaffGateway gateway;
@@ -250,6 +251,8 @@ class StaffWorkspace extends StatefulWidget {
   final bool appearanceBusy;
   final String? appearanceError;
   final ValueChanged<ThemeMode>? onAppearanceChanged;
+  final V2Discovery Function(String owner, bool Function() current)?
+  v2DiscoveryFactory;
 
   @override
   State<StaffWorkspace> createState() => _StaffWorkspaceState();
@@ -276,6 +279,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   bool _busy = false;
   int _epoch = 0;
   int _accountEpoch = 0;
+  Future<void>? _scanBindFuture;
   final _activationByOwner = <String, Future<InvitationCheck>>{};
   int? _activatingGeneration;
   bool _invitationsPending = true;
@@ -337,7 +341,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   }
 
   bool get _supportsV2 =>
-      widget.gateway is SupabaseStaffGateway &&
+      (widget.v2DiscoveryFactory != null ||
+          widget.gateway is SupabaseStaffGateway) &&
       widget.scanGateway is SupabaseStaffScanGateway;
 
   List<ScanRecord> _scanRecords = [];
@@ -512,8 +517,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       }
     }, onError: (Object _) {});
     if (_account != null) {
+      _scanBindFuture = _bindScanAccount(_account!);
       _refresh();
-      _bindScanAccount(_account!);
     }
   }
 
@@ -696,14 +701,16 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _clear();
       widget.onSessionChanged?.call(id != null);
       if (id != null) {
+        _scanBindFuture = _bindScanAccount(id);
         _refresh();
-        _bindScanAccount(id);
       } else {
+        _scanBindFuture = null;
         unawaited(widget.scanGateway?.close());
       }
     } else if (id == null) {
       _clearRosterMetadataOnAccountChange();
       _clear();
+      _scanBindFuture = null;
       widget.onSessionChanged?.call(false);
       unawaited(widget.scanGateway?.close());
     } else if (!_activationByOwner.containsKey(id)) {
@@ -1131,8 +1138,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   Future<void> _refreshV2Discovery() async {
     final owner = _account;
     final gateway = widget.gateway;
+    final discoveryFactory = widget.v2DiscoveryFactory;
     if (owner == null ||
-        gateway is! SupabaseStaffGateway ||
+        (discoveryFactory == null && gateway is! SupabaseStaffGateway) ||
         _offlineMode ||
         _scanBusy) {
       return;
@@ -1154,9 +1162,25 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     Set<String> addedUncertain = const {};
     final scanGateway = widget.scanGateway;
     try {
-      if (_scanStoreReady && scanGateway is SupabaseStaffScanGateway) {
+      // R6-F02: Ensure account SQLCipher binding completes and establishes any
+      // required write-ahead uncertainty marker BEFORE dispatching initial
+      // discovery RPCs.
+      if (scanGateway is SupabaseStaffScanGateway) {
+        if (!_scanStoreReady) {
+          final pendingBind = _scanBindFuture;
+          if (pendingBind != null) {
+            await pendingBind;
+            if (!current()) return;
+          }
+        }
+        if (!_scanStoreReady) {
+          // Storage binding failed or is unavailable; capture is already
+          // disabled fail-closed — do not dispatch un-markered discovery.
+          return;
+        }
+        final savedPreps = scanGateway.readV2Preparations();
         final capturableEventIds = <String>{
-          for (final prep in _v2Preparations)
+          for (final prep in savedPreps)
             if (prep.saved.canCapture) prep.saved.scope.eventId,
         };
         if (capturableEventIds.isNotEmpty) {
@@ -1166,14 +1190,16 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           if (!current()) return;
         }
       }
-      final discovery = V2Discovery(
-        owner: owner,
-        available: current,
-        session: gateway.currentStaffSession,
-        organizationClient: gateway.client,
-        rpc: (name, parameters, token) =>
-            pinnedV2DiscoveryRpc(gateway.client, name, parameters, token),
-      );
+      final discovery =
+          discoveryFactory?.call(owner, current) ??
+          V2Discovery(
+            owner: owner,
+            available: current,
+            session: (gateway as SupabaseStaffGateway).currentStaffSession,
+            organizationClient: gateway.client,
+            rpc: (name, parameters, token) =>
+                pinnedV2DiscoveryRpc(gateway.client, name, parameters, token),
+          );
       final events = await discovery.list(current);
       if (!current()) return;
       List<V2PreparationSummary>? fencedPreps;

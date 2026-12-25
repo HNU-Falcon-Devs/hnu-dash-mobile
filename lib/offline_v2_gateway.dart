@@ -87,20 +87,35 @@ class V2CaptureFenceState {
   final Set<String> fencedPreparations = <String>{};
   bool accountUncertain = false;
 
+  /// True when durable marker storage could not be read or parsed on open.
+  /// While true, offline capture fails closed and durable storage MUST NOT be
+  /// overwritten or deleted until a subsequent read succeeds and merges any
+  /// previously persisted terminal/fence state.
+  bool unrecoveredDurableState = false;
+
+  /// Events whose uncertainty or terminal state is confirmed persisted in
+  /// durable storage. Distinguished from in-memory [uncertainEvents] so a
+  /// failed marker write is never mistaken for confirmed durable persistence.
+  final Set<String> durableUncertainEvents = <String>{};
+  final Set<String> durableTerminalEvents = <String>{};
+
   bool get isEmpty =>
+      !unrecoveredDurableState &&
       !accountUncertain &&
       confirmedTerminalEvents.isEmpty &&
       uncertainEvents.isEmpty &&
       fencedPreparations.isEmpty;
 
   bool get hasUnresolvedUncertainty =>
-      accountUncertain || uncertainEvents.isNotEmpty;
+      unrecoveredDurableState || accountUncertain || uncertainEvents.isNotEmpty;
 
   bool isEventConfirmedTerminal(String eventId) =>
       confirmedTerminalEvents.contains(eventId);
 
   bool isEventUncertain(String eventId) =>
-      accountUncertain || uncertainEvents.contains(eventId);
+      unrecoveredDurableState ||
+      accountUncertain ||
+      uncertainEvents.contains(eventId);
 
   bool isPreparationFenced(String preparationId) =>
       fencedPreparations.contains(preparationId);
@@ -109,10 +124,38 @@ class V2CaptureFenceState {
     required String eventId,
     required String preparationId,
   }) =>
+      unrecoveredDurableState ||
       accountUncertain ||
       confirmedTerminalEvents.contains(eventId) ||
       uncertainEvents.contains(eventId) ||
       fencedPreparations.contains(preparationId);
+
+  /// Records the current sets as confirmed persisted after a successful
+  /// durable write or delete.
+  void markDurablySynced() {
+    durableUncertainEvents
+      ..clear()
+      ..addAll(uncertainEvents);
+    durableTerminalEvents
+      ..clear()
+      ..addAll(confirmedTerminalEvents);
+  }
+
+  /// Merges a freshly recovered durable state into this in-memory state
+  /// without losing any newer in-memory terminal or preparation restrictions.
+  void mergeRecovered(V2CaptureFenceState recovered) {
+    confirmedTerminalEvents.addAll(recovered.confirmedTerminalEvents);
+    uncertainEvents.addAll(recovered.uncertainEvents);
+    fencedPreparations.addAll(recovered.fencedPreparations);
+    accountUncertain = accountUncertain || recovered.accountUncertain;
+    durableUncertainEvents
+      ..clear()
+      ..addAll(recovered.uncertainEvents);
+    durableTerminalEvents
+      ..clear()
+      ..addAll(recovered.confirmedTerminalEvents);
+    unrecoveredDurableState = recovered.unrecoveredDurableState;
+  }
 
   String toJson() => jsonEncode({
     'v': schemaVersion,
@@ -131,6 +174,7 @@ class V2CaptureFenceState {
           decoded['v'] != schemaVersion ||
           decoded['owner'] != owner) {
         state.accountUncertain = true;
+        state.unrecoveredDurableState = true;
         return state;
       }
       final terminal = decoded['terminal_events'];
@@ -142,11 +186,13 @@ class V2CaptureFenceState {
           preps is! List ||
           acctUncertain is! bool) {
         state.accountUncertain = true;
+        state.unrecoveredDurableState = true;
         return state;
       }
       for (final id in terminal) {
         if (id is! String || id.isEmpty) {
           state.accountUncertain = true;
+          state.unrecoveredDurableState = true;
           return state;
         }
         state.confirmedTerminalEvents.add(id);
@@ -154,6 +200,7 @@ class V2CaptureFenceState {
       for (final id in uncertain) {
         if (id is! String || id.isEmpty) {
           state.accountUncertain = true;
+          state.unrecoveredDurableState = true;
           return state;
         }
         state.uncertainEvents.add(id);
@@ -161,14 +208,17 @@ class V2CaptureFenceState {
       for (final id in preps) {
         if (id is! String || id.isEmpty) {
           state.accountUncertain = true;
+          state.unrecoveredDurableState = true;
           return state;
         }
         state.fencedPreparations.add(id);
       }
       state.accountUncertain = acctUncertain;
+      state.markDurablySynced();
       return state;
     } catch (_) {
       state.accountUncertain = true;
+      state.unrecoveredDurableState = true;
       return state;
     }
   }
@@ -1035,7 +1085,13 @@ class OfflineV2Controller {
     final eventId = savedBefore.scope.eventId;
     Set<String> addedUncertain = const {};
     final persistence = _fencePersistence;
-    if (persistence != null && savedBefore.canCapture) {
+    // R6-F03: Determine marker requirement across ALL saved preparations for
+    // this event, not only the currently selected preparation.
+    final eventHasCapturablePrep = _store.savedV2Preparations().any(
+      (s) => s.scope.eventId == eventId && s.canCapture,
+    );
+    if (persistence != null &&
+        (eventHasCapturablePrep || _fenceState.unrecoveredDurableState)) {
       try {
         addedUncertain = await persistence.beginReconciliation([eventId]);
       } catch (_) {
@@ -1133,8 +1189,11 @@ class OfflineV2Controller {
           _fenceState.uncertainEvents.remove(eventId);
         }
         if (persistence != null && accountAvailable) {
-          final wasAccountUncertain = _fenceState.accountUncertain;
-          if (_fenceState.uncertainEvents.isEmpty &&
+          // R6-F05: Never clear accountUncertain while durable state remains
+          // unrecovered; persist() will first attempt recovery and merge any
+          // persisted terminal knowledge before deciding whether to clear.
+          if (!_fenceState.unrecoveredDurableState &&
+              _fenceState.uncertainEvents.isEmpty &&
               _fenceState.confirmedTerminalEvents.isEmpty &&
               _fenceState.fencedPreparations.isEmpty) {
             _fenceState.accountUncertain = false;
@@ -1143,8 +1202,14 @@ class OfflineV2Controller {
           if (!persisted) {
             _fenceState.uncertainEvents.add(eventId);
             _fenceState.accountUncertain = true;
-          } else if (wasAccountUncertain && _fenceState.accountUncertain) {
-            // Still had other uncertain events; leave accountUncertain true.
+          } else if (!_fenceState.unrecoveredDurableState &&
+              _fenceState.accountUncertain &&
+              _fenceState.uncertainEvents.isEmpty &&
+              _fenceState.confirmedTerminalEvents.isEmpty &&
+              _fenceState.fencedPreparations.isEmpty) {
+            _fenceState.accountUncertain = false;
+            final cleared = await persistence.persist();
+            if (!cleared) _fenceState.accountUncertain = true;
           }
         }
       }

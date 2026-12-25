@@ -275,6 +275,41 @@ class SupabaseStaffScanGateway
   String? _staffUserId;
   int _bindingEpoch = 0;
   V2CaptureFenceState? _activeFenceState;
+  final Map<String, Future<void>> _markerQueueByOwner =
+      <String, Future<void>>{};
+
+  /// Serializes all durable marker read/write/delete operations for [owner]
+  /// across concurrent calls (R6-F04) and across A -> B -> A binding
+  /// generations (R6-F06) so stale async writes can never reorder behind or
+  /// overwrite newer durable knowledge.
+  Future<T> _runSerializedMarkerOp<T>(
+    String owner,
+    Future<T> Function() action,
+  ) {
+    final previous = _markerQueueByOwner[owner];
+    final completer = Completer<T>();
+    Future<void> run() async {
+      try {
+        completer.complete(await action());
+      } catch (error, stackTrace) {
+        completer.completeError(error, stackTrace);
+      }
+    }
+
+    final Future<void> next = previous == null
+        ? run()
+        : previous.then<void>((_) => run());
+    _markerQueueByOwner[owner] = next;
+    unawaited(
+      next.whenComplete(() {
+        if (identical(_markerQueueByOwner[owner], next)) {
+          _markerQueueByOwner.remove(owner);
+        }
+      }),
+    );
+    return completer.future;
+  }
+
   bool _rosterRevalidating = false;
   Future<void> _opening = Future<void>.value();
   Object? _operation;
@@ -321,18 +356,25 @@ class SupabaseStaffScanGateway
       if (secure == null) {
         fenceState = V2CaptureFenceState(staffUserId);
       } else {
-        try {
-          final raw = await secure.read(
-            V2CaptureFenceState.storageKeyFor(staffUserId),
-          );
-          fenceState = raw == null || raw.isEmpty
-              ? V2CaptureFenceState(staffUserId)
-              : V2CaptureFenceState.fromJson(staffUserId, raw);
-        } catch (_) {
-          // Marker storage read failed: fail closed for offline capture.
-          fenceState = V2CaptureFenceState(staffUserId)
-            ..accountUncertain = true;
-        }
+        // R6-F06: Serialize open-time marker read behind any prior in-flight
+        // durable marker write for the same account across A -> B -> A.
+        fenceState = await _runSerializedMarkerOp(staffUserId, () async {
+          try {
+            final raw = await secure.read(
+              V2CaptureFenceState.storageKeyFor(staffUserId),
+            );
+            return raw == null || raw.isEmpty
+                ? V2CaptureFenceState(staffUserId)
+                : V2CaptureFenceState.fromJson(staffUserId, raw);
+          } catch (_) {
+            // R6-F05: Marker storage read failed. Mark unrecoveredDurableState
+            // so capture fails closed and durable storage is never overwritten
+            // or erased until a subsequent read succeeds.
+            return V2CaptureFenceState(staffUserId)
+              ..accountUncertain = true
+              ..unrecoveredDurableState = true;
+          }
+        });
       }
       if (generation != _bindingEpoch || _currentStaffId() != staffUserId) {
         await store.close();
@@ -340,10 +382,11 @@ class SupabaseStaffScanGateway
       }
       // Bounded SQLCipher reconciliation for previously confirmed terminal
       // events and preparation-specific fences. Never clears unresolved
-      // uncertainty (uncertainEvents / accountUncertain) without authoritative
-      // server reconciliation.
-      if (fenceState.confirmedTerminalEvents.isNotEmpty ||
-          fenceState.fencedPreparations.isNotEmpty) {
+      // uncertainty (uncertainEvents / accountUncertain /
+      // unrecoveredDurableState) without authoritative server reconciliation.
+      if (!fenceState.unrecoveredDurableState &&
+          (fenceState.confirmedTerminalEvents.isNotEmpty ||
+              fenceState.fencedPreparations.isNotEmpty)) {
         var changed = false;
         try {
           final savedList = store.savedV2Preparations();
@@ -378,16 +421,23 @@ class SupabaseStaffScanGateway
           // Keep durable marker active; do not block store opening.
         }
         if (changed && secure != null) {
-          try {
-            final key = V2CaptureFenceState.storageKeyFor(staffUserId);
-            if (fenceState.isEmpty) {
-              await secure.delete(key);
-            } else {
-              await secure.write(key, fenceState.toJson());
+          await _runSerializedMarkerOp(staffUserId, () async {
+            if (generation != _bindingEpoch ||
+                _currentStaffId() != staffUserId) {
+              return;
             }
-          } catch (_) {
-            fenceState.accountUncertain = true;
-          }
+            try {
+              final key = V2CaptureFenceState.storageKeyFor(staffUserId);
+              if (fenceState.isEmpty) {
+                await secure.delete(key);
+              } else {
+                await secure.write(key, fenceState.toJson());
+              }
+              fenceState.markDurablySynced();
+            } catch (_) {
+              fenceState.accountUncertain = true;
+            }
+          });
         }
       }
       if (generation != _bindingEpoch || _currentStaffId() != staffUserId) {
@@ -654,6 +704,7 @@ class SupabaseStaffScanGateway
       return false;
     }
     if (sqlOk &&
+        !state.unrecoveredDurableState &&
         state.accountUncertain &&
         state.uncertainEvents.isEmpty &&
         state.confirmedTerminalEvents.isEmpty &&
@@ -1701,37 +1752,94 @@ class _GatewayFencePersistence implements V2FencePersistence {
   final String _owner;
   final int _epoch;
 
-  @override
-  Future<Set<String>> beginReconciliation(Iterable<String> eventIds) async {
-    if (!_gateway._isBoundOwner(_owner, _epoch)) {
-      throw StateError('The authenticated Staff account changed.');
-    }
-    final state = _gateway._activeFenceState!;
-    final newlyAdded = <String>{
-      for (final id in eventIds)
-        if (!state.confirmedTerminalEvents.contains(id) &&
-            !state.uncertainEvents.contains(id))
-          id,
-    };
-    if (newlyAdded.isEmpty) return const {};
-    state.uncertainEvents.addAll(newlyAdded);
-    final secure = _gateway._secureValues;
-    if (secure != null) {
-      final key = V2CaptureFenceState.storageKeyFor(_owner);
-      final payload = state.toJson();
-      try {
-        await secure.write(key, payload);
-      } catch (_) {
-        if (_gateway._isBoundOwner(_owner, _epoch)) {
-          state.accountUncertain = true;
-        }
-        rethrow;
+  /// Must be called only inside [_gateway._runSerializedMarkerOp].
+  /// If durable state was unread/corrupt on open (R6-F05), attempts to read
+  /// and merge it before allowing any write or delete. Returns `false` if
+  /// durable state still cannot be recovered.
+  Future<bool> _ensureRecoveredLocked(
+    V2CaptureFenceState state,
+    SecureValueStore secure,
+  ) async {
+    if (!state.unrecoveredDurableState) return true;
+    final key = V2CaptureFenceState.storageKeyFor(_owner);
+    try {
+      final raw = await secure.read(key);
+      if (!_gateway._isBoundOwner(_owner, _epoch)) return false;
+      if (raw == null || raw.isEmpty) {
+        state.unrecoveredDurableState = false;
+        return true;
       }
+      final recovered = V2CaptureFenceState.fromJson(_owner, raw);
+      state.mergeRecovered(recovered);
+      return !state.unrecoveredDurableState;
+    } catch (_) {
+      if (_gateway._isBoundOwner(_owner, _epoch)) {
+        state.accountUncertain = true;
+        state.unrecoveredDurableState = true;
+      }
+      return false;
+    }
+  }
+
+  @override
+  Future<Set<String>> beginReconciliation(Iterable<String> eventIds) {
+    final targetIds = eventIds.toSet();
+    if (!_gateway._isBoundOwner(_owner, _epoch)) {
+      return Future<Set<String>>.error(
+        StateError('The authenticated Staff account changed.'),
+      );
+    }
+    return _gateway._runSerializedMarkerOp(_owner, () async {
       if (!_gateway._isBoundOwner(_owner, _epoch)) {
         throw StateError('The authenticated Staff account changed.');
       }
-    }
-    return newlyAdded;
+      final state = _gateway._activeFenceState!;
+      final secure = _gateway._secureValues;
+      if (secure != null && state.unrecoveredDurableState) {
+        final recovered = await _ensureRecoveredLocked(state, secure);
+        if (!_gateway._isBoundOwner(_owner, _epoch)) {
+          throw StateError('The authenticated Staff account changed.');
+        }
+        if (!recovered) {
+          throw StateError('Durable terminal-state marker could not be read.');
+        }
+      }
+      final newlyAddedInMemory = <String>{
+        for (final id in targetIds)
+          if (!state.confirmedTerminalEvents.contains(id) &&
+              !state.uncertainEvents.contains(id))
+            id,
+      };
+      state.uncertainEvents.addAll(newlyAddedInMemory);
+
+      // R6-F01: Distinguish in-memory uncertainty from confirmed durable
+      // persistence. Any target not yet confirmed in durable sets MUST be
+      // written and confirmed before returning.
+      final needsDurableWrite =
+          secure != null &&
+          targetIds.any(
+            (id) =>
+                !state.durableUncertainEvents.contains(id) &&
+                !state.durableTerminalEvents.contains(id),
+          );
+      if (needsDurableWrite) {
+        final key = V2CaptureFenceState.storageKeyFor(_owner);
+        final payload = state.toJson();
+        try {
+          await secure.write(key, payload);
+        } catch (_) {
+          if (_gateway._isBoundOwner(_owner, _epoch)) {
+            state.accountUncertain = true;
+          }
+          rethrow;
+        }
+        if (!_gateway._isBoundOwner(_owner, _epoch)) {
+          throw StateError('The authenticated Staff account changed.');
+        }
+        state.markDurablySynced();
+      }
+      return newlyAddedInMemory;
+    });
   }
 
   @override
@@ -1739,21 +1847,41 @@ class _GatewayFencePersistence implements V2FencePersistence {
     if (newlyAddedEventIds.isEmpty || !_gateway._isBoundOwner(_owner, _epoch)) {
       return;
     }
-    final state = _gateway._activeFenceState!;
-    state.uncertainEvents.removeAll(newlyAddedEventIds);
-    final persisted = await persist();
-    if (!persisted && _gateway._isBoundOwner(_owner, _epoch)) {
-      state.uncertainEvents.addAll(newlyAddedEventIds);
-      state.accountUncertain = true;
-    }
+    await _gateway._runSerializedMarkerOp(_owner, () async {
+      if (!_gateway._isBoundOwner(_owner, _epoch)) return;
+      final state = _gateway._activeFenceState!;
+      state.uncertainEvents.removeAll(newlyAddedEventIds);
+      final persisted = await _persistLocked(state);
+      if (!persisted && _gateway._isBoundOwner(_owner, _epoch)) {
+        state.uncertainEvents.addAll(newlyAddedEventIds);
+        state.accountUncertain = true;
+      }
+    });
   }
 
   @override
-  Future<bool> persist() async {
+  Future<bool> persist() {
+    if (!_gateway._isBoundOwner(_owner, _epoch)) {
+      return Future<bool>.value(false);
+    }
+    return _gateway._runSerializedMarkerOp(_owner, () async {
+      if (!_gateway._isBoundOwner(_owner, _epoch)) return false;
+      return _persistLocked(_gateway._activeFenceState!);
+    });
+  }
+
+  Future<bool> _persistLocked(V2CaptureFenceState state) async {
     if (!_gateway._isBoundOwner(_owner, _epoch)) return false;
     final secure = _gateway._secureValues;
-    if (secure == null) return true;
-    final state = _gateway._activeFenceState!;
+    if (secure == null) {
+      state.markDurablySynced();
+      return true;
+    }
+    if (state.unrecoveredDurableState) {
+      final recovered = await _ensureRecoveredLocked(state, secure);
+      if (!_gateway._isBoundOwner(_owner, _epoch)) return false;
+      if (!recovered) return false;
+    }
     final key = V2CaptureFenceState.storageKeyFor(_owner);
     final empty = state.isEmpty;
     final payload = empty ? null : state.toJson();
@@ -1763,7 +1891,9 @@ class _GatewayFencePersistence implements V2FencePersistence {
       } else {
         await secure.write(key, payload!);
       }
-      return _gateway._isBoundOwner(_owner, _epoch);
+      if (!_gateway._isBoundOwner(_owner, _epoch)) return false;
+      state.markDurablySynced();
+      return true;
     } catch (_) {
       if (_gateway._isBoundOwner(_owner, _epoch)) {
         state.accountUncertain = true;
