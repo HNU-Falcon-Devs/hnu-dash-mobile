@@ -7,6 +7,7 @@ import 'package:hnu_dash_mobile/account_identity.dart';
 import 'package:hnu_dash_mobile/dash_theme.dart';
 import 'package:hnu_dash_mobile/development_scan_policy.dart';
 import 'package:hnu_dash_mobile/entry_v2.dart';
+import 'package:hnu_dash_mobile/entry_v2_workspace.dart';
 import 'package:hnu_dash_mobile/offline_capture.dart';
 import 'package:hnu_dash_mobile/offline_completion.dart';
 import 'package:hnu_dash_mobile/offline_v2.dart';
@@ -27,6 +28,7 @@ import 'package:hnu_dash_mobile/ui/organization_workspace.dart';
 import 'package:hnu_dash_mobile/ui/settings_view.dart';
 import 'package:hnu_dash_mobile/ui/sync_tab.dart';
 import 'package:path/path.dart' as path;
+import 'package:sqlite3/sqlite3.dart';
 
 const _staffA = '10000000-0000-4000-8000-000000000011';
 const _staffB = '10000000-0000-4000-8000-000000000022';
@@ -1412,6 +1414,415 @@ void main() {
       expect(() => controller.resume(), throwsStateError);
       expect(store.v2Counts(_prepId).queued, 1);
     });
+  });
+
+  group('WP-R1-06-R3 Remediation: fail-closed terminal fence on SQLCipher write failure', () {
+    const otherEventId = '30000000-0000-4000-8000-000000000099';
+    const otherAssignId = '40000000-0000-4000-8000-000000000088';
+    const otherPrepId = '50000000-0000-4000-8000-000000000099';
+
+    V2AssignedEvent terminalEvent(String state) => V2AssignedEvent.parse({
+      'event_id': _eventId,
+      'organization_id': _orgId,
+      'assignment_id': _assignId,
+      'staff_user_id': _staffA,
+      'title': 'CCS General Assembly 2026',
+      'starts_at': '2026-12-26T00:00:00Z',
+      'ends_at': '2026-12-26T09:00:00Z',
+      'state': state,
+      'roster_frozen_at': '2026-12-25T21:00:00Z',
+      'opened_at': '2026-12-25T22:00:00Z',
+      'can_prepare': false,
+      'preparation_exists': true,
+    }, _staffA);
+
+    void execSqlCipher(String dbPath, String key, String sql) {
+      final db = sqlite3.open(dbPath);
+      try {
+        db.execute("PRAGMA key = \"x'$key'\";");
+        db.execute(sql);
+      } finally {
+        db.close();
+      }
+    }
+
+    Future<void> seedV2Preparation({
+      required String dbPath,
+      required String legacyPath,
+      required _MemorySecrets secrets,
+      required String staffId,
+      required String eventId,
+      required String assignmentId,
+      required String preparationId,
+      bool addQueuedClaim = true,
+    }) async {
+      final store = await SecureAttendanceStore.open(
+        databasePath: dbPath,
+        legacyDatabasePath: legacyPath,
+        staffUserId: staffId,
+        keyStore: secrets,
+      );
+      try {
+        final cp = OfflineCheckpoint(
+          _cpId,
+          'Morning Entry',
+          'IN',
+          DateTime.utc(2026, 12, 26, 0, 0),
+          DateTime.utc(2026, 12, 26, 2, 0),
+        );
+        final scope = V2Scope(
+          eventId: eventId,
+          assignmentId: assignmentId,
+          organizationId: _orgId,
+          checkpoints: [cp],
+        );
+        final obs = V2Observation(
+          elapsedMs: 1000,
+          boot: 'boot-1',
+          wallAt: '2026-12-25T23:00:00Z',
+        );
+        final request = store.reserveV2Request(scope, obs);
+        final receipt = <String, dynamic>{
+          'policy_version': 2,
+          'preparation_id': preparationId,
+          'request_id': request.id,
+          'event_id': eventId,
+          'organization_id': _orgId,
+          'assignment_id': assignmentId,
+          'staff_user_id': staffId,
+          'event_title': 'CCS General Assembly 2026',
+          'prepared_event_state': 'OPEN',
+          'event_starts_at': '2026-12-26T00:00:00Z',
+          'event_ends_at': '2026-12-26T09:00:00Z',
+          'issued_at': '2026-12-25T23:00:00Z',
+          'assignment_assigned_at': '2026-12-25T20:00:00Z',
+          'roster_frozen_at': '2026-12-25T21:00:00Z',
+          'replayed': false,
+          'checkpoints': [cp.toJson()],
+        };
+        final prep = V2Preparation.parse(receipt, scope, staffId, request.id);
+        store.saveV2Preparation(request, prep, V2Anchor(obs, obs, 'original'));
+        if (addQueuedClaim) {
+          store.createV2Claim(
+            preparationId: preparationId,
+            checkpointId: _cpId,
+            studentId: closedAlpha ? '2024-00111' : '00000123456',
+            qr: obs,
+            confirmation: obs,
+          );
+        }
+      } finally {
+        await store.close();
+      }
+    }
+
+    test('fault-injected SQLCipher fence write failure blocks manual resume & capture, preserves evidence, allows upload recovery, isolates other preparations/accounts, and reconciles once writes succeed', () async {
+      final dir = Directory.systemTemp.createTempSync('hnu-r3-fault-');
+      addTearDown(() {
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+      });
+      final dbPath = path.join(dir.path, 'encrypted.db');
+      final legacyPath = path.join(dir.path, 'legacy.db');
+      final secrets = _MemorySecrets();
+      final uploadedCaptureIds = <String>[];
+
+      // Seed Staff A (event 1 + unrelated event 2) and Staff B (event 1).
+      await seedV2Preparation(
+        dbPath: dbPath,
+        legacyPath: legacyPath,
+        secrets: secrets,
+        staffId: _staffA,
+        eventId: _eventId,
+        assignmentId: _assignId,
+        preparationId: _prepId,
+      );
+      await seedV2Preparation(
+        dbPath: dbPath,
+        legacyPath: legacyPath,
+        secrets: secrets,
+        staffId: _staffA,
+        eventId: otherEventId,
+        assignmentId: otherAssignId,
+        preparationId: otherPrepId,
+        addQueuedClaim: false,
+      );
+      await seedV2Preparation(
+        dbPath: dbPath,
+        legacyPath: legacyPath,
+        secrets: secrets,
+        staffId: _staffB,
+        eventId: _eventId,
+        assignmentId: otherAssignId,
+        preparationId: '50000000-0000-4000-8000-0000000000bb',
+        addQueuedClaim: false,
+      );
+
+      final dbKey = (await secrets.read(
+        SecureAttendanceStore.encryptionKeyName,
+      ))!;
+
+      // Inject real SQLCipher write failure whenever capture_closed = 1 is written.
+      execSqlCipher(dbPath, dbKey, '''
+            CREATE TRIGGER fail_fence_write
+            BEFORE UPDATE OF capture_closed ON offline_v2_preparations
+            WHEN NEW.capture_closed = 1
+            BEGIN
+              SELECT RAISE(ABORT, 'injected_fence_write_failure');
+            END;
+            ''');
+
+      String? activeAccount = _staffA;
+      final scanGateway = SupabaseStaffScanGateway.test(
+        currentStaffId: () => activeAccount,
+        currentSession: () async => activeAccount == null
+            ? null
+            : StaffScanSession(
+                staffUserId: activeAccount,
+                accessToken: 'token-$activeAccount',
+              ),
+        ingest: (_, _) async => throw UnimplementedError(),
+        openStore: (staffId) => SecureAttendanceStore.open(
+          databasePath: dbPath,
+          legacyDatabasePath: legacyPath,
+          staffUserId: staffId,
+          keyStore: secrets,
+        ),
+        rosterClock: () async => V2Observation(
+          elapsedMs: 2000,
+          boot: 'boot-1',
+          wallAt: '2026-12-26T00:10:00Z',
+        ),
+        v2Rpc: (operation, parameters, token) async {
+          if (operation == V2Rpc.status) {
+            return {
+              'policy_version': 2,
+              'preparation_id': parameters['p_preparation_id'],
+              'event_state': 'SYNCING',
+              'sync_deadline': '2026-12-27T02:00:00Z',
+              'sealed': false,
+              'uploaded_count': uploadedCaptureIds.length,
+              'disposition': null,
+            };
+          }
+          if (operation == V2Rpc.submit) {
+            final captureId = parameters['p_capture_id'] as String;
+            uploadedCaptureIds.add(captureId);
+            return {
+              'policy_version': 2,
+              'capture_id': captureId,
+              'preparation_id': parameters['p_preparation_id'],
+              'received_at': '2026-12-26T10:00:00Z',
+              'status': 'submitted',
+              'replayed': false,
+            };
+          }
+          throw UnimplementedError();
+        },
+      );
+      addTearDown(scanGateway.close);
+
+      await scanGateway.openForAccount(_staffA);
+
+      // 1. Terminal discovery occurs while SQLCipher fence write fails.
+      final persisted = scanGateway.observeV2Discovery([
+        terminalEvent('SYNCING'),
+      ]);
+      expect(persisted, isFalse);
+      expect(scanGateway.fencedV2EventsForCurrentAccount(), contains(_eventId));
+
+      // Persisted SQLCipher row is still capture_closed = 0 (proving fault was hit).
+      final prepsBefore = scanGateway.readV2Preparations();
+      final prepSummary = prepsBefore.singleWhere(
+        (p) => p.saved.preparation.id == _prepId,
+      );
+      expect(prepSummary.saved.canCapture, isTrue);
+      expect(prepSummary.counts.queued, 1);
+
+      // 2. Open workspace controller: manual resume & direct capture MUST reject.
+      final controller = scanGateway.openV2Workspace(() => true);
+      controller.selectSaved(_prepId);
+      expect(controller.collecting, isFalse);
+      expect(controller.canResume, isFalse);
+      expect(() => controller.resume(), throwsStateError);
+      expect(() => controller.selectCheckpoint(_cpId), throwsStateError);
+      await expectLater(
+        controller.observeQr(closedAlpha ? '2024-00222' : 'SYNTHETIC-9988'),
+        throwsStateError,
+      );
+
+      // No new queued evidence created; previously queued evidence remains intact.
+      expect(controller.counts!.queued, 1);
+
+      // 3. Unrelated non-terminal preparation for Staff A remains unaffected.
+      controller.selectSaved(otherPrepId);
+      expect(controller.canResume, isTrue);
+
+      // 4. Upload recovery remains functional even while capture_closed write is faulted!
+      controller.selectSaved(_prepId);
+      await controller.sync(recoveryOnly: false);
+      expect(uploadedCaptureIds, hasLength(1));
+      expect(controller.counts!.queued, 0);
+      expect(controller.counts!.submitted, 1);
+
+      scanGateway.releaseV2Workspace(controller);
+
+      // 5. Account isolation & honest process-restart behavior while fault was active:
+      // Closing gateway (account switch / restart) clears in-memory fence; Staff B is isolated.
+      activeAccount = _staffB;
+      await scanGateway.openForAccount(_staffB);
+      expect(scanGateway.fencedV2EventsForCurrentAccount(), isEmpty);
+      final controllerB = scanGateway.openV2Workspace(() => true);
+      controllerB.selectSaved('50000000-0000-4000-8000-0000000000bb');
+      expect(controllerB.canResume, isTrue);
+      scanGateway.releaseV2Workspace(controllerB);
+
+      // Simulated process restart for Staff A while durable write had NOT succeeded:
+      // Without durable persistence, SQLCipher still has capture_closed = 0.
+      activeAccount = _staffA;
+      await scanGateway.openForAccount(_staffA);
+      expect(
+        scanGateway
+            .readV2Preparations()
+            .singleWhere((p) => p.saved.preparation.id == _prepId)
+            .saved
+            .canCapture,
+        isTrue,
+      );
+
+      // 6. Remove fault trigger -> subsequent terminal discovery persists durable fence
+      // and survives a full close + reopen (process restart).
+      await scanGateway.close();
+      execSqlCipher(dbPath, dbKey, 'DROP TRIGGER fail_fence_write;');
+      await scanGateway.openForAccount(_staffA);
+      final persistedAfterFix = scanGateway.observeV2Discovery([
+        terminalEvent('FINALIZED'),
+      ]);
+      expect(persistedAfterFix, isTrue);
+      expect(
+        scanGateway
+            .readV2Preparations()
+            .singleWhere((p) => p.saved.preparation.id == _prepId)
+            .saved
+            .canCapture,
+        isFalse,
+      );
+
+      // Full close + reopen (process restart) retains durable capture_closed = 1.
+      await scanGateway.close();
+      await scanGateway.openForAccount(_staffA);
+      expect(
+        scanGateway
+            .readV2Preparations()
+            .singleWhere((p) => p.saved.preparation.id == _prepId)
+            .saved
+            .canCapture,
+        isFalse,
+      );
+      final restartedController = scanGateway.openV2Workspace(() => true);
+      restartedController.selectSaved(_prepId);
+      expect(restartedController.canResume, isFalse);
+      expect(() => restartedController.resume(), throwsStateError);
+      scanGateway.releaseV2Workspace(restartedController);
+    });
+
+    testWidgets(
+      'EntryV2Workspace rejects automatic resume and hides manual resume when in-memory terminal fence is active after SQLCipher write failure',
+      (tester) async {
+        final dir = Directory.systemTemp.createTempSync('hnu-r3-ui-fault-');
+        addTearDown(() {
+          if (dir.existsSync()) dir.deleteSync(recursive: true);
+        });
+        final dbPath = path.join(dir.path, 'encrypted.db');
+        final legacyPath = path.join(dir.path, 'legacy.db');
+        final secrets = _MemorySecrets();
+
+        late final String dbKey;
+        late final SupabaseStaffScanGateway scanGateway;
+        await tester.runAsync(() async {
+          await seedV2Preparation(
+            dbPath: dbPath,
+            legacyPath: legacyPath,
+            secrets: secrets,
+            staffId: _staffA,
+            eventId: _eventId,
+            assignmentId: _assignId,
+            preparationId: _prepId,
+          );
+          dbKey = (await secrets.read(
+            SecureAttendanceStore.encryptionKeyName,
+          ))!;
+          execSqlCipher(dbPath, dbKey, '''
+              CREATE TRIGGER fail_fence_write_ui
+              BEFORE UPDATE OF capture_closed ON offline_v2_preparations
+              WHEN NEW.capture_closed = 1
+              BEGIN
+                SELECT RAISE(ABORT, 'injected_fence_write_failure');
+              END;
+              ''');
+          scanGateway = SupabaseStaffScanGateway.test(
+            currentStaffId: () => _staffA,
+            currentSession: () async => const StaffScanSession(
+              staffUserId: _staffA,
+              accessToken: 'token',
+            ),
+            ingest: (_, _) async => throw UnimplementedError(),
+            openStore: (staffId) => SecureAttendanceStore.open(
+              databasePath: dbPath,
+              legacyDatabasePath: legacyPath,
+              staffUserId: staffId,
+              keyStore: secrets,
+            ),
+            rosterClock: () async => V2Observation(
+              elapsedMs: 2000,
+              boot: 'boot-1',
+              wallAt: '2026-12-26T00:10:00Z',
+            ),
+            v2Rpc: (_, _, _) async => const [],
+          );
+          await scanGateway.openForAccount(_staffA);
+        });
+
+        expect(
+          scanGateway.observeV2Discovery([terminalEvent('SYNCING')]),
+          isFalse,
+        );
+        final controller = scanGateway.openV2Workspace(() => true);
+        final discovery = V2Discovery(
+          owner: _staffA,
+          available: () => true,
+          session: () async => const StaffScanSession(
+            staffUserId: _staffA,
+            accessToken: 'token',
+          ),
+          rpc: (_, _, _) async => const [],
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.light),
+            home: EntryV2Workspace(
+              controller: controller,
+              discovery: discovery,
+              accountChanges: const Stream.empty(),
+              initialPreparationId: _prepId,
+              autoResumeCapture: true,
+              focusedMode: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(controller.collecting, isFalse);
+        expect(controller.canResume, isFalse);
+        expect(find.text('Continue scanning'), findsNothing);
+        expect(find.text('Scanning closed'), findsOneWidget);
+        expect(controller.counts!.queued, 1);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        scanGateway.releaseV2Workspace(controller);
+        await tester.runAsync(() => scanGateway.close());
+      },
+    );
   });
 }
 

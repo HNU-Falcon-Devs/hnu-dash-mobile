@@ -68,6 +68,7 @@ class OfflineV2Controller {
     required V2RpcCall rpc,
     RosterMetadataRpc? rosterRpc,
     V2Clock clock = observeAndroidClock,
+    Iterable<String> initialTerminalEvents = const {},
   }) => OfflineV2Controller._(
     store,
     currentStaffId,
@@ -77,6 +78,7 @@ class OfflineV2Controller {
     rpc,
     rosterRpc,
     clock,
+    Set<String>.from(initialTerminalEvents),
   );
 
   OfflineV2Controller._(
@@ -88,6 +90,7 @@ class OfflineV2Controller {
     this._rpc,
     this._rosterRpc,
     this._clock,
+    this._fencedTerminalEvents,
   ) : _owner = _store.staffUserId,
       _ownerEpoch = _accountEpoch();
 
@@ -101,6 +104,7 @@ class OfflineV2Controller {
   final V2RpcCall _rpc;
   final RosterMetadataRpc? _rosterRpc;
   final V2Clock _clock;
+  final Set<String> _fencedTerminalEvents;
 
   V2Scope? _scope;
   String? _selected;
@@ -163,10 +167,17 @@ class OfflineV2Controller {
 
   bool get canPrepare => accountAvailable && _prepareAllowed;
 
-  bool get canResume =>
-      accountAvailable &&
-      selected?.canCapture == true &&
-      _store.permitsV2Collection();
+  /// True only when both persisted preparation state AND in-memory known
+  /// terminal event fencing permit capture.
+  bool isCapturePermitted(V2SavedPreparation saved) =>
+      saved.canCapture && !_fencedTerminalEvents.contains(saved.scope.eventId);
+
+  bool get canResume {
+    if (!accountAvailable) return false;
+    final current = selected;
+    if (current == null || !isCapturePermitted(current)) return false;
+    return _store.permitsV2Collection();
+  }
 
   void clearSelection() {
     _ensureIdle();
@@ -196,28 +207,51 @@ class OfflineV2Controller {
   }
 
   /// Known closure or contradictory discovery permanently fences the original
-  /// capture context. Event-wide terminal state (SYNCING/FINALIZED) closes
-  /// every saved preparation for that event, including previous assignments.
-  /// Absence from a changing list is not a status receipt.
+  /// capture context. Event-wide terminal state (SYNCING/FINALIZED) records an
+  /// immediate fail-closed in-memory fence BEFORE attempting SQLCipher
+  /// persistence, so capture/resume remain blocked even if the DB write fails.
+  /// Any persistence failure is rethrown so callers never mistake it for a
+  /// durable fence. Absence from a changing list is not a status receipt.
   void observeAssignment(V2AssignedEvent event) {
     _ensureIdle();
+    if (event.terminal) {
+      _fencedTerminalEvents.add(event.eventId);
+    }
+    Object? firstFailure;
     for (final saved in savedPreparations) {
       final scope = saved.scope;
       if (scope.eventId != event.eventId) continue;
       final id = saved.preparation.id;
       if (event.terminal) {
-        _store.stopV2Capture(id);
         if (_selected == id) stop();
+        try {
+          _store.stopV2Capture(id);
+        } catch (error) {
+          firstFailure ??= error;
+        }
         continue;
       }
       if (scope.assignmentId != event.assignmentId) continue;
       if (scope.organizationId != event.organizationId ||
           !event.preparationExists) {
-        _store.stopV2Capture(id);
         if (_selected == id) stop();
-      } else if (!_store.recordV2DiscoveryState(id, event.state)) {
-        if (_selected == id) stop();
+        try {
+          _store.stopV2Capture(id);
+        } catch (error) {
+          firstFailure ??= error;
+        }
+      } else {
+        try {
+          if (!_store.recordV2DiscoveryState(id, event.state)) {
+            if (_selected == id) stop();
+          }
+        } catch (error) {
+          firstFailure ??= error;
+        }
       }
+    }
+    if (firstFailure != null) {
+      Error.throwWithStackTrace(firstFailure, StackTrace.current);
     }
   }
 
@@ -244,7 +278,13 @@ class OfflineV2Controller {
     _replayOnly = false;
     _knownClosed = false;
     _observedOpen = false;
-    observeAssignment(event);
+    try {
+      observeAssignment(event);
+    } catch (_) {
+      if (!event.terminal) rethrow;
+      // In-memory fail-closed fence is already active in _fencedTerminalEvents;
+      // allow selecting the saved preparation so upload recovery remains usable.
+    }
     if (event.checkpoints == null || event.checkpoints!.isEmpty) return;
     final scope = event.scope;
     final V2SavedPreparation? saved;
@@ -612,7 +652,7 @@ class OfflineV2Controller {
     final saved = selected;
     if (!_collecting ||
         saved == null ||
-        !saved.canCapture ||
+        !isCapturePermitted(saved) ||
         !saved.preparation.checkpoints.any((c) => c.id == id)) {
       throw StateError('Select a checkpoint in the original preparation.');
     }
@@ -631,7 +671,7 @@ class OfflineV2Controller {
     if (!_foreground() ||
         !_collecting ||
         saved == null ||
-        !saved.canCapture ||
+        !isCapturePermitted(saved) ||
         _checkpoint == null) {
       throw StateError('Local capture is unavailable.');
     }
@@ -736,6 +776,7 @@ class OfflineV2Controller {
   }
 
   Future<V2Status> _status(String id, int epoch) async {
+    final eventId = _store.readV2Preparation(id).scope.eventId;
     try {
       final session = await _session(epoch);
       final raw = await _call(
@@ -745,7 +786,24 @@ class OfflineV2Controller {
         epoch,
       );
       final status = V2Status.parse(raw, id);
-      _store.recordV2Status(id, status);
+      if (!status.permitsCapture) {
+        _fencedTerminalEvents.add(eventId);
+        if (_selected == id) stop();
+      }
+      try {
+        _store.recordV2Status(id, status);
+      } on V2StatusContradiction {
+        rethrow;
+      } on FormatException {
+        rethrow;
+      } on StateError {
+        rethrow;
+      } catch (_) {
+        if (status.permitsCapture) rethrow;
+        // Durable capture_closed write failed for a non-capturable event;
+        // keep the in-memory fence active so upload recovery can still
+        // proceed without requiring the fence write to succeed.
+      }
       if (status.permitsCapture && _rosterRpc != null) {
         final saved = _store.readV2Preparation(id);
         if (saved.canCapture) {
@@ -756,19 +814,37 @@ class OfflineV2Controller {
     } on PostgrestException catch (error) {
       _ensureNetwork(epoch);
       if (error.code == '42501' || error.code == '55000') {
-        _store.stopV2Capture(id);
+        _fencedTerminalEvents.add(eventId);
+        if (_selected == id) stop();
+        try {
+          _store.stopV2Capture(id);
+        } catch (_) {
+          // Keep in-memory fence active without masking the server error.
+        }
       }
       rethrow;
     } on V2StatusContradiction {
       _ensureNetwork(epoch);
       // The rejected status transaction has rolled back. Persist the capture
       // closure separately without replacing the retained server evidence.
-      _store.stopV2Capture(id);
+      _fencedTerminalEvents.add(eventId);
+      if (_selected == id) stop();
+      try {
+        _store.stopV2Capture(id);
+      } catch (_) {
+        // Keep in-memory fence active without masking the contradiction.
+      }
       rethrow;
     } on FormatException {
       _ensureNetwork(epoch);
       // Wrong-policy/malformed responses are unsafe to recover from locally.
-      _store.stopV2Capture(id);
+      _fencedTerminalEvents.add(eventId);
+      if (_selected == id) stop();
+      try {
+        _store.stopV2Capture(id);
+      } catch (_) {
+        // Keep in-memory fence active without masking the format error.
+      }
       rethrow;
     }
   }

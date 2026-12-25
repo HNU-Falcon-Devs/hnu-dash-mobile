@@ -328,7 +328,12 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       final events = await widget.discovery.list(() => _current(epoch));
       if (!_current(epoch)) return;
       for (final event in events) {
-        controller.observeAssignment(event);
+        try {
+          controller.observeAssignment(event);
+        } catch (_) {
+          // Durable fence write failed; fail-closed in-memory fence is already
+          // enforced on controller without blocking discovery or upload recovery.
+        }
       }
       setState(() {
         _events = events;
@@ -987,7 +992,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
             icon: Icons.cloud_upload_outlined,
             label: 'Ready to upload',
           )
-        : saved.canCapture
+        : controller.isCapturePermitted(saved)
         ? const DashStatusPill(
             status: DashStatus.success,
             icon: Icons.offline_pin_outlined,
@@ -1688,10 +1693,16 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
                                       preparation.scope.organizationId,
                                       _organizationNames,
                                     ),
-                                    schedule: preparation.canCapture
+                                    schedule:
+                                        controller.isCapturePermitted(
+                                          preparation,
+                                        )
                                         ? 'Saved on this device · Ready for offline scanning'
                                         : 'Scanning closed · Saved scans kept on this device',
-                                    primaryPill: preparation.canCapture
+                                    primaryPill:
+                                        controller.isCapturePermitted(
+                                          preparation,
+                                        )
                                         ? const DashStatusPill(
                                             status: DashStatus.success,
                                             icon: Icons.offline_pin_outlined,

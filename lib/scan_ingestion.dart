@@ -267,6 +267,7 @@ class SupabaseStaffScanGateway
   SecureAttendanceStore? _store;
   String? _staffUserId;
   int _bindingEpoch = 0;
+  final _fencedV2EventsByOwner = <String, Set<String>>{};
   bool _rosterRevalidating = false;
   Future<void> _opening = Future<void>.value();
   Object? _operation;
@@ -330,38 +331,83 @@ class SupabaseStaffScanGateway
     ];
   }
 
+  /// Account-scoped in-memory terminal events known for the currently bound
+  /// owner. Enforces fail-closed capture/resume even if SQLCipher persistence
+  /// of `capture_closed` failed during discovery.
+  Set<String> fencedV2EventsForCurrentAccount() {
+    final staff = _staffUserId;
+    if (staff == null || _currentStaffId() != staff) return const {};
+    return Set<String>.unmodifiable(
+      _fencedV2EventsByOwner[staff] ?? const <String>{},
+    );
+  }
+
   /// Applies the existing capture fence to saved Policy-2 preparations when
-  /// event discovery observes terminal or contradictory status. Preserves all
-  /// queued/attempted/submitted/blocked evidence and upload recovery.
-  void observeV2Discovery(List<V2AssignedEvent> events) {
+  /// event discovery observes terminal or contradictory status. Records an
+  /// immediate account-scoped in-memory fence BEFORE attempting SQLCipher
+  /// writes so capture/resume fail closed even if persistence throws.
+  ///
+  /// Returns `true` when all durable SQLCipher fence writes succeeded (or none
+  /// were needed), and `false` if any durable write failed while the in-memory
+  /// fence remains enforced. Never treats a failed write as durable.
+  bool observeV2Discovery(List<V2AssignedEvent> events) {
     final store = _store;
     final staff = _staffUserId;
-    if (events.isEmpty ||
-        store == null ||
-        staff == null ||
-        _currentStaffId() != staff) {
-      return;
+    if (store == null || staff == null || _currentStaffId() != staff) {
+      return false;
+    }
+    final fenced = _fencedV2EventsByOwner.putIfAbsent(staff, () => <String>{});
+    for (final event in events) {
+      if (event.terminal) {
+        fenced.add(event.eventId);
+      }
     }
     final savedList = store.savedV2Preparations();
-    if (savedList.isEmpty) return;
+    if (savedList.isEmpty) return true;
+
+    var persistedAll = true;
+    // Bounded reconciliation for any previously known terminal events whose
+    // durable fence write failed earlier in this session.
+    for (final saved in savedList) {
+      if (saved.canCapture && fenced.contains(saved.scope.eventId)) {
+        try {
+          store.stopV2Capture(saved.preparation.id);
+        } catch (_) {
+          persistedAll = false;
+        }
+      }
+    }
     for (final event in events) {
       for (final saved in savedList) {
         final scope = saved.scope;
         if (scope.eventId != event.eventId) continue;
         final id = saved.preparation.id;
         if (event.terminal) {
-          store.stopV2Capture(id);
+          try {
+            store.stopV2Capture(id);
+          } catch (_) {
+            persistedAll = false;
+          }
           continue;
         }
         if (scope.assignmentId != event.assignmentId) continue;
         if (scope.organizationId != event.organizationId ||
             !event.preparationExists) {
-          store.stopV2Capture(id);
+          try {
+            store.stopV2Capture(id);
+          } catch (_) {
+            persistedAll = false;
+          }
         } else {
-          store.recordV2DiscoveryState(id, event.state);
+          try {
+            store.recordV2DiscoveryState(id, event.state);
+          } catch (_) {
+            persistedAll = false;
+          }
         }
       }
     }
+    return persistedAll;
   }
 
   /// Read-only installation-wide unresolved count (development guard).
@@ -407,13 +453,36 @@ class SupabaseStaffScanGateway
 
   /// Exclusive lease for the ordinary policy-2 route; legacy operations
   /// cannot run while the successor controller holds the shared handle.
-  OfflineV2Controller openV2Workspace(bool Function() foreground) {
+  OfflineV2Controller openV2Workspace(
+    bool Function() foreground, {
+    Iterable<String> initialTerminalEvents = const {},
+  }) {
     _ensureCurrentAccount();
     final rpc = _v2Rpc;
     if (rpc == null || _operation != null) {
       throw StateError('Another attendance operation is in progress.');
     }
     suspendOffline();
+    final staff = _staffUserId!;
+    final fenced = _fencedV2EventsByOwner.putIfAbsent(staff, () => <String>{})
+      ..addAll(initialTerminalEvents);
+    // Bounded reconciliation before opening workspace; failures keep the
+    // in-memory fence active without blocking upload recovery.
+    if (fenced.isNotEmpty) {
+      try {
+        for (final saved in _store!.savedV2Preparations()) {
+          if (saved.canCapture && fenced.contains(saved.scope.eventId)) {
+            try {
+              _store!.stopV2Capture(saved.preparation.id);
+            } catch (_) {
+              // Keep fail-closed in-memory fence active; do not block recovery.
+            }
+          }
+        }
+      } catch (_) {
+        // Keep fail-closed in-memory fence active; do not block recovery.
+      }
+    }
     final controller = OfflineV2Controller(
       store: _store!,
       currentStaffId: _currentStaffId,
@@ -423,6 +492,7 @@ class SupabaseStaffScanGateway
       rpc: rpc,
       rosterRpc: _rosterRpc,
       clock: _rosterClock,
+      initialTerminalEvents: fenced,
     );
     _v2Workspace = controller;
     _operation = controller;
@@ -557,8 +627,12 @@ class SupabaseStaffScanGateway
     invalidateOffline();
     _operation = null;
     final store = _store;
+    final previousStaff = _staffUserId;
     _store = null;
     _staffUserId = null;
+    if (previousStaff != null) {
+      _fencedV2EventsByOwner.remove(previousStaff);
+    }
     if (store != null) await store.close();
   }
 

@@ -449,10 +449,17 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   bool get _showOfflineStrip =>
       _offlineMode || (_refreshFailedOffline && _hasSameSessionContent);
 
-  Set<String> get _terminalV2EventIds => {
-    for (final e in _v2Events)
-      if (e.terminal) e.eventId,
-  };
+  Set<String> get _terminalV2EventIds {
+    final ids = <String>{
+      for (final e in _v2Events)
+        if (e.terminal) e.eventId,
+    };
+    final gateway = widget.scanGateway;
+    if (gateway is SupabaseStaffScanGateway) {
+      ids.addAll(gateway.fencedV2EventsForCurrentAccount());
+    }
+    return ids;
+  }
 
   bool get _hasOfflineReadyEvent {
     if (_offlineMode) return true;
@@ -2080,7 +2087,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     var uncertainExit = false;
     try {
       bool foreground() => mounted && _foreground;
-      final controller = scanGateway.openV2Workspace(foreground);
+      final controller = scanGateway.openV2Workspace(
+        foreground,
+        initialTerminalEvents: _terminalV2EventIds,
+      );
       try {
         final discovery = V2Discovery(
           owner: account,
