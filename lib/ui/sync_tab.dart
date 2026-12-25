@@ -22,6 +22,7 @@ class DashSyncTab extends StatelessWidget {
     required this.scanMessage,
     required this.supportsV2,
     required this.v2Preparations,
+    this.terminalEventIds = const {},
     required this.installationUnresolved,
     required this.organizationNames,
     required this.onOpenV2Preparation,
@@ -70,6 +71,7 @@ class DashSyncTab extends StatelessWidget {
 
   final bool supportsV2;
   final List<V2PreparationSummary> v2Preparations;
+  final Set<String> terminalEventIds;
   final int installationUnresolved;
   final Map<String, String> organizationNames;
   final void Function(V2PreparationSummary prep, {bool autoResume})
@@ -121,6 +123,8 @@ class DashSyncTab extends StatelessWidget {
       organizationNames,
     );
     final canTap = scanStoreReady && !scanBusy && !offlineMode;
+    final canCapture =
+        saved.canCapture && !terminalEventIds.contains(saved.scope.eventId);
 
     final statusPill = saved.disposition == 'completed'
         ? const DashStatusPill(
@@ -140,7 +144,7 @@ class DashSyncTab extends StatelessWidget {
             icon: Icons.sync_problem_rounded,
             label: 'Upload interrupted',
           )
-        : saved.canCapture
+        : canCapture
         ? const DashStatusPill(
             status: DashStatus.success,
             icon: Icons.offline_pin_outlined,
@@ -220,7 +224,7 @@ class DashSyncTab extends StatelessWidget {
                     counts.attempted > 0 ? 'Retry uploads' : 'Check & upload',
                   ),
                 );
-                final resume = saved.canCapture
+                final resume = canCapture
                     ? OutlinedButton.icon(
                         onPressed: canTap
                             ? () => onOpenV2Preparation(item, autoResume: true)

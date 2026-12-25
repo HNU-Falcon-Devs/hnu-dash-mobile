@@ -196,18 +196,22 @@ class OfflineV2Controller {
   }
 
   /// Known closure or contradictory discovery permanently fences the original
-  /// capture context. Absence from a changing list is not a status receipt.
+  /// capture context. Event-wide terminal state (SYNCING/FINALIZED) closes
+  /// every saved preparation for that event, including previous assignments.
+  /// Absence from a changing list is not a status receipt.
   void observeAssignment(V2AssignedEvent event) {
     _ensureIdle();
     for (final saved in savedPreparations) {
       final scope = saved.scope;
-      if (scope.eventId != event.eventId ||
-          scope.assignmentId != event.assignmentId) {
+      if (scope.eventId != event.eventId) continue;
+      final id = saved.preparation.id;
+      if (event.terminal) {
+        _store.stopV2Capture(id);
+        if (_selected == id) stop();
         continue;
       }
-      final id = saved.preparation.id;
+      if (scope.assignmentId != event.assignmentId) continue;
       if (scope.organizationId != event.organizationId ||
-          event.terminal ||
           !event.preparationExists) {
         _store.stopV2Capture(id);
         if (_selected == id) stop();

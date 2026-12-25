@@ -230,6 +230,10 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
     final orgLegacy = widget.legacyEvents
         .where((e) => e.organizationId == org.organizationId)
         .toList();
+    final terminalEventIds = {
+      for (final e in widget.v2Events)
+        if (e.terminal) e.eventId,
+    };
     final discoveredKeys = {
       for (final e in orgV2) '${e.eventId}|${e.assignmentId}',
     };
@@ -237,7 +241,10 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
       if (p.saved.scope.organizationId != org.organizationId) return false;
       final key = '${p.saved.scope.eventId}|${p.saved.scope.assignmentId}';
       if (discoveredKeys.contains(key)) return false;
-      return p.saved.canCapture || p.counts.unresolved > 0;
+      final canCapture =
+          p.saved.canCapture &&
+          !terminalEventIds.contains(p.saved.scope.eventId);
+      return canCapture || p.counts.unresolved > 0;
     }).toList();
 
     final assignedIds = {
@@ -332,48 +339,58 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
             for (final prep in standalonePreps)
               Padding(
                 padding: const EdgeInsets.only(bottom: DashSpace.md),
-                child: DashEventCard(
-                  title:
-                      prep.saved.preparation.receipt['event_title'] as String,
-                  organization: org.name,
-                  schedule: prep.saved.canCapture
-                      ? 'Saved on this device · Ready for offline scanning'
-                      : 'Scanning closed · Saved scans kept on this device',
-                  highlighted: prep.saved.canCapture,
-                  primaryPill: prep.saved.canCapture
-                      ? const DashStatusPill(
-                          status: DashStatus.success,
-                          icon: Icons.offline_pin_outlined,
-                          label: 'Ready offline',
-                        )
-                      : const DashStatusPill(
-                          status: DashStatus.neutral,
-                          icon: Icons.lock_outline_rounded,
-                          label: 'Scanning closed',
-                        ),
-                  onTap: widget.scanStoreReady && !widget.scanBusy
-                      ? () => widget.onOpenV2Preparation(prep)
-                      : null,
-                  primaryAction: prep.saved.canCapture
-                      ? FilledButton.icon(
-                          onPressed: widget.scanStoreReady && !widget.scanBusy
-                              ? () => widget.onOpenV2Preparation(
-                                  prep,
-                                  autoResume: true,
-                                )
-                              : null,
-                          icon: const Icon(
-                            Icons.qr_code_scanner_rounded,
-                            size: 18,
-                          ),
-                          label: const Text('Continue scanning'),
-                        )
-                      : OutlinedButton(
-                          onPressed: widget.scanStoreReady && !widget.scanBusy
-                              ? () => widget.onOpenV2Preparation(prep)
-                              : null,
-                          child: const Text('Check & upload'),
-                        ),
+                child: Builder(
+                  builder: (context) {
+                    final canCapture =
+                        prep.saved.canCapture &&
+                        !terminalEventIds.contains(prep.saved.scope.eventId);
+                    return DashEventCard(
+                      title:
+                          prep.saved.preparation.receipt['event_title']
+                              as String,
+                      organization: org.name,
+                      schedule: canCapture
+                          ? 'Saved on this device · Ready for offline scanning'
+                          : 'Scanning closed · Saved scans kept on this device',
+                      highlighted: canCapture,
+                      primaryPill: canCapture
+                          ? const DashStatusPill(
+                              status: DashStatus.success,
+                              icon: Icons.offline_pin_outlined,
+                              label: 'Ready offline',
+                            )
+                          : const DashStatusPill(
+                              status: DashStatus.neutral,
+                              icon: Icons.lock_outline_rounded,
+                              label: 'Scanning closed',
+                            ),
+                      onTap: widget.scanStoreReady && !widget.scanBusy
+                          ? () => widget.onOpenV2Preparation(prep)
+                          : null,
+                      primaryAction: canCapture
+                          ? FilledButton.icon(
+                              onPressed:
+                                  widget.scanStoreReady && !widget.scanBusy
+                                  ? () => widget.onOpenV2Preparation(
+                                      prep,
+                                      autoResume: true,
+                                    )
+                                  : null,
+                              icon: const Icon(
+                                Icons.qr_code_scanner_rounded,
+                                size: 18,
+                              ),
+                              label: const Text('Continue scanning'),
+                            )
+                          : OutlinedButton(
+                              onPressed:
+                                  widget.scanStoreReady && !widget.scanBusy
+                                  ? () => widget.onOpenV2Preparation(prep)
+                                  : null,
+                              child: const Text('Check & upload'),
+                            ),
+                    );
+                  },
                 ),
               ),
             for (final event in orgV2)

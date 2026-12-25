@@ -10,6 +10,7 @@ import 'package:hnu_dash_mobile/entry_v2.dart';
 import 'package:hnu_dash_mobile/offline_capture.dart';
 import 'package:hnu_dash_mobile/offline_completion.dart';
 import 'package:hnu_dash_mobile/offline_v2.dart';
+import 'package:hnu_dash_mobile/offline_v2_gateway.dart';
 import 'package:hnu_dash_mobile/organization_reads.dart';
 import 'package:hnu_dash_mobile/scan_ingestion.dart';
 import 'package:hnu_dash_mobile/secure_attendance_store.dart';
@@ -1063,6 +1064,354 @@ void main() {
         );
       },
     );
+  });
+
+  group('WP-R1-06-R3 Codex R2 blocking finding regressions', () {
+    const previousAssignId = '40000000-0000-4000-8000-000000000099';
+
+    V2AssignedEvent eventWithState(
+      String state, {
+      String assignmentId = _assignId,
+    }) => V2AssignedEvent.parse({
+      'event_id': _eventId,
+      'organization_id': _orgId,
+      'assignment_id': assignmentId,
+      'staff_user_id': _staffA,
+      'title': 'CCS General Assembly 2026',
+      'starts_at': '2026-12-26T00:00:00Z',
+      'ends_at': '2026-12-26T09:00:00Z',
+      'state': state,
+      'roster_frozen_at': '2026-12-25T21:00:00Z',
+      'opened_at': '2026-12-25T22:00:00Z',
+      'can_prepare': false,
+      'preparation_exists': true,
+    }, _staffA);
+
+    testWidgets(
+      'R3-1 (Home): SYNCING and FINALIZED events never show Ready offline even when a retained preparation still has canCapture',
+      (tester) async {
+        final prep = _samplePrep();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.light),
+            home: Scaffold(
+              body: DashHomeView(
+                organizations: const [
+                  DashOrgEntry(
+                    organizationId: _orgId,
+                    name: 'College of Computer Studies',
+                    role: 'staff',
+                  ),
+                ],
+                supportsV2: true,
+                v2Events: [eventWithState('SYNCING')],
+                v2Preparations: [prep],
+                legacyEvents: const [],
+                orgEventSummaries: const {},
+                organizationNames: const {
+                  _orgId: 'College of Computer Studies',
+                },
+                loading: false,
+                loadedOnce: true,
+                discoveryError: null,
+                lastUpdated: null,
+                syncBadgeCount: 4,
+                queuedTotal: 3,
+                attemptedTotal: 1,
+                unresolvedPrepCount: 1,
+                hasBlockingOnlinePending: false,
+                scanStoreReady: true,
+                scanStoreError: null,
+                scanBusy: false,
+                scanMessage: null,
+                offline: false,
+                onRefresh: () async {},
+                onGoToSync: () {},
+                onViewAllEvents: () {},
+                onOpenOrganization: (_) {},
+                onOpenV2Event: (_) {},
+                onOpenV2Preparation: (_, {autoResume = false}) {},
+                onOpenLegacyEvent: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('Ready offline'), findsNothing);
+        expect(find.textContaining('Ready to upload'), findsWidgets);
+
+        // Also check FINALIZED event with a retained preparation from a previous assignment.
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.light),
+            home: Scaffold(
+              body: DashHomeView(
+                organizations: const [
+                  DashOrgEntry(
+                    organizationId: _orgId,
+                    name: 'College of Computer Studies',
+                    role: 'staff',
+                  ),
+                ],
+                supportsV2: true,
+                v2Events: [
+                  eventWithState('FINALIZED', assignmentId: previousAssignId),
+                ],
+                v2Preparations: [prep],
+                legacyEvents: const [],
+                orgEventSummaries: const {},
+                organizationNames: const {
+                  _orgId: 'College of Computer Studies',
+                },
+                loading: false,
+                loadedOnce: true,
+                discoveryError: null,
+                lastUpdated: null,
+                syncBadgeCount: 4,
+                queuedTotal: 3,
+                attemptedTotal: 1,
+                unresolvedPrepCount: 1,
+                hasBlockingOnlinePending: false,
+                scanStoreReady: true,
+                scanStoreError: null,
+                scanBusy: false,
+                scanMessage: null,
+                offline: false,
+                onRefresh: () async {},
+                onGoToSync: () {},
+                onViewAllEvents: () {},
+                onOpenOrganization: (_) {},
+                onOpenV2Event: (_) {},
+                onOpenV2Preparation: (_, {autoResume = false}) {},
+                onOpenLegacyEvent: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('Ready offline'), findsNothing);
+        expect(find.textContaining('waiting to upload'), findsWidgets);
+      },
+    );
+
+    testWidgets(
+      'R3-2 (Events): terminal event closes capture event-wide including preparations retained from previous assignments',
+      (tester) async {
+        // Saved preparation belongs to _assignId, while discovered FINALIZED event
+        // has previousAssignId for the same _eventId.
+        final prep = _samplePrep();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.light),
+            home: Scaffold(
+              body: DashEventsTab(
+                supportsV2: true,
+                v2Events: [
+                  eventWithState('FINALIZED', assignmentId: previousAssignId),
+                ],
+                v2Preparations: [prep],
+                v2Loading: false,
+                v2LoadedOnce: true,
+                v2Error: 'Offline',
+                legacyEvents: const [],
+                legacyBusy: false,
+                legacyLoadedOnce: true,
+                legacyError: null,
+                organizationNames: const {
+                  _orgId: 'College of Computer Studies',
+                },
+                selectedOrganizationId: null,
+                onSelectOrganization: (_) {},
+                lastUpdated: null,
+                hasBlockingOnlinePending: false,
+                scanStoreReady: true,
+                scanStoreError: null,
+                scanBusy: false,
+                scanMessage: null,
+                onRefresh: () async {},
+                onGoToSync: () {},
+                onOpenV2Event: (_) {},
+                onOpenV2Preparation: (_, {autoResume = false}) {},
+                onOpenLegacyEvent: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Ready offline'), findsNothing);
+        expect(find.text('Continue scanning'), findsNothing);
+        expect(
+          find.textContaining('Events already saved for offline scanning'),
+          findsNothing,
+        );
+        expect(find.text('Scanning closed'), findsOneWidget);
+        expect(find.text('Check & upload'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'R3-3 (Uploads): stale preparation hides Scan action when terminal status is known while keeping upload recovery functional',
+      (tester) async {
+        final prep = _samplePrep();
+        bool? openedAutoResume;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.light),
+            home: Scaffold(
+              body: DashSyncTab(
+                scanGatewayAvailable: true,
+                scanStoreReady: true,
+                scanStoreError: null,
+                scanBusy: false,
+                scanMessage: null,
+                supportsV2: true,
+                v2Preparations: [prep],
+                terminalEventIds: const {_eventId},
+                installationUnresolved: 4,
+                organizationNames: const {
+                  _orgId: 'College of Computer Studies',
+                },
+                onOpenV2Preparation: (_, {autoResume = false}) {
+                  openedAutoResume = autoResume;
+                },
+                onOpenV2Workspace: () {},
+                supportsLegacyOffline: false,
+                offlineMode: false,
+                offlinePreparation: null,
+                offlineCheckpoint: null,
+                offlineCounts: const OfflineQueueCounts(0, 0, 0),
+                offlineRecords: const [],
+                offlineOffset: 0,
+                offlineTotal: 0,
+                offlineSyncGroups: const [],
+                syncPreparationId: null,
+                preparations: const [],
+                preparationOffset: 0,
+                statusPreparationId: null,
+                selectedPreparation: null,
+                preparationStatus: null,
+                canCaptureOffline: false,
+                mayComplete: false,
+                hasUnresolvedScans: false,
+                scanRecords: const [],
+                busy: false,
+                onEnterOffline: () {},
+                onExitOffline: () {},
+                onSelectOfflineCheckpoint: (_) {},
+                onStartOfflineCapture: () {},
+                onSelectSyncPreparation: (_) {},
+                onSyncOffline: () {},
+                onReloadLocalEvidence: () {},
+                onSelectStatusPreparation: (_) {},
+                onPagePreparations: (_) {},
+                onCheckPreparationStatus: () {},
+                onCompleteSelectedPreparation: () {},
+                onPageOfflineRecords: (_) {},
+                onRetryOnlineScan: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Ready offline'), findsNothing);
+        expect(find.text('Scan'), findsNothing);
+        expect(find.text('Retry uploads'), findsOneWidget);
+
+        await tester.tap(find.text('Retry uploads'));
+        await tester.pumpAndSettle();
+        expect(openedAutoResume, isFalse);
+      },
+    );
+
+    test('R3-4 (Capture fence): terminal discovery fences preparations across previous assignments, rejects resume, and preserves queued evidence', () async {
+      final dir = await Directory.systemTemp.createTemp('hnu-r3-fence-');
+      addTearDown(() => dir.delete(recursive: true));
+      final store = await SecureAttendanceStore.open(
+        databasePath: path.join(dir.path, 'encrypted.db'),
+        legacyDatabasePath: path.join(dir.path, 'legacy.db'),
+        staffUserId: _staffA,
+        keyStore: _MemorySecrets(),
+      );
+      addTearDown(store.close);
+
+      final cp = OfflineCheckpoint(
+        _cpId,
+        'Morning Entry',
+        'IN',
+        DateTime.utc(2026, 12, 26, 0, 0),
+        DateTime.utc(2026, 12, 26, 2, 0),
+      );
+      final scope = V2Scope(
+        eventId: _eventId,
+        assignmentId: _assignId,
+        organizationId: _orgId,
+        checkpoints: [cp],
+      );
+      final obs = V2Observation(
+        elapsedMs: 1000,
+        boot: 'boot-1',
+        wallAt: '2026-12-25T23:00:00Z',
+      );
+      final request = store.reserveV2Request(scope, obs);
+      final receipt = <String, dynamic>{
+        'policy_version': 2,
+        'preparation_id': _prepId,
+        'request_id': request.id,
+        'event_id': _eventId,
+        'organization_id': _orgId,
+        'assignment_id': _assignId,
+        'staff_user_id': _staffA,
+        'event_title': 'CCS General Assembly 2026',
+        'prepared_event_state': 'OPEN',
+        'event_starts_at': '2026-12-26T00:00:00Z',
+        'event_ends_at': '2026-12-26T09:00:00Z',
+        'issued_at': '2026-12-25T23:00:00Z',
+        'assignment_assigned_at': '2026-12-25T20:00:00Z',
+        'roster_frozen_at': '2026-12-25T21:00:00Z',
+        'replayed': false,
+        'checkpoints': [cp.toJson()],
+      };
+      final prep = V2Preparation.parse(receipt, scope, _staffA, request.id);
+      store.saveV2Preparation(request, prep, V2Anchor(obs, obs, 'original'));
+      store.createV2Claim(
+        preparationId: _prepId,
+        checkpointId: _cpId,
+        studentId: closedAlpha ? '2024-00111' : '00000123456',
+        qr: obs,
+        confirmation: obs,
+      );
+
+      final controller = OfflineV2Controller(
+        store: store,
+        currentStaffId: () => _staffA,
+        accountEpoch: () => 1,
+        liveSession: () async =>
+            const StaffScanSession(staffUserId: _staffA, accessToken: 'token'),
+        foreground: () => true,
+        rpc: (_, _, _) async => throw UnimplementedError(),
+        clock: () async => obs,
+      );
+      controller.selectSaved(_prepId);
+      expect(controller.canResume, isTrue);
+
+      // Terminal SYNCING arrives on a DIFFERENT assignmentId for the SAME eventId.
+      controller.observeAssignment(
+        eventWithState('SYNCING', assignmentId: previousAssignId),
+      );
+
+      // Capture is permanently fenced, resume is rejected, queued evidence is preserved.
+      expect(store.readV2Preparation(_prepId).canCapture, isFalse);
+      expect(controller.canResume, isFalse);
+      expect(() => controller.resume(), throwsStateError);
+      expect(store.v2Counts(_prepId).queued, 1);
+    });
   });
 }
 

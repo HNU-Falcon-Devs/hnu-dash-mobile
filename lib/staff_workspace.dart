@@ -449,18 +449,17 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   bool get _showOfflineStrip =>
       _offlineMode || (_refreshFailedOffline && _hasSameSessionContent);
 
+  Set<String> get _terminalV2EventIds => {
+    for (final e in _v2Events)
+      if (e.terminal) e.eventId,
+  };
+
   bool get _hasOfflineReadyEvent {
     if (_offlineMode) return true;
-    final closedKeys = {
-      for (final e in _v2Events)
-        if (e.terminal) '${e.eventId}|${e.assignmentId}',
-    };
+    final closedEvents = _terminalV2EventIds;
     return _v2Preparations.any(
       (p) =>
-          p.saved.canCapture &&
-          !closedKeys.contains(
-            '${p.saved.scope.eventId}|${p.saved.scope.assignmentId}',
-          ),
+          p.saved.canCapture && !closedEvents.contains(p.saved.scope.eventId),
     );
   }
 
@@ -755,6 +754,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       final preparations =
           offline?.preparations(offset: _preparationOffset) ?? [];
       final preparation = offline?.activePreparation;
+      if (_v2Events.isNotEmpty && gateway is SupabaseStaffScanGateway) {
+        gateway.observeV2Discovery(_v2Events);
+      }
       final v2Preps = gateway is SupabaseStaffScanGateway
           ? gateway.readV2Preparations()
           : const <V2PreparationSummary>[];
@@ -816,6 +818,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       final preparations =
           offline?.preparations(offset: _preparationOffset) ?? [];
       final preparation = offline?.activePreparation;
+      if (_v2Events.isNotEmpty && gateway is SupabaseStaffScanGateway) {
+        gateway.observeV2Discovery(_v2Events);
+      }
       final v2Preps = gateway is SupabaseStaffScanGateway
           ? gateway.readV2Preparations()
           : const <V2PreparationSummary>[];
@@ -1142,8 +1147,21 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       );
       final events = await discovery.list(current);
       if (!current()) return;
+      final scanGateway = widget.scanGateway;
+      List<V2PreparationSummary>? fencedPreps;
+      if (_scanStoreReady && scanGateway is SupabaseStaffScanGateway) {
+        try {
+          scanGateway.observeV2Discovery(events);
+          fencedPreps = scanGateway.readV2Preparations();
+        } catch (_) {
+          // Non-fatal: UI still enforces event-wide terminal closure from _v2Events.
+        }
+      }
       setState(() {
         _v2Events = events;
+        if (fencedPreps != null) {
+          _v2Preparations = fencedPreps;
+        }
         _v2LoadedOnce = true;
         _refreshFailedOffline = false;
         _lastUpdated = DateTime.now().toUtc();
@@ -2072,6 +2090,14 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           rpc: (name, parameters, token) =>
               pinnedV2DiscoveryRpc(gateway.client, name, parameters, token),
         );
+        final effectiveAutoResume =
+            autoResumeCapture &&
+            (initialPreparationId == null ||
+                !_v2Preparations.any(
+                  (p) =>
+                      p.saved.preparation.id == initialPreparationId &&
+                      _terminalV2EventIds.contains(p.saved.scope.eventId),
+                ));
         uncertainExit =
             await Navigator.of(context).push<bool>(
               MaterialPageRoute(
@@ -2083,7 +2109,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                   initialEvent: initialEvent,
                   initialPreparationId: initialPreparationId,
                   initialOrganizationNames: _mergedOrganizationNames,
-                  autoResumeCapture: autoResumeCapture,
+                  autoResumeCapture: effectiveAutoResume,
                   focusedMode: focusedMode,
                 ),
               ),
@@ -2588,6 +2614,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           scanMessage: _scanMessage,
           supportsV2: _supportsV2,
           v2Preparations: _v2Preparations,
+          terminalEventIds: _terminalV2EventIds,
           installationUnresolved: _installationUnresolved,
           organizationNames: _mergedOrganizationNames,
           onOpenV2Preparation: (prep, {bool autoResume = false}) =>

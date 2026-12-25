@@ -88,15 +88,22 @@ class DashHomeView extends StatelessWidget {
     return null;
   }
 
+  Set<String> get _terminalEventIds => {
+    for (final e in v2Events)
+      if (e.terminal) e.eventId,
+  };
+
   List<_UpcomingItem> _buildUpcomingItems() {
     final items = <_UpcomingItem>[];
     final discoveredKeys = <String>{};
+    final terminalEvents = _terminalEventIds;
 
     for (final event in v2Events) {
       discoveredKeys.add('${event.eventId}|${event.assignmentId}');
       if (event.state == 'FINALIZED') continue;
       final prep = _findPrep(event);
-      final readyLocal = prep != null && prep.saved.canCapture;
+      final readyLocal =
+          !event.terminal && prep != null && prep.saved.canCapture;
       final queued = prep?.counts.queued ?? 0;
       final attempted = prep?.counts.attempted ?? 0;
       final status = readyLocal
@@ -128,7 +135,10 @@ class DashHomeView extends StatelessWidget {
       final key =
           '${prep.saved.scope.eventId}|${prep.saved.scope.assignmentId}';
       if (discoveredKeys.contains(key)) continue;
-      if (!prep.saved.canCapture && prep.counts.unresolved == 0) continue;
+      final canCapture =
+          prep.saved.canCapture &&
+          !terminalEvents.contains(prep.saved.scope.eventId);
+      if (!canCapture && prep.counts.unresolved == 0) continue;
       final title = prep.saved.preparation.receipt['event_title'] as String;
       items.add(
         _UpcomingItem(
@@ -137,14 +147,12 @@ class DashHomeView extends StatelessWidget {
             prep.saved.scope.organizationId,
             organizationNames,
           ),
-          subtitle: prep.saved.canCapture
+          subtitle: canCapture
               ? 'Ready offline${prep.counts.queued > 0 ? ' · ${prep.counts.queued} saved' : ''}'
               : '${prep.counts.unresolved} waiting to upload',
           schedule: 'Saved on this device',
-          status: prep.saved.canCapture
-              ? DashStatus.success
-              : DashStatus.warning,
-          isLive: prep.saved.canCapture,
+          status: canCapture ? DashStatus.success : DashStatus.warning,
+          isLive: canCapture,
           needsPrep: false,
           onTap: () => onOpenV2Preparation(prep),
         ),
@@ -184,7 +192,7 @@ class DashHomeView extends StatelessWidget {
       if (e.organizationId != orgId || e.state == 'FINALIZED') continue;
       seenEventIds.add(e.eventId);
       final prep = _findPrep(e);
-      final ready = prep != null && prep.saved.canCapture;
+      final ready = !e.terminal && prep != null && prep.saved.canCapture;
       lines.add(
         _OrgPreviewLine(
           title: e.title,

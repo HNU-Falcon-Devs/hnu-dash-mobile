@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'development_scan_policy.dart';
+import 'entry_v2.dart';
 import 'offline_capture.dart';
 import 'offline_completion.dart';
 import 'offline_roster_metadata.dart';
@@ -327,6 +328,40 @@ class SupabaseStaffScanGateway
           counts: store.v2Counts(saved.preparation.id),
         ),
     ];
+  }
+
+  /// Applies the existing capture fence to saved Policy-2 preparations when
+  /// event discovery observes terminal or contradictory status. Preserves all
+  /// queued/attempted/submitted/blocked evidence and upload recovery.
+  void observeV2Discovery(List<V2AssignedEvent> events) {
+    final store = _store;
+    final staff = _staffUserId;
+    if (events.isEmpty ||
+        store == null ||
+        staff == null ||
+        _currentStaffId() != staff) {
+      return;
+    }
+    final savedList = store.savedV2Preparations();
+    if (savedList.isEmpty) return;
+    for (final event in events) {
+      for (final saved in savedList) {
+        final scope = saved.scope;
+        if (scope.eventId != event.eventId) continue;
+        final id = saved.preparation.id;
+        if (event.terminal) {
+          store.stopV2Capture(id);
+          continue;
+        }
+        if (scope.assignmentId != event.assignmentId) continue;
+        if (scope.organizationId != event.organizationId ||
+            !event.preparationExists) {
+          store.stopV2Capture(id);
+        } else {
+          store.recordV2DiscoveryState(id, event.state);
+        }
+      }
+    }
   }
 
   /// Read-only installation-wide unresolved count (development guard).

@@ -165,6 +165,13 @@ class DashEventsTab extends StatelessWidget {
       return true;
     }).toList();
 
+    // Event-wide terminal state closes capture for every saved preparation of
+    // that event, including preparations retained from previous assignments.
+    final terminalEventIds = {
+      for (final e in v2Events)
+        if (e.terminal) e.eventId,
+    };
+
     // Local preparations not matched in currently visible discovered events
     // (critical when offline or when discovery fails/lags).
     final discoveredKeys = {
@@ -177,7 +184,10 @@ class DashEventsTab extends StatelessWidget {
           p.saved.scope.organizationId != selectedOrganizationId) {
         return false;
       }
-      return p.saved.canCapture || p.counts.unresolved > 0;
+      final canCapture =
+          p.saved.canCapture &&
+          !terminalEventIds.contains(p.saved.scope.eventId);
+      return canCapture || p.counts.unresolved > 0;
     }).toList();
 
     final showInitialV2Skeleton =
@@ -289,7 +299,11 @@ class DashEventsTab extends StatelessWidget {
               icon: Icons.wifi_off_rounded,
               title: 'You\'re offline',
               message:
-                  standaloneLocalPreps.any((p) => p.saved.canCapture) ||
+                  standaloneLocalPreps.any(
+                        (p) =>
+                            p.saved.canCapture &&
+                            !terminalEventIds.contains(p.saved.scope.eventId),
+                      ) ||
                       filteredV2.any(
                         (e) =>
                             !e.terminal &&
@@ -310,12 +324,28 @@ class DashEventsTab extends StatelessWidget {
 
           // Saved local preparations available independently of discovery.
           if (supportsV2 && standaloneLocalPreps.isNotEmpty) ...[
-            const DashSectionHeader(title: 'Ready offline on this device'),
+            DashSectionHeader(
+              title:
+                  standaloneLocalPreps.any(
+                    (p) =>
+                        p.saved.canCapture &&
+                        !terminalEventIds.contains(p.saved.scope.eventId),
+                  )
+                  ? 'Ready offline on this device'
+                  : 'Saved on this device',
+            ),
             const SizedBox(height: DashSpace.sm),
             for (final prep in standaloneLocalPreps)
               Padding(
                 padding: const EdgeInsets.only(bottom: DashSpace.md),
-                child: _buildLocalPrepCard(context, prep, canInteractV2),
+                child: _buildLocalPrepCard(
+                  context,
+                  prep,
+                  canInteractV2,
+                  terminalClosed: terminalEventIds.contains(
+                    prep.saved.scope.eventId,
+                  ),
+                ),
               ),
           ],
 
@@ -506,8 +536,9 @@ class DashEventsTab extends StatelessWidget {
   Widget _buildLocalPrepCard(
     BuildContext context,
     V2PreparationSummary prep,
-    bool enabled,
-  ) {
+    bool enabled, {
+    bool terminalClosed = false,
+  }) {
     final title = prep.saved.preparation.receipt['event_title'] as String;
     final orgName = organizationLabel(
       prep.saved.scope.organizationId,
@@ -515,7 +546,7 @@ class DashEventsTab extends StatelessWidget {
     );
     final queued = prep.counts.queued;
     final blocked = prep.counts.blocked;
-    final canScan = prep.saved.canCapture;
+    final canScan = prep.saved.canCapture && !terminalClosed;
 
     return DashEventCard(
       title: title,
