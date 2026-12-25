@@ -231,6 +231,8 @@ class StaffWorkspace extends StatefulWidget {
     required this.gateway,
     this.scanGateway,
     this.scannerPageBuilder,
+    this.scannerSurfaceBuilder,
+    this.openCameraSettings,
     this.onSessionChanged,
     this.appearance = ThemeMode.system,
     this.appearanceBusy = false,
@@ -241,6 +243,8 @@ class StaffWorkspace extends StatefulWidget {
   final StaffGateway gateway;
   final StaffScanGateway? scanGateway;
   final Widget Function()? scannerPageBuilder;
+  final ScannerSurfaceBuilder? scannerSurfaceBuilder;
+  final Future<bool> Function()? openCameraSettings;
   final ValueChanged<bool>? onSessionChanged;
   final ThemeMode appearance;
   final bool appearanceBusy;
@@ -445,8 +449,20 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   bool get _showOfflineStrip =>
       _offlineMode || (_refreshFailedOffline && _hasSameSessionContent);
 
-  bool get _hasOfflineReadyEvent =>
-      _offlineMode || _v2Preparations.any((p) => p.saved.canCapture);
+  bool get _hasOfflineReadyEvent {
+    if (_offlineMode) return true;
+    final closedKeys = {
+      for (final e in _v2Events)
+        if (e.terminal) '${e.eventId}|${e.assignmentId}',
+    };
+    return _v2Preparations.any(
+      (p) =>
+          p.saved.canCapture &&
+          !closedKeys.contains(
+            '${p.saved.scope.eventId}|${p.saved.scope.assignmentId}',
+          ),
+    );
+  }
 
   @override
   void initState() {
@@ -578,8 +594,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _identityUnavailable = true;
       _v2Loading = false;
     });
-    _syncEpoch++;
     if (!_scannerAwaitingSettings) {
+      _syncEpoch++;
       _exitOffline();
     }
     setState(() => _preparationStatus = null);
@@ -719,6 +735,11 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       if (!_validScan(version, id)) return;
       await gateway.openForAccount(id);
       if (!_validScan(version, id)) return;
+      final records = await gateway.readRecent();
+      final unresolved = await gateway.hasUnresolvedRecords();
+      if (!_validScan(version, id)) return;
+      // Flush any organization names buffered while opening or reading initial
+      // records; no await occurs between this flush and _scanStoreReady = true.
       if (_pendingOrganizationNames.isNotEmpty &&
           gateway is OrganizationNameCacheGateway) {
         final pending = Map<String, String>.from(_pendingOrganizationNames);
@@ -727,9 +748,6 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           pending,
         );
       }
-      final records = await gateway.readRecent();
-      final unresolved = await gateway.hasUnresolvedRecords();
-      if (!_validScan(version, id)) return;
       final offline = _offlineGateway;
       final counts = offline?.offlineCounts();
       final offlineRecords = offline?.recentOffline();
@@ -1653,6 +1671,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         builder: (_) =>
             widget.scannerPageBuilder?.call() ??
             StudentQrScannerPage(
+              scannerBuilder: widget.scannerSurfaceBuilder,
+              openSettings:
+                  widget.openCameraSettings ??
+                  StudentQrScannerPage.defaultOpenSettings,
               contextTitle: preparation.title,
               contextSubtitle:
                   '${checkpoint.label} (${checkpoint.direction}) · Offline',

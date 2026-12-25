@@ -5,7 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hnu_dash_mobile/account_identity.dart';
 import 'package:hnu_dash_mobile/dash_theme.dart';
+import 'package:hnu_dash_mobile/development_scan_policy.dart';
+import 'package:hnu_dash_mobile/entry_v2.dart';
 import 'package:hnu_dash_mobile/offline_capture.dart';
+import 'package:hnu_dash_mobile/offline_completion.dart';
 import 'package:hnu_dash_mobile/offline_v2.dart';
 import 'package:hnu_dash_mobile/organization_reads.dart';
 import 'package:hnu_dash_mobile/scan_ingestion.dart';
@@ -792,6 +795,275 @@ void main() {
       },
     );
   });
+
+  group('WP-R1-06-R2 Codex blocking finding regressions', () {
+    testWidgets(
+      'R1: org names arriving between openForAccount and readRecent flush when ready and never leak across account switches',
+      (tester) async {
+        final authChanges = StreamController<String?>.broadcast();
+        addTearDown(authChanges.close);
+        final identityGateA = Completer<void>();
+        final readRecentGateA = Completer<void>();
+        final readRecentGateB = Completer<void>();
+        final savedByAccount = <String, Map<String, String>>{};
+
+        final gateway = _RaceIdentityGateway(
+          initialAccount: _staffA,
+          authStream: authChanges.stream,
+          identities: {
+            _staffA: AccountIdentity.parse({
+              'user_id': _staffA,
+              'verified_email': 'staffa@hnu.edu.ph',
+              'student': null,
+              'organization_roles': [
+                {'organization_id': _orgId, 'role': 'staff'},
+              ],
+              'platform_admin': false,
+            }, _staffA),
+            _staffB: AccountIdentity.parse({
+              'user_id': _staffB,
+              'verified_email': 'staffb@hnu.edu.ph',
+              'student': null,
+              'organization_roles': const [],
+              'platform_admin': false,
+            }, _staffB),
+          },
+          orgNamesByAccount: {
+            _staffA: const {_orgId: 'College of Computer Studies'},
+            _staffB: const {},
+          },
+          identityGates: {_staffA: identityGateA},
+        );
+        final scanGateway = _DelayedOrgCacheScanGateway(
+          openGates: const {},
+          readRecentGates: {_staffA: readRecentGateA, _staffB: readRecentGateB},
+          savedByAccount: savedByAccount,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.light),
+            home: StaffWorkspace(gateway: gateway, scanGateway: scanGateway),
+          ),
+        );
+        // openForAccount completes immediately, but readRecent is still pending.
+        await tester.pump();
+        await tester.pump();
+        expect(savedByAccount[_staffA], isNull);
+
+        // Now identity resolves DURING the openForAccount -> readRecent gap.
+        identityGateA.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(savedByAccount[_staffA], isNull);
+
+        // When readRecent finishes, buffered names flush immediately to Staff A.
+        readRecentGateA.complete();
+        await tester.pumpAndSettle();
+        expect(savedByAccount[_staffA], {
+          _orgId: 'College of Computer Studies',
+        });
+
+        // Switch to Staff B while readRecent is pending: Staff A's names never leak.
+        gateway.currentAccount = _staffB;
+        authChanges.add(_staffB);
+        await tester.pump();
+        readRecentGateB.complete();
+        await tester.pumpAndSettle();
+        expect(savedByAccount[_staffB], isNull);
+      },
+    );
+
+    testWidgets(
+      'R2: offline capture survives Android Settings excursion (paused->resumed) and saves QR, while ordinary paused still exits offline mode',
+      (tester) async {
+        final qr = closedAlpha ? '2024-00111' : '00000123456';
+        final cp = OfflineCheckpoint(
+          _cpId,
+          'Morning Entry',
+          'IN',
+          DateTime.utc(2026, 12, 26, 0, 0),
+          DateTime.utc(2026, 12, 26, 2, 0),
+        );
+        final prep = OfflinePreparation.parse(
+          {
+            'preparation_id': _prepId,
+            'request_id': _reqId,
+            'event_id': _eventId,
+            'assignment_id': _assignId,
+            'staff_user_id': _staffA,
+            'event_title': 'CCS General Assembly 2026',
+            'event_starts_at': '2026-12-26T00:00:00Z',
+            'event_ends_at': '2026-12-26T09:00:00Z',
+            'issued_at': '2026-12-25T23:00:00Z',
+            'expires_at': '2026-12-26T02:00:00Z',
+            'upload_cutoff': '2026-12-27T02:00:00Z',
+            'replayed': false,
+            'checkpoints': [cp.toJson()],
+          },
+          eventId: _eventId,
+          assignmentId: _assignId,
+          staffId: _staffA,
+          requestId: _reqId,
+        );
+        final gateway = _SimpleStaffGateway(_staffA);
+        final scanGateway = _SettingsRecoveryOfflineGateway(prep);
+        late ValueChanged<String?> emitQr;
+        late ValueChanged<ScannerProblem> emitProblem;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.light),
+            home: StaffWorkspace(
+              gateway: gateway,
+              scanGateway: scanGateway,
+              openCameraSettings: () async => true,
+              scannerSurfaceBuilder: (_, onValue, onProblem) {
+                emitQr = onValue;
+                emitProblem = onProblem;
+                return const ColoredBox(color: Colors.black);
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Navigate to Uploads -> Start offline scanning -> select checkpoint -> open scanner.
+        await tester.tap(find.byKey(const Key('open-drawer-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('drawer-sync')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Start offline scanning'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Morning Entry'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.text(
+            closedAlpha ? 'Scan HNU ID offline' : 'Scan test ID offline',
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        // Simulate camera permission denied -> tap Open settings -> Android paused -> resumed.
+        emitProblem(ScannerProblem.permissionDenied);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('Open settings'), findsOneWidget);
+        await tester.tap(find.text('Open settings'));
+        await tester.pump();
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        // Camera restarted and _syncEpoch stayed valid -> QR scan proceeds to confirmation & saves!
+        emitQr(qr);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('Confirm offline scan'), findsOneWidget);
+        await tester.tap(find.text('Save scan'));
+        await tester.pumpAndSettle();
+        expect(scanGateway.capturedStudentIds, [qr]);
+
+        // Ordinary backgrounding (paused without tapping Open settings) still exits offline mode.
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Start offline scanning'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'R3: finalized event with older local preparation is not advertised as ready for offline scanning, while OPEN event is',
+      (tester) async {
+        final prep = _samplePrep();
+
+        V2AssignedEvent eventWithState(String state) => V2AssignedEvent.parse({
+          'event_id': _eventId,
+          'organization_id': _orgId,
+          'assignment_id': _assignId,
+          'staff_user_id': _staffA,
+          'title': 'CCS General Assembly 2026',
+          'starts_at': '2026-12-26T00:00:00Z',
+          'ends_at': '2026-12-26T09:00:00Z',
+          'state': state,
+          'roster_frozen_at': '2026-12-25T21:00:00Z',
+          'opened_at': '2026-12-25T22:00:00Z',
+          'can_prepare': false,
+          'preparation_exists': true,
+        }, _staffA);
+
+        Future<void> pumpEvents(String state) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: dashTheme(Brightness.light),
+              home: Scaffold(
+                body: DashEventsTab(
+                  supportsV2: true,
+                  v2Events: [eventWithState(state)],
+                  v2Preparations: [prep],
+                  v2Loading: false,
+                  v2LoadedOnce: true,
+                  v2Error: 'Offline',
+                  legacyEvents: const [],
+                  legacyBusy: false,
+                  legacyLoadedOnce: true,
+                  legacyError: null,
+                  organizationNames: const {
+                    _orgId: 'College of Computer Studies',
+                  },
+                  selectedOrganizationId: null,
+                  onSelectOrganization: (_) {},
+                  lastUpdated: null,
+                  hasBlockingOnlinePending: false,
+                  scanStoreReady: true,
+                  scanStoreError: null,
+                  scanBusy: false,
+                  scanMessage: null,
+                  onRefresh: () async {},
+                  onGoToSync: () {},
+                  onOpenV2Event: (_) {},
+                  onOpenV2Preparation: (_, {autoResume = false}) {},
+                  onOpenLegacyEvent: (_) {},
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        // Terminal FINALIZED event must NOT claim offline scanning is available.
+        await pumpEvents('FINALIZED');
+        expect(
+          find.textContaining('Events already saved for offline scanning'),
+          findsNothing,
+        );
+        expect(
+          find.textContaining('Connect to the internet and try again'),
+          findsOneWidget,
+        );
+
+        // Non-terminal OPEN event with saved preparation DOES advertise offline scanning.
+        await pumpEvents('OPEN');
+        expect(
+          find.textContaining('Events already saved for offline scanning'),
+          findsOneWidget,
+        );
+      },
+    );
+  });
 }
 
 class _RaceIdentityGateway implements StaffGateway, AccountIdentityGateway {
@@ -800,12 +1072,14 @@ class _RaceIdentityGateway implements StaffGateway, AccountIdentityGateway {
     required this.authStream,
     required this.identities,
     required this.orgNamesByAccount,
+    this.identityGates = const {},
   }) : currentAccount = initialAccount;
 
   String? currentAccount;
   final Stream<String?> authStream;
   final Map<String, AccountIdentity> identities;
   final Map<String, Map<String, String>> orgNamesByAccount;
+  final Map<String, Completer<void>> identityGates;
 
   @override
   String? get account => currentAccount;
@@ -825,6 +1099,7 @@ class _RaceIdentityGateway implements StaffGateway, AccountIdentityGateway {
     String owner,
     bool Function() current,
   ) async {
+    await identityGates[owner]?.future;
     final base = identities[owner]!;
     return _FakeAccountIdentity(base, orgNamesByAccount[owner] ?? const {});
   }
@@ -851,9 +1126,11 @@ class _DelayedOrgCacheScanGateway
   _DelayedOrgCacheScanGateway({
     required this.openGates,
     required this.savedByAccount,
+    this.readRecentGates = const {},
   });
 
   final Map<String, Completer<void>> openGates;
+  final Map<String, Completer<void>> readRecentGates;
   final Map<String, Map<String, String>> savedByAccount;
   String? _openAccount;
 
@@ -869,7 +1146,13 @@ class _DelayedOrgCacheScanGateway
   }
 
   @override
-  Future<List<ScanRecord>> readRecent() async => const [];
+  Future<List<ScanRecord>> readRecent() async {
+    final id = _openAccount;
+    if (id != null) {
+      await readRecentGates[id]?.future;
+    }
+    return const [];
+  }
 
   @override
   Future<bool> hasUnresolvedRecords() async => false;
@@ -897,4 +1180,125 @@ class _DelayedOrgCacheScanGateway
     if (id == null) return;
     savedByAccount[id] = {...?savedByAccount[id], ...names};
   }
+}
+
+class _SimpleStaffGateway implements StaffGateway {
+  _SimpleStaffGateway(this.account);
+
+  @override
+  final String? account;
+  @override
+  Stream<String?> get authChanges => const Stream.empty();
+  @override
+  Future<void> signIn() async {}
+  @override
+  Future<void> signOut() async {}
+  @override
+  Future<List<StaffEvent>> events() async => const [];
+  @override
+  Future<List<Checkpoint>> checkpoints(String eventId) async => const [];
+}
+
+class _SettingsRecoveryOfflineGateway
+    implements StaffScanGateway, OfflineScanGateway {
+  _SettingsRecoveryOfflineGateway(this.preparation);
+
+  final OfflinePreparation preparation;
+  final capturedStudentIds = <String>[];
+  bool _captureReady = false;
+
+  @override
+  Future<void> openForAccount(String staffUserId) async {}
+  @override
+  Future<void> close() async {}
+  @override
+  Future<List<ScanRecord>> readRecent() async => const [];
+  @override
+  Future<bool> hasUnresolvedRecords() async => false;
+  @override
+  Future<ScanAttemptResult> capture({
+    required String eventId,
+    required String checkpointId,
+    required String studentId,
+  }) => throw UnimplementedError();
+  @override
+  Future<ScanAttemptResult> retry(String scanId) => throw UnimplementedError();
+
+  @override
+  OfflinePreparation? get activePreparation => preparation;
+  @override
+  void invalidateOffline() => _captureReady = false;
+  @override
+  void suspendOffline() => _captureReady = false;
+  @override
+  Future<bool> resumeOffline(
+    String preparationId,
+    bool Function() shouldContinue,
+  ) async {
+    _captureReady = true;
+    return true;
+  }
+
+  @override
+  bool canCaptureOffline(String preparationId, String checkpointId) =>
+      _captureReady && preparationId == preparation.id;
+
+  @override
+  OfflineClaim captureOffline({
+    required String preparationId,
+    required String checkpointId,
+    required String studentId,
+  }) {
+    capturedStudentIds.add(studentId);
+    return OfflineClaim(
+      id: '88888888-0000-4000-8000-000000000099',
+      preparationId: preparationId,
+      eventId: preparation.eventId,
+      checkpointId: checkpointId,
+      studentId: studentId,
+      staffId: preparation.staffId,
+      claimedAt: DateTime.utc(2026, 12, 26, 1, 0),
+      status: OfflineClaimStatus.queued,
+      receivedAt: null,
+      replayed: null,
+    );
+  }
+
+  @override
+  Future<String> prepareOffline({
+    required String eventId,
+    required String assignmentId,
+    required String title,
+    required DateTime starts,
+    required DateTime ends,
+    required DateTime cutoff,
+    required List<OfflineCheckpoint> checkpoints,
+  }) async => '';
+
+  @override
+  OfflineQueueCounts offlineCounts() =>
+      OfflineQueueCounts(capturedStudentIds.length, 0, 0);
+  @override
+  List<OfflineSyncGroup> offlineSyncGroups() => const [];
+  @override
+  List<OfflineClaim> recentOffline({int offset = 0}) => const [];
+  @override
+  List<OfflinePreparationSummary> preparations({int offset = 0}) => const [];
+  @override
+  Future<OfflinePreparationStatus> preparationStatus(
+    String preparationId,
+    bool Function() shouldContinue,
+  ) => throw UnimplementedError();
+  @override
+  Future<String> completePreparation(
+    String preparationId,
+    int count,
+    bool Function() shouldContinue,
+  ) async => '';
+  @override
+  Future<String> syncOffline(
+    void Function(OfflineQueueCounts) onProgress, {
+    required String preparationId,
+    required bool Function() shouldContinue,
+  }) async => '';
 }

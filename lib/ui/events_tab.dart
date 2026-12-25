@@ -291,7 +291,9 @@ class DashEventsTab extends StatelessWidget {
               message:
                   standaloneLocalPreps.any((p) => p.saved.canCapture) ||
                       filteredV2.any(
-                        (e) => _findPrep(e)?.saved.canCapture == true,
+                        (e) =>
+                            !e.terminal &&
+                            _findPrep(e)?.saved.canCapture == true,
                       )
                   ? 'Couldn\'t refresh your events. Events already saved for '
                         'offline scanning are still available.'

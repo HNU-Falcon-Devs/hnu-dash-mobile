@@ -144,13 +144,15 @@ class StudentQrScannerPage extends StatefulWidget {
   const StudentQrScannerPage({
     super.key,
     this.scannerBuilder,
-    this.openSettings = openAppSettings,
+    this.openSettings = defaultOpenSettings,
     this.onObservation,
     this.session,
     this.contextTitle,
     this.contextSubtitle,
     this.onAwaitingSettingsChanged,
   });
+
+  static Future<bool> defaultOpenSettings() => openAppSettings();
 
   final ScannerSurfaceBuilder? scannerBuilder;
   final Future<bool> Function() openSettings;
