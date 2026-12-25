@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'development_scan_policy.dart';
@@ -55,6 +58,131 @@ class V2PendingQr {
   final V2Warning? warning;
 }
 
+/// Account-scoped durable and in-memory capture-fence and terminal-uncertainty
+/// state shared across all controllers and workspace views for a single Staff
+/// account.
+///
+/// Explicitly distinguishes:
+/// - [confirmedTerminalEvents]: events where Backend authoritatively reported
+///   `SYNCING` or `FINALIZED`.
+/// - [uncertainEvents] / [accountUncertain]: unresolved write-ahead or storage
+///   uncertainty that fails offline capture closed until authoritative
+///   reconciliation succeeds (never permanently locks an event on transient
+///   network or storage errors).
+/// - [fencedPreparations]: preparation-specific authorization or contradiction
+///   fences (e.g. `42501`, `55000`, revoked assignment) scoped strictly to the
+///   exact preparation ID so distinct valid replacement assignments for the
+///   same event remain permitted.
+class V2CaptureFenceState {
+  V2CaptureFenceState(this.owner);
+
+  static const int schemaVersion = 1;
+  static const String keyPrefix = 'hnu_dash_v2_fence_uncertainty_v1_';
+
+  static String storageKeyFor(String staffUserId) => '$keyPrefix$staffUserId';
+
+  final String owner;
+  final Set<String> confirmedTerminalEvents = <String>{};
+  final Set<String> uncertainEvents = <String>{};
+  final Set<String> fencedPreparations = <String>{};
+  bool accountUncertain = false;
+
+  bool get isEmpty =>
+      !accountUncertain &&
+      confirmedTerminalEvents.isEmpty &&
+      uncertainEvents.isEmpty &&
+      fencedPreparations.isEmpty;
+
+  bool get hasUnresolvedUncertainty =>
+      accountUncertain || uncertainEvents.isNotEmpty;
+
+  bool isEventConfirmedTerminal(String eventId) =>
+      confirmedTerminalEvents.contains(eventId);
+
+  bool isEventUncertain(String eventId) =>
+      accountUncertain || uncertainEvents.contains(eventId);
+
+  bool isPreparationFenced(String preparationId) =>
+      fencedPreparations.contains(preparationId);
+
+  bool isCaptureBlocked({
+    required String eventId,
+    required String preparationId,
+  }) =>
+      accountUncertain ||
+      confirmedTerminalEvents.contains(eventId) ||
+      uncertainEvents.contains(eventId) ||
+      fencedPreparations.contains(preparationId);
+
+  String toJson() => jsonEncode({
+    'v': schemaVersion,
+    'owner': owner,
+    'terminal_events': confirmedTerminalEvents.toList()..sort(),
+    'uncertain_events': uncertainEvents.toList()..sort(),
+    'fenced_preps': fencedPreparations.toList()..sort(),
+    'account_uncertain': accountUncertain,
+  });
+
+  static V2CaptureFenceState fromJson(String owner, String raw) {
+    final state = V2CaptureFenceState(owner);
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic> ||
+          decoded['v'] != schemaVersion ||
+          decoded['owner'] != owner) {
+        state.accountUncertain = true;
+        return state;
+      }
+      final terminal = decoded['terminal_events'];
+      final uncertain = decoded['uncertain_events'];
+      final preps = decoded['fenced_preps'];
+      final acctUncertain = decoded['account_uncertain'];
+      if (terminal is! List ||
+          uncertain is! List ||
+          preps is! List ||
+          acctUncertain is! bool) {
+        state.accountUncertain = true;
+        return state;
+      }
+      for (final id in terminal) {
+        if (id is! String || id.isEmpty) {
+          state.accountUncertain = true;
+          return state;
+        }
+        state.confirmedTerminalEvents.add(id);
+      }
+      for (final id in uncertain) {
+        if (id is! String || id.isEmpty) {
+          state.accountUncertain = true;
+          return state;
+        }
+        state.uncertainEvents.add(id);
+      }
+      for (final id in preps) {
+        if (id is! String || id.isEmpty) {
+          state.accountUncertain = true;
+          return state;
+        }
+        state.fencedPreparations.add(id);
+      }
+      state.accountUncertain = acctUncertain;
+      return state;
+    } catch (_) {
+      state.accountUncertain = true;
+      return state;
+    }
+  }
+}
+
+/// Callback interface owned by the account-bound gateway for persisting
+/// [V2CaptureFenceState] durably across restarts and coordinating write-ahead
+/// uncertainty markers.
+abstract interface class V2FencePersistence {
+  Future<Set<String>> beginReconciliation(Iterable<String> eventIds);
+  Future<void> rollbackReconciliation(Set<String> newlyAddedEventIds);
+  Future<bool> persist();
+}
+
 /// Owner-bound policy-2 capture and synchronization. Runtime entry uses
 /// validated registered discovery; existing synthetic fixtures remain tests.
 /// Account epoch must change on sign-out/switch, including A -> B -> A.
@@ -69,17 +197,24 @@ class OfflineV2Controller {
     RosterMetadataRpc? rosterRpc,
     V2Clock clock = observeAndroidClock,
     Iterable<String> initialTerminalEvents = const {},
-  }) => OfflineV2Controller._(
-    store,
-    currentStaffId,
-    accountEpoch,
-    liveSession,
-    foreground,
-    rpc,
-    rosterRpc,
-    clock,
-    Set<String>.from(initialTerminalEvents),
-  );
+    V2CaptureFenceState? fenceState,
+    V2FencePersistence? fencePersistence,
+  }) {
+    final shared = fenceState ?? V2CaptureFenceState(store.staffUserId);
+    shared.confirmedTerminalEvents.addAll(initialTerminalEvents);
+    return OfflineV2Controller._(
+      store,
+      currentStaffId,
+      accountEpoch,
+      liveSession,
+      foreground,
+      rpc,
+      rosterRpc,
+      clock,
+      shared,
+      fencePersistence,
+    );
+  }
 
   OfflineV2Controller._(
     this._store,
@@ -90,7 +225,8 @@ class OfflineV2Controller {
     this._rpc,
     this._rosterRpc,
     this._clock,
-    this._fencedTerminalEvents,
+    this._fenceState,
+    this._fencePersistence,
   ) : _owner = _store.staffUserId,
       _ownerEpoch = _accountEpoch();
 
@@ -104,7 +240,8 @@ class OfflineV2Controller {
   final V2RpcCall _rpc;
   final RosterMetadataRpc? _rosterRpc;
   final V2Clock _clock;
-  final Set<String> _fencedTerminalEvents;
+  final V2CaptureFenceState _fenceState;
+  final V2FencePersistence? _fencePersistence;
 
   V2Scope? _scope;
   String? _selected;
@@ -167,10 +304,52 @@ class OfflineV2Controller {
 
   bool get canPrepare => accountAvailable && _prepareAllowed;
 
-  /// True only when both persisted preparation state AND in-memory known
-  /// terminal event fencing permit capture.
+  /// True only when persisted preparation state, shared event-level
+  /// terminal/uncertainty state, and preparation-specific fencing all permit
+  /// capture.
   bool isCapturePermitted(V2SavedPreparation saved) =>
-      saved.canCapture && !_fencedTerminalEvents.contains(saved.scope.eventId);
+      saved.canCapture &&
+      !_fenceState.isCaptureBlocked(
+        eventId: saved.scope.eventId,
+        preparationId: saved.preparation.id,
+      );
+
+  bool isEventConfirmedTerminal(String eventId) =>
+      _fenceState.isEventConfirmedTerminal(eventId);
+
+  bool isEventUncertain(String eventId) =>
+      _fenceState.isEventUncertain(eventId);
+
+  bool isPreparationFenced(String preparationId) =>
+      _fenceState.isPreparationFenced(preparationId);
+
+  /// Establishes a durable write-ahead uncertainty marker before running a
+  /// discovery network call for [eventIds]. Fails closed if marker persistence
+  /// throws.
+  Future<Set<String>> beginDiscoveryReconciliation(
+    Iterable<String> eventIds,
+  ) async {
+    _ensureOwner();
+    final persistence = _fencePersistence;
+    if (persistence == null) return const {};
+    return persistence.beginReconciliation(eventIds);
+  }
+
+  /// Rolls back only newly added write-ahead markers after a clean transport
+  /// failure that delivered no server response. Never clears pre-existing
+  /// uncertainty or confirmed terminal state.
+  Future<void> rollbackDiscoveryReconciliation(Set<String> newlyAdded) async {
+    if (!accountAvailable || newlyAdded.isEmpty) return;
+    await _fencePersistence?.rollbackReconciliation(newlyAdded);
+  }
+
+  /// Persists the current shared fence/uncertainty state durably.
+  Future<bool> persistFenceState() async {
+    if (!accountAvailable) return false;
+    final persistence = _fencePersistence;
+    if (persistence == null) return true;
+    return persistence.persist();
+  }
 
   bool get canResume {
     if (!accountAvailable) return false;
@@ -208,16 +387,20 @@ class OfflineV2Controller {
 
   /// Known closure or contradictory discovery permanently fences the original
   /// capture context. Event-wide terminal state (SYNCING/FINALIZED) records an
-  /// immediate fail-closed in-memory fence BEFORE attempting SQLCipher
-  /// persistence, so capture/resume remain blocked even if the DB write fails.
-  /// Any persistence failure is rethrown so callers never mistake it for a
-  /// durable fence. Absence from a changing list is not a status receipt.
+  /// immediate fail-closed shared fence BEFORE attempting SQLCipher
+  /// persistence, so capture/resume remain blocked across controllers even if
+  /// the DB write fails. Any persistence failure is rethrown so callers never
+  /// mistake it for a durable SQLCipher fence. Absence from a changing list is
+  /// not a status receipt.
   void observeAssignment(V2AssignedEvent event) {
     _ensureIdle();
     if (event.terminal) {
-      _fencedTerminalEvents.add(event.eventId);
+      _fenceState.confirmedTerminalEvents.add(event.eventId);
+      _fenceState.uncertainEvents.add(event.eventId);
     }
     Object? firstFailure;
+    var allTerminalPersisted = true;
+    var allNonTerminalHealthy = true;
     for (final saved in savedPreparations) {
       final scope = saved.scope;
       if (scope.eventId != event.eventId) continue;
@@ -226,7 +409,9 @@ class OfflineV2Controller {
         if (_selected == id) stop();
         try {
           _store.stopV2Capture(id);
+          _fenceState.fencedPreparations.remove(id);
         } catch (error) {
+          allTerminalPersisted = false;
           firstFailure ??= error;
         }
         continue;
@@ -234,36 +419,102 @@ class OfflineV2Controller {
       if (scope.assignmentId != event.assignmentId) continue;
       if (scope.organizationId != event.organizationId ||
           !event.preparationExists) {
+        _fenceState.fencedPreparations.add(id);
         if (_selected == id) stop();
         try {
           _store.stopV2Capture(id);
+          _fenceState.fencedPreparations.remove(id);
         } catch (error) {
+          allNonTerminalHealthy = false;
           firstFailure ??= error;
         }
       } else {
         try {
           if (!_store.recordV2DiscoveryState(id, event.state)) {
+            _fenceState.fencedPreparations.add(id);
             if (_selected == id) stop();
           }
         } catch (error) {
+          allNonTerminalHealthy = false;
           firstFailure ??= error;
         }
       }
+    }
+    if (event.terminal && allTerminalPersisted) {
+      _fenceState.uncertainEvents.remove(event.eventId);
+      if (!savedPreparations.any(
+        (s) => s.scope.eventId == event.eventId && s.canCapture,
+      )) {
+        _fenceState.confirmedTerminalEvents.remove(event.eventId);
+      }
+    } else if (!event.terminal &&
+        allNonTerminalHealthy &&
+        !_fenceState.confirmedTerminalEvents.contains(event.eventId)) {
+      _fenceState.uncertainEvents.remove(event.eventId);
+    }
+    final persistence = _fencePersistence;
+    if (persistence != null) {
+      unawaited(persistence.persist());
     }
     if (firstFailure != null) {
       Error.throwWithStackTrace(firstFailure, StackTrace.current);
     }
   }
 
+  /// Async variant of [observeAssignment] that awaits durable persistence of
+  /// shared fence/uncertainty state before returning.
+  Future<void> observeAssignmentAsync(V2AssignedEvent event) async {
+    Object? sqlFailure;
+    try {
+      observeAssignment(event);
+    } catch (error) {
+      sqlFailure = error;
+    }
+    if (accountAvailable && _fencePersistence != null) {
+      final clearedOk = await _fencePersistence.persist();
+      if (!clearedOk && !event.terminal) {
+        _fenceState.uncertainEvents.add(event.eventId);
+        _fenceState.accountUncertain = true;
+      } else if (clearedOk &&
+          !event.terminal &&
+          sqlFailure == null &&
+          _fenceState.uncertainEvents.isEmpty &&
+          _fenceState.confirmedTerminalEvents.isEmpty &&
+          _fenceState.fencedPreparations.isEmpty &&
+          _fenceState.accountUncertain) {
+        _fenceState.accountUncertain = false;
+        await _fencePersistence.persist();
+      }
+    }
+    if (sqlFailure != null) {
+      Error.throwWithStackTrace(sqlFailure, StackTrace.current);
+    }
+  }
+
   void fenceAssignment(V2AssignedEvent event) {
     _ensureIdle();
+    Object? firstFailure;
     for (final saved in savedPreparations) {
       final scope = saved.scope;
       if (scope.eventId == event.eventId &&
           scope.assignmentId == event.assignmentId) {
-        _store.stopV2Capture(saved.preparation.id);
-        if (_selected == saved.preparation.id) stop();
+        final id = saved.preparation.id;
+        _fenceState.fencedPreparations.add(id);
+        if (_selected == id) stop();
+        try {
+          _store.stopV2Capture(id);
+          _fenceState.fencedPreparations.remove(id);
+        } catch (error) {
+          firstFailure ??= error;
+        }
       }
+    }
+    final persistence = _fencePersistence;
+    if (persistence != null) {
+      unawaited(persistence.persist());
+    }
+    if (firstFailure != null) {
+      Error.throwWithStackTrace(firstFailure, StackTrace.current);
     }
   }
 
@@ -775,8 +1026,24 @@ class OfflineV2Controller {
     return id;
   }
 
-  Future<V2Status> _status(String id, int epoch) async {
-    final eventId = _store.readV2Preparation(id).scope.eventId;
+  Future<V2Status> _status(
+    String id,
+    int epoch, {
+    bool allowRecoveryOnMarkerFailure = false,
+  }) async {
+    final savedBefore = _store.readV2Preparation(id);
+    final eventId = savedBefore.scope.eventId;
+    Set<String> addedUncertain = const {};
+    final persistence = _fencePersistence;
+    if (persistence != null && savedBefore.canCapture) {
+      try {
+        addedUncertain = await persistence.beginReconciliation([eventId]);
+      } catch (_) {
+        _fenceState.accountUncertain = true;
+        if (!allowRecoveryOnMarkerFailure) rethrow;
+      }
+    }
+    _ensureNetwork(epoch);
     try {
       final session = await _session(epoch);
       final raw = await _call(
@@ -786,10 +1053,17 @@ class OfflineV2Controller {
         epoch,
       );
       final status = V2Status.parse(raw, id);
-      if (!status.permitsCapture) {
-        _fencedTerminalEvents.add(eventId);
+      final isTerminalEvent =
+          status.state == 'SYNCING' || status.state == 'FINALIZED';
+      if (isTerminalEvent) {
+        _fenceState.confirmedTerminalEvents.add(eventId);
+        _fenceState.uncertainEvents.add(eventId);
+        if (_selected == id) stop();
+      } else if (!status.permitsCapture) {
+        _fenceState.fencedPreparations.add(id);
         if (_selected == id) stop();
       }
+      var statusPersisted = true;
       try {
         _store.recordV2Status(id, status);
       } on V2StatusContradiction {
@@ -800,9 +1074,79 @@ class OfflineV2Controller {
         rethrow;
       } catch (_) {
         if (status.permitsCapture) rethrow;
-        // Durable capture_closed write failed for a non-capturable event;
-        // keep the in-memory fence active so upload recovery can still
+        statusPersisted = false;
+        // Durable capture_closed write failed for a non-capturable status;
+        // keep the shared durable fence active so upload recovery can still
         // proceed without requiring the fence write to succeed.
+      }
+      if (isTerminalEvent) {
+        var allEventPrepsFenced = statusPersisted;
+        for (final other in _store.savedV2Preparations()) {
+          if (other.scope.eventId != eventId || other.preparation.id == id) {
+            continue;
+          }
+          if (other.canCapture) {
+            try {
+              _store.stopV2Capture(other.preparation.id);
+              _fenceState.fencedPreparations.remove(other.preparation.id);
+            } catch (_) {
+              allEventPrepsFenced = false;
+            }
+          }
+        }
+        if (allEventPrepsFenced) {
+          _fenceState.uncertainEvents.remove(eventId);
+          _fenceState.fencedPreparations.remove(id);
+          if (!_store.savedV2Preparations().any(
+            (s) => s.scope.eventId == eventId && s.canCapture,
+          )) {
+            _fenceState.confirmedTerminalEvents.remove(eventId);
+          }
+        }
+        if (persistence != null && accountAvailable) {
+          final persisted = await persistence.persist();
+          if (!persisted) {
+            _fenceState.accountUncertain = true;
+          } else if (allEventPrepsFenced &&
+              _fenceState.uncertainEvents.isEmpty &&
+              _fenceState.confirmedTerminalEvents.isEmpty &&
+              _fenceState.fencedPreparations.isEmpty &&
+              _fenceState.accountUncertain) {
+            _fenceState.accountUncertain = false;
+            await persistence.persist();
+          }
+        }
+      } else if (!status.permitsCapture) {
+        if (statusPersisted) {
+          _fenceState.fencedPreparations.remove(id);
+          if (!_fenceState.confirmedTerminalEvents.contains(eventId)) {
+            _fenceState.uncertainEvents.remove(eventId);
+          }
+        }
+        if (persistence != null && accountAvailable) {
+          final persisted = await persistence.persist();
+          if (!persisted) _fenceState.accountUncertain = true;
+        }
+      } else {
+        // Authoritative non-terminal OPEN/DRAFT status reconciled cleanly.
+        if (!_fenceState.confirmedTerminalEvents.contains(eventId)) {
+          _fenceState.uncertainEvents.remove(eventId);
+        }
+        if (persistence != null && accountAvailable) {
+          final wasAccountUncertain = _fenceState.accountUncertain;
+          if (_fenceState.uncertainEvents.isEmpty &&
+              _fenceState.confirmedTerminalEvents.isEmpty &&
+              _fenceState.fencedPreparations.isEmpty) {
+            _fenceState.accountUncertain = false;
+          }
+          final persisted = await persistence.persist();
+          if (!persisted) {
+            _fenceState.uncertainEvents.add(eventId);
+            _fenceState.accountUncertain = true;
+          } else if (wasAccountUncertain && _fenceState.accountUncertain) {
+            // Still had other uncertain events; leave accountUncertain true.
+          }
+        }
       }
       if (status.permitsCapture && _rosterRpc != null) {
         final saved = _store.readV2Preparation(id);
@@ -814,36 +1158,76 @@ class OfflineV2Controller {
     } on PostgrestException catch (error) {
       _ensureNetwork(epoch);
       if (error.code == '42501' || error.code == '55000') {
-        _fencedTerminalEvents.add(eventId);
+        // R5-03: Scope authorization/state denial strictly to the affected
+        // preparation ID; never convert to an event-wide terminal fence.
+        _fenceState.fencedPreparations.add(id);
+        if (addedUncertain.isNotEmpty) {
+          _fenceState.uncertainEvents.removeAll(addedUncertain);
+        }
         if (_selected == id) stop();
         try {
           _store.stopV2Capture(id);
+          _fenceState.fencedPreparations.remove(id);
         } catch (_) {
-          // Keep in-memory fence active without masking the server error.
+          // Keep shared preparation-specific fence active without masking error.
         }
+        if (persistence != null && accountAvailable) {
+          final persisted = await persistence.persist();
+          if (!persisted) _fenceState.accountUncertain = true;
+        }
+      } else if (persistence != null &&
+          accountAvailable &&
+          addedUncertain.isNotEmpty) {
+        await persistence.rollbackReconciliation(addedUncertain);
       }
       rethrow;
     } on V2StatusContradiction {
       _ensureNetwork(epoch);
-      // The rejected status transaction has rolled back. Persist the capture
-      // closure separately without replacing the retained server evidence.
-      _fencedTerminalEvents.add(eventId);
+      // The rejected status transaction has rolled back. Fence strictly the
+      // affected preparation without replacing retained server evidence.
+      _fenceState.fencedPreparations.add(id);
+      if (addedUncertain.isNotEmpty) {
+        _fenceState.uncertainEvents.removeAll(addedUncertain);
+      }
       if (_selected == id) stop();
       try {
         _store.stopV2Capture(id);
+        _fenceState.fencedPreparations.remove(id);
       } catch (_) {
-        // Keep in-memory fence active without masking the contradiction.
+        // Keep shared preparation fence active without masking contradiction.
+      }
+      if (persistence != null && accountAvailable) {
+        final persisted = await persistence.persist();
+        if (!persisted) _fenceState.accountUncertain = true;
       }
       rethrow;
     } on FormatException {
       _ensureNetwork(epoch);
       // Wrong-policy/malformed responses are unsafe to recover from locally.
-      _fencedTerminalEvents.add(eventId);
+      _fenceState.fencedPreparations.add(id);
+      if (addedUncertain.isNotEmpty) {
+        _fenceState.uncertainEvents.removeAll(addedUncertain);
+      }
       if (_selected == id) stop();
       try {
         _store.stopV2Capture(id);
+        _fenceState.fencedPreparations.remove(id);
       } catch (_) {
-        // Keep in-memory fence active without masking the format error.
+        // Keep shared preparation fence active without masking format error.
+      }
+      if (persistence != null && accountAvailable) {
+        final persisted = await persistence.persist();
+        if (!persisted) _fenceState.accountUncertain = true;
+      }
+      rethrow;
+    } catch (_) {
+      // Transient transport/session failure without server response: roll back
+      // only newly added write-ahead markers while preserving any prior
+      // unresolved uncertainty or confirmed terminal state.
+      if (persistence != null &&
+          accountAvailable &&
+          addedUncertain.isNotEmpty) {
+        await persistence.rollbackReconciliation(addedUncertain);
       }
       rethrow;
     }
@@ -857,7 +1241,7 @@ class OfflineV2Controller {
   /// only previously attempted immutable payloads to be replayed.
   Future<void> sync({bool recoveryOnly = false}) => _exclusive((epoch) async {
     final id = _selectedId();
-    final status = await _status(id, epoch);
+    final status = await _status(id, epoch, allowRecoveryOnMarkerFailure: true);
     final claims = _store.unresolvedV2Claims(id);
     // Recover the exact attempted payloads first. A closed preparation may
     // permit those replays but must never admit a new queued upload.
@@ -891,7 +1275,20 @@ class OfflineV2Controller {
             (error.code == '42501' && claim.state == V2ClaimState.queued)) {
           _store.markV2NotAdmitted(claim);
         }
-        if (error.code == '42501') _store.stopV2Capture(id);
+        if (error.code == '42501') {
+          _fenceState.fencedPreparations.add(id);
+          if (_selected == id) stop();
+          try {
+            _store.stopV2Capture(id);
+            _fenceState.fencedPreparations.remove(id);
+          } catch (_) {
+            // Keep shared preparation fence active without masking 42501.
+          }
+          if (_fencePersistence != null && accountAvailable) {
+            final persisted = await _fencePersistence.persist();
+            if (!persisted) _fenceState.accountUncertain = true;
+          }
+        }
         rethrow;
       }
     }
@@ -901,7 +1298,7 @@ class OfflineV2Controller {
   /// original intent and retries that count, even after terminal accounting.
   Future<void> complete(int confirmedCount) => _exclusive((epoch) async {
     final id = _selectedId();
-    final status = await _status(id, epoch);
+    final status = await _status(id, epoch, allowRecoveryOnMarkerFailure: true);
     final saved = _store.readV2Preparation(id);
     final counts = _store.v2Counts(id);
     if (counts.unresolved != 0 ||

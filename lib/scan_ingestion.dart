@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -208,6 +210,7 @@ class SupabaseStaffScanGateway
          rosterRpc: (name, parameters, token) =>
              pinnedRosterMetadataRpc(client, name, parameters, token),
          rosterClock: observeAndroidClock,
+         secureValues: secureValues,
          openStore: (staffUserId) => SecureAttendanceStore.openOnDevice(
            staffUserId: staffUserId,
            keyStore: secureValues,
@@ -227,6 +230,7 @@ class SupabaseStaffScanGateway
     V2RpcCall? v2Rpc,
     RosterMetadataRpc? rosterRpc,
     V2Clock rosterClock = observeAndroidClock,
+    SecureValueStore? secureValues,
   }) : this._(
          currentStaffId: currentStaffId,
          currentSession: currentSession,
@@ -238,6 +242,7 @@ class SupabaseStaffScanGateway
          v2Rpc: v2Rpc,
          rosterRpc: rosterRpc,
          rosterClock: rosterClock,
+         secureValues: secureValues,
          openStore: openStore,
        );
 
@@ -253,6 +258,7 @@ class SupabaseStaffScanGateway
     required this._v2Rpc,
     required this._rosterRpc,
     required this._rosterClock,
+    required this._secureValues,
   });
 
   final CurrentStaffId _currentStaffId;
@@ -263,11 +269,12 @@ class SupabaseStaffScanGateway
   final V2RpcCall? _v2Rpc;
   final RosterMetadataRpc? _rosterRpc;
   final V2Clock _rosterClock;
+  final SecureValueStore? _secureValues;
   OfflineV2Controller? _v2Workspace;
   SecureAttendanceStore? _store;
   String? _staffUserId;
   int _bindingEpoch = 0;
-  final _fencedV2EventsByOwner = <String, Set<String>>{};
+  V2CaptureFenceState? _activeFenceState;
   bool _rosterRevalidating = false;
   Future<void> _opening = Future<void>.value();
   Object? _operation;
@@ -309,12 +316,98 @@ class SupabaseStaffScanGateway
         await store.close();
         throw StateError('The authenticated Staff account changed.');
       }
+      V2CaptureFenceState fenceState;
+      final secure = _secureValues;
+      if (secure == null) {
+        fenceState = V2CaptureFenceState(staffUserId);
+      } else {
+        try {
+          final raw = await secure.read(
+            V2CaptureFenceState.storageKeyFor(staffUserId),
+          );
+          fenceState = raw == null || raw.isEmpty
+              ? V2CaptureFenceState(staffUserId)
+              : V2CaptureFenceState.fromJson(staffUserId, raw);
+        } catch (_) {
+          // Marker storage read failed: fail closed for offline capture.
+          fenceState = V2CaptureFenceState(staffUserId)
+            ..accountUncertain = true;
+        }
+      }
+      if (generation != _bindingEpoch || _currentStaffId() != staffUserId) {
+        await store.close();
+        throw StateError('The authenticated Staff account changed.');
+      }
+      // Bounded SQLCipher reconciliation for previously confirmed terminal
+      // events and preparation-specific fences. Never clears unresolved
+      // uncertainty (uncertainEvents / accountUncertain) without authoritative
+      // server reconciliation.
+      if (fenceState.confirmedTerminalEvents.isNotEmpty ||
+          fenceState.fencedPreparations.isNotEmpty) {
+        var changed = false;
+        try {
+          final savedList = store.savedV2Preparations();
+          for (final saved in savedList) {
+            final id = saved.preparation.id;
+            final shouldClose =
+                saved.canCapture &&
+                (fenceState.confirmedTerminalEvents.contains(
+                      saved.scope.eventId,
+                    ) ||
+                    fenceState.fencedPreparations.contains(id));
+            if (!shouldClose) continue;
+            try {
+              store.stopV2Capture(id);
+              if (fenceState.fencedPreparations.remove(id)) changed = true;
+            } catch (_) {
+              // Keep durable marker active; do not block store opening.
+            }
+          }
+          final afterList = store.savedV2Preparations();
+          for (final eventId in fenceState.confirmedTerminalEvents.toList()) {
+            final stillOpen = afterList.any(
+              (s) => s.scope.eventId == eventId && s.canCapture,
+            );
+            if (!stillOpen) {
+              fenceState.confirmedTerminalEvents.remove(eventId);
+              fenceState.uncertainEvents.remove(eventId);
+              changed = true;
+            }
+          }
+        } catch (_) {
+          // Keep durable marker active; do not block store opening.
+        }
+        if (changed && secure != null) {
+          try {
+            final key = V2CaptureFenceState.storageKeyFor(staffUserId);
+            if (fenceState.isEmpty) {
+              await secure.delete(key);
+            } else {
+              await secure.write(key, fenceState.toJson());
+            }
+          } catch (_) {
+            fenceState.accountUncertain = true;
+          }
+        }
+      }
+      if (generation != _bindingEpoch || _currentStaffId() != staffUserId) {
+        await store.close();
+        throw StateError('The authenticated Staff account changed.');
+      }
       _store = store;
       _staffUserId = staffUserId;
+      _activeFenceState = fenceState;
     });
     _opening = opening.then<void>((_) {}, onError: (Object _) {});
     await opening;
   }
+
+  bool _isBoundOwner(String owner, int epoch) =>
+      _bindingEpoch == epoch &&
+      _staffUserId == owner &&
+      _currentStaffId() == owner &&
+      _activeFenceState != null &&
+      _activeFenceState!.owner == owner;
 
   /// Read-only account-scoped snapshot of saved Policy-2 preparations so
   /// Events and Sync can display local readiness without holding the exclusive
@@ -331,53 +424,151 @@ class SupabaseStaffScanGateway
     ];
   }
 
-  /// Account-scoped in-memory terminal events known for the currently bound
-  /// owner. Enforces fail-closed capture/resume even if SQLCipher persistence
-  /// of `capture_closed` failed during discovery.
+  /// Account-scoped confirmed terminal events known for the currently bound
+  /// owner (distinguished from unresolved uncertainty).
   Set<String> fencedV2EventsForCurrentAccount() {
     final staff = _staffUserId;
-    if (staff == null || _currentStaffId() != staff) return const {};
-    return Set<String>.unmodifiable(
-      _fencedV2EventsByOwner[staff] ?? const <String>{},
-    );
+    final state = _activeFenceState;
+    if (staff == null ||
+        state == null ||
+        state.owner != staff ||
+        _currentStaffId() != staff) {
+      return const {};
+    }
+    return Set<String>.unmodifiable(state.confirmedTerminalEvents);
   }
 
-  /// Applies the existing capture fence to saved Policy-2 preparations when
-  /// event discovery observes terminal or contradictory status. Records an
-  /// immediate account-scoped in-memory fence BEFORE attempting SQLCipher
-  /// writes so capture/resume fail closed even if persistence throws.
+  /// Account-scoped events with unresolved durable uncertainty (distinguished
+  /// from confirmed terminal status).
+  Set<String> uncertainV2EventsForCurrentAccount() {
+    final staff = _staffUserId;
+    final state = _activeFenceState;
+    if (staff == null ||
+        state == null ||
+        state.owner != staff ||
+        _currentStaffId() != staff) {
+      return const {};
+    }
+    return Set<String>.unmodifiable(state.uncertainEvents);
+  }
+
+  /// True when marker storage itself failed for the current account, requiring
+  /// fail-closed offline capture until authoritative reconciliation succeeds.
+  bool get isCurrentAccountCaptureUncertain {
+    final staff = _staffUserId;
+    final state = _activeFenceState;
+    if (staff == null ||
+        state == null ||
+        state.owner != staff ||
+        _currentStaffId() != staff) {
+      return false;
+    }
+    return state.accountUncertain;
+  }
+
+  /// True only when both persisted SQLCipher state AND shared account-scoped
+  /// terminal/uncertainty/preparation fences permit capture.
+  bool isV2PreparationCapturePermitted(V2SavedPreparation saved) {
+    final staff = _staffUserId;
+    final state = _activeFenceState;
+    if (staff == null ||
+        state == null ||
+        state.owner != staff ||
+        _currentStaffId() != staff) {
+      return false;
+    }
+    return saved.canCapture &&
+        !state.isCaptureBlocked(
+          eventId: saved.scope.eventId,
+          preparationId: saved.preparation.id,
+        );
+  }
+
+  /// Establishes a durable write-ahead uncertainty marker in secure storage
+  /// BEFORE a network discovery operation can leave the client dependent on
+  /// its result. Fails closed for offline capture if marker persistence throws.
+  Future<Set<String>> beginV2Reconciliation(Iterable<String> eventIds) async {
+    _ensureCurrentAccount();
+    final staff = _staffUserId!;
+    final epoch = _bindingEpoch;
+    return _GatewayFencePersistence(
+      this,
+      staff,
+      epoch,
+    ).beginReconciliation(eventIds);
+  }
+
+  /// Rolls back only newly added write-ahead uncertainty markers after a clean
+  /// transport failure that delivered no server response. Never clears
+  /// pre-existing uncertainty or confirmed terminal state.
+  Future<void> rollbackV2Reconciliation(Set<String> newlyAddedEventIds) async {
+    final staff = _staffUserId;
+    if (staff == null ||
+        _currentStaffId() != staff ||
+        newlyAddedEventIds.isEmpty) {
+      return;
+    }
+    final epoch = _bindingEpoch;
+    await _GatewayFencePersistence(
+      this,
+      staff,
+      epoch,
+    ).rollbackReconciliation(newlyAddedEventIds);
+  }
+
+  /// Applies the capture fence to saved Policy-2 preparations when event
+  /// discovery observes terminal, non-terminal, or contradictory status.
+  /// Updates the shared account-scoped [V2CaptureFenceState] synchronously
+  /// BEFORE attempting SQLCipher writes so all controllers fail closed even if
+  /// persistence throws.
   ///
   /// Returns `true` when all durable SQLCipher fence writes succeeded (or none
-  /// were needed), and `false` if any durable write failed while the in-memory
+  /// were needed), and `false` if any durable write failed while the shared
   /// fence remains enforced. Never treats a failed write as durable.
   bool observeV2Discovery(List<V2AssignedEvent> events) {
     final store = _store;
     final staff = _staffUserId;
-    if (store == null || staff == null || _currentStaffId() != staff) {
+    final state = _activeFenceState;
+    if (store == null ||
+        staff == null ||
+        state == null ||
+        state.owner != staff ||
+        _currentStaffId() != staff) {
       return false;
     }
-    final fenced = _fencedV2EventsByOwner.putIfAbsent(staff, () => <String>{});
     for (final event in events) {
       if (event.terminal) {
-        fenced.add(event.eventId);
+        state.confirmedTerminalEvents.add(event.eventId);
+        state.uncertainEvents.add(event.eventId);
       }
     }
     final savedList = store.savedV2Preparations();
-    if (savedList.isEmpty) return true;
-
     var persistedAll = true;
-    // Bounded reconciliation for any previously known terminal events whose
-    // durable fence write failed earlier in this session.
+    final failedTerminalEvents = <String>{};
+    final failedNonTerminalEvents = <String>{};
+
+    // Bounded reconciliation for any previously known terminal events or
+    // preparation-specific fences whose durable SQLCipher write failed earlier.
     for (final saved in savedList) {
-      if (saved.canCapture && fenced.contains(saved.scope.eventId)) {
+      final id = saved.preparation.id;
+      final eventId = saved.scope.eventId;
+      if (saved.canCapture &&
+          (state.confirmedTerminalEvents.contains(eventId) ||
+              state.fencedPreparations.contains(id))) {
         try {
-          store.stopV2Capture(saved.preparation.id);
+          store.stopV2Capture(id);
+          state.fencedPreparations.remove(id);
         } catch (_) {
           persistedAll = false;
+          if (state.confirmedTerminalEvents.contains(eventId)) {
+            failedTerminalEvents.add(eventId);
+          }
         }
       }
     }
+
     for (final event in events) {
+      var eventSqlOk = true;
       for (final saved in savedList) {
         final scope = saved.scope;
         if (scope.eventId != event.eventId) continue;
@@ -385,29 +576,97 @@ class SupabaseStaffScanGateway
         if (event.terminal) {
           try {
             store.stopV2Capture(id);
+            state.fencedPreparations.remove(id);
           } catch (_) {
             persistedAll = false;
+            eventSqlOk = false;
+            failedTerminalEvents.add(event.eventId);
           }
           continue;
         }
         if (scope.assignmentId != event.assignmentId) continue;
         if (scope.organizationId != event.organizationId ||
             !event.preparationExists) {
+          state.fencedPreparations.add(id);
           try {
             store.stopV2Capture(id);
+            state.fencedPreparations.remove(id);
           } catch (_) {
             persistedAll = false;
+            eventSqlOk = false;
+            failedNonTerminalEvents.add(event.eventId);
           }
         } else {
           try {
-            store.recordV2DiscoveryState(id, event.state);
+            if (!store.recordV2DiscoveryState(id, event.state)) {
+              state.fencedPreparations.add(id);
+            }
           } catch (_) {
             persistedAll = false;
+            eventSqlOk = false;
+            failedNonTerminalEvents.add(event.eventId);
           }
         }
       }
+      if (event.terminal &&
+          eventSqlOk &&
+          !failedTerminalEvents.contains(event.eventId)) {
+        state.uncertainEvents.remove(event.eventId);
+        if (!store.savedV2Preparations().any(
+          (s) => s.scope.eventId == event.eventId && s.canCapture,
+        )) {
+          state.confirmedTerminalEvents.remove(event.eventId);
+        }
+      } else if (!event.terminal &&
+          eventSqlOk &&
+          !failedNonTerminalEvents.contains(event.eventId) &&
+          !state.confirmedTerminalEvents.contains(event.eventId)) {
+        state.uncertainEvents.remove(event.eventId);
+      }
+    }
+
+    final epoch = _bindingEpoch;
+    if (_secureValues != null) {
+      unawaited(_GatewayFencePersistence(this, staff, epoch).persist());
     }
     return persistedAll;
+  }
+
+  /// Async variant of [observeV2Discovery] that awaits durable persistence of
+  /// shared fence/uncertainty state in secure storage before returning.
+  Future<bool> observeV2DiscoveryAsync(List<V2AssignedEvent> events) async {
+    final staff = _staffUserId;
+    final epoch = _bindingEpoch;
+    final sqlOk = observeV2Discovery(events);
+    if (staff == null || !_isBoundOwner(staff, epoch)) return false;
+    final persistence = _GatewayFencePersistence(this, staff, epoch);
+    final persisted = await persistence.persist();
+    if (!_isBoundOwner(staff, epoch)) return false;
+    final state = _activeFenceState!;
+    if (!persisted) {
+      for (final event in events) {
+        if (!event.terminal &&
+            !state.confirmedTerminalEvents.contains(event.eventId)) {
+          state.uncertainEvents.add(event.eventId);
+        }
+      }
+      state.accountUncertain = true;
+      return false;
+    }
+    if (sqlOk &&
+        state.accountUncertain &&
+        state.uncertainEvents.isEmpty &&
+        state.confirmedTerminalEvents.isEmpty &&
+        state.fencedPreparations.isEmpty) {
+      state.accountUncertain = false;
+      final cleared = await persistence.persist();
+      if (!_isBoundOwner(staff, epoch)) return false;
+      if (!cleared) {
+        state.accountUncertain = true;
+        return false;
+      }
+    }
+    return sqlOk;
   }
 
   /// Read-only installation-wide unresolved count (development guard).
@@ -464,23 +723,29 @@ class SupabaseStaffScanGateway
     }
     suspendOffline();
     final staff = _staffUserId!;
-    final fenced = _fencedV2EventsByOwner.putIfAbsent(staff, () => <String>{})
-      ..addAll(initialTerminalEvents);
+    final epoch = _bindingEpoch;
+    final state = _activeFenceState ??= V2CaptureFenceState(staff);
+    state.confirmedTerminalEvents.addAll(initialTerminalEvents);
     // Bounded reconciliation before opening workspace; failures keep the
-    // in-memory fence active without blocking upload recovery.
-    if (fenced.isNotEmpty) {
+    // shared durable fence active without blocking upload recovery.
+    if (state.confirmedTerminalEvents.isNotEmpty ||
+        state.fencedPreparations.isNotEmpty) {
       try {
         for (final saved in _store!.savedV2Preparations()) {
-          if (saved.canCapture && fenced.contains(saved.scope.eventId)) {
+          final id = saved.preparation.id;
+          if (saved.canCapture &&
+              (state.confirmedTerminalEvents.contains(saved.scope.eventId) ||
+                  state.fencedPreparations.contains(id))) {
             try {
-              _store!.stopV2Capture(saved.preparation.id);
+              _store!.stopV2Capture(id);
+              state.fencedPreparations.remove(id);
             } catch (_) {
-              // Keep fail-closed in-memory fence active; do not block recovery.
+              // Keep fail-closed shared fence active; do not block recovery.
             }
           }
         }
       } catch (_) {
-        // Keep fail-closed in-memory fence active; do not block recovery.
+        // Keep fail-closed shared fence active; do not block recovery.
       }
     }
     final controller = OfflineV2Controller(
@@ -492,7 +757,8 @@ class SupabaseStaffScanGateway
       rpc: rpc,
       rosterRpc: _rosterRpc,
       clock: _rosterClock,
-      initialTerminalEvents: fenced,
+      fenceState: state,
+      fencePersistence: _GatewayFencePersistence(this, staff, epoch),
     );
     _v2Workspace = controller;
     _operation = controller;
@@ -627,12 +893,9 @@ class SupabaseStaffScanGateway
     invalidateOffline();
     _operation = null;
     final store = _store;
-    final previousStaff = _staffUserId;
     _store = null;
     _staffUserId = null;
-    if (previousStaff != null) {
-      _fencedV2EventsByOwner.remove(previousStaff);
-    }
+    _activeFenceState = null;
     if (store != null) await store.close();
   }
 
@@ -1429,4 +1692,83 @@ class _ParsedReceipt {
 class _PreparationClock {
   final wall = DateTime.now().toUtc();
   final stopwatch = Stopwatch()..start();
+}
+
+class _GatewayFencePersistence implements V2FencePersistence {
+  _GatewayFencePersistence(this._gateway, this._owner, this._epoch);
+
+  final SupabaseStaffScanGateway _gateway;
+  final String _owner;
+  final int _epoch;
+
+  @override
+  Future<Set<String>> beginReconciliation(Iterable<String> eventIds) async {
+    if (!_gateway._isBoundOwner(_owner, _epoch)) {
+      throw StateError('The authenticated Staff account changed.');
+    }
+    final state = _gateway._activeFenceState!;
+    final newlyAdded = <String>{
+      for (final id in eventIds)
+        if (!state.confirmedTerminalEvents.contains(id) &&
+            !state.uncertainEvents.contains(id))
+          id,
+    };
+    if (newlyAdded.isEmpty) return const {};
+    state.uncertainEvents.addAll(newlyAdded);
+    final secure = _gateway._secureValues;
+    if (secure != null) {
+      final key = V2CaptureFenceState.storageKeyFor(_owner);
+      final payload = state.toJson();
+      try {
+        await secure.write(key, payload);
+      } catch (_) {
+        if (_gateway._isBoundOwner(_owner, _epoch)) {
+          state.accountUncertain = true;
+        }
+        rethrow;
+      }
+      if (!_gateway._isBoundOwner(_owner, _epoch)) {
+        throw StateError('The authenticated Staff account changed.');
+      }
+    }
+    return newlyAdded;
+  }
+
+  @override
+  Future<void> rollbackReconciliation(Set<String> newlyAddedEventIds) async {
+    if (newlyAddedEventIds.isEmpty || !_gateway._isBoundOwner(_owner, _epoch)) {
+      return;
+    }
+    final state = _gateway._activeFenceState!;
+    state.uncertainEvents.removeAll(newlyAddedEventIds);
+    final persisted = await persist();
+    if (!persisted && _gateway._isBoundOwner(_owner, _epoch)) {
+      state.uncertainEvents.addAll(newlyAddedEventIds);
+      state.accountUncertain = true;
+    }
+  }
+
+  @override
+  Future<bool> persist() async {
+    if (!_gateway._isBoundOwner(_owner, _epoch)) return false;
+    final secure = _gateway._secureValues;
+    if (secure == null) return true;
+    final state = _gateway._activeFenceState!;
+    final key = V2CaptureFenceState.storageKeyFor(_owner);
+    final empty = state.isEmpty;
+    final payload = empty ? null : state.toJson();
+    try {
+      if (empty) {
+        await secure.delete(key);
+      } else {
+        await secure.write(key, payload!);
+      }
+      return _gateway._isBoundOwner(_owner, _epoch);
+    } catch (_) {
+      if (_gateway._isBoundOwner(_owner, _epoch)) {
+        state.accountUncertain = true;
+      }
+      return false;
+    }
+  }
 }

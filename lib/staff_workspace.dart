@@ -464,10 +464,16 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   bool get _hasOfflineReadyEvent {
     if (_offlineMode) return true;
     final closedEvents = _terminalV2EventIds;
-    return _v2Preparations.any(
-      (p) =>
-          p.saved.canCapture && !closedEvents.contains(p.saved.scope.eventId),
-    );
+    final gateway = widget.scanGateway;
+    return _v2Preparations.any((p) {
+      if (!p.saved.canCapture || closedEvents.contains(p.saved.scope.eventId)) {
+        return false;
+      }
+      if (gateway is SupabaseStaffScanGateway) {
+        return gateway.isV2PreparationCapturePermitted(p.saved);
+      }
+      return true;
+    });
   }
 
   @override
@@ -762,7 +768,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           offline?.preparations(offset: _preparationOffset) ?? [];
       final preparation = offline?.activePreparation;
       if (_v2Events.isNotEmpty && gateway is SupabaseStaffScanGateway) {
-        gateway.observeV2Discovery(_v2Events);
+        await gateway.observeV2DiscoveryAsync(_v2Events);
+        if (!_validScan(version, id)) return;
       }
       final v2Preps = gateway is SupabaseStaffScanGateway
           ? gateway.readV2Preparations()
@@ -826,7 +833,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           offline?.preparations(offset: _preparationOffset) ?? [];
       final preparation = offline?.activePreparation;
       if (_v2Events.isNotEmpty && gateway is SupabaseStaffScanGateway) {
-        gateway.observeV2Discovery(_v2Events);
+        await gateway.observeV2DiscoveryAsync(_v2Events);
+        if (!_validScan(version, id)) return;
       }
       final v2Preps = gateway is SupabaseStaffScanGateway
           ? gateway.readV2Preparations()
@@ -1143,7 +1151,21 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _v2Error = null;
     });
 
+    Set<String> addedUncertain = const {};
+    final scanGateway = widget.scanGateway;
     try {
+      if (_scanStoreReady && scanGateway is SupabaseStaffScanGateway) {
+        final capturableEventIds = <String>{
+          for (final prep in _v2Preparations)
+            if (prep.saved.canCapture) prep.saved.scope.eventId,
+        };
+        if (capturableEventIds.isNotEmpty) {
+          addedUncertain = await scanGateway.beginV2Reconciliation(
+            capturableEventIds,
+          );
+          if (!current()) return;
+        }
+      }
       final discovery = V2Discovery(
         owner: owner,
         available: current,
@@ -1154,14 +1176,14 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       );
       final events = await discovery.list(current);
       if (!current()) return;
-      final scanGateway = widget.scanGateway;
       List<V2PreparationSummary>? fencedPreps;
       if (_scanStoreReady && scanGateway is SupabaseStaffScanGateway) {
         try {
-          scanGateway.observeV2Discovery(events);
+          await scanGateway.observeV2DiscoveryAsync(events);
+          if (!current()) return;
           fencedPreps = scanGateway.readV2Preparations();
         } catch (_) {
-          // Non-fatal: UI still enforces event-wide terminal closure from _v2Events.
+          // Non-fatal: shared durable/in-memory fence still enforces closure.
         }
       }
       setState(() {
@@ -1184,6 +1206,12 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         });
       }
     } catch (_) {
+      if (current() &&
+          addedUncertain.isNotEmpty &&
+          _scanStoreReady &&
+          scanGateway is SupabaseStaffScanGateway) {
+        await scanGateway.rollbackV2Reconciliation(addedUncertain);
+      }
       if (!current()) return;
       setState(() {
         _v2Error = 'Couldn\'t refresh your assigned events. Check your connection and try again.';
@@ -2106,7 +2134,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                 !_v2Preparations.any(
                   (p) =>
                       p.saved.preparation.id == initialPreparationId &&
-                      _terminalV2EventIds.contains(p.saved.scope.eventId),
+                      (_terminalV2EventIds.contains(p.saved.scope.eventId) ||
+                          !scanGateway.isV2PreparationCapturePermitted(
+                            p.saved,
+                          )),
                 ));
         uncertainExit =
             await Navigator.of(context).push<bool>(

@@ -321,20 +321,32 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         _verifiedPreparationId = null;
       }
     });
+    Set<String> addedUncertain = const {};
     try {
       if (clearExistingSelection) {
         controller.clearSelection();
+      }
+      final capturableEventIds = <String>{
+        for (final saved in controller.savedPreparations)
+          if (saved.canCapture) saved.scope.eventId,
+      };
+      if (capturableEventIds.isNotEmpty) {
+        addedUncertain = await controller.beginDiscoveryReconciliation(
+          capturableEventIds,
+        );
+        if (!_current(epoch)) return;
       }
       final events = await widget.discovery.list(() => _current(epoch));
       if (!_current(epoch)) return;
       for (final event in events) {
         try {
-          controller.observeAssignment(event);
+          await controller.observeAssignmentAsync(event);
         } catch (_) {
-          // Durable fence write failed; fail-closed in-memory fence is already
-          // enforced on controller without blocking discovery or upload recovery.
+          // Durable fence write failed; shared durable/in-memory fence is
+          // already enforced without blocking discovery or upload recovery.
         }
       }
+      if (!_current(epoch)) return;
       setState(() {
         _events = events;
         _discovered = true;
@@ -349,6 +361,9 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         });
       }
     } catch (error) {
+      if (_current(epoch) && addedUncertain.isNotEmpty) {
+        await controller.rollbackDiscoveryReconciliation(addedUncertain);
+      }
       if (_current(epoch)) {
         setState(
           () => _discoveryError =
@@ -370,16 +385,51 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
   }
 
   Future<V2AssignedEvent> _readDetail(V2AssignedEvent event, int epoch) async {
+    Set<String> addedUncertain = const {};
+    final hasCapturable = controller.savedPreparations.any(
+      (s) => s.scope.eventId == event.eventId && s.canCapture,
+    );
+    if (hasCapturable) {
+      addedUncertain = await controller.beginDiscoveryReconciliation([
+        event.eventId,
+      ]);
+      if (!_current(epoch)) {
+        throw StateError('Event detail check interrupted.');
+      }
+    }
     try {
       return await widget.discovery.detail(event, () => _current(epoch));
     } on PostgrestException catch (error) {
       final denied = error.code == '42501' || error.code == '55000';
-      if (_current(epoch) && denied) {
-        controller.fenceAssignment(event);
+      if (_current(epoch)) {
+        if (addedUncertain.isNotEmpty) {
+          await controller.rollbackDiscoveryReconciliation(addedUncertain);
+        }
+        if (denied) {
+          try {
+            controller.fenceAssignment(event);
+          } catch (_) {
+            // Preparation-specific fence is active; do not mask server error.
+          }
+        }
       }
       rethrow;
     } on FormatException {
-      if (_current(epoch)) controller.fenceAssignment(event);
+      if (_current(epoch)) {
+        if (addedUncertain.isNotEmpty) {
+          await controller.rollbackDiscoveryReconciliation(addedUncertain);
+        }
+        try {
+          controller.fenceAssignment(event);
+        } catch (_) {
+          // Preparation-specific fence is active; do not mask format error.
+        }
+      }
+      rethrow;
+    } catch (_) {
+      if (_current(epoch) && addedUncertain.isNotEmpty) {
+        await controller.rollbackDiscoveryReconciliation(addedUncertain);
+      }
       rethrow;
     }
   }
@@ -997,6 +1047,15 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
             status: DashStatus.success,
             icon: Icons.offline_pin_outlined,
             label: 'Ready offline',
+          )
+        : saved.canCapture &&
+              !controller.isEventConfirmedTerminal(saved.scope.eventId) &&
+              !controller.isPreparationFenced(saved.preparation.id) &&
+              controller.isEventUncertain(saved.scope.eventId)
+        ? const DashStatusPill(
+            status: DashStatus.warning,
+            icon: Icons.help_outline_rounded,
+            label: 'Status check needed',
           )
         : const DashStatusPill(
             status: DashStatus.neutral,
