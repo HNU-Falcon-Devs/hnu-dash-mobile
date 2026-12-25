@@ -321,7 +321,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         _verifiedPreparationId = null;
       }
     });
-    Set<String> addedUncertain = const {};
+    var lease = V2ReconciliationLease.empty;
     try {
       if (clearExistingSelection) {
         controller.clearSelection();
@@ -331,7 +331,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
           if (saved.canCapture) saved.scope.eventId,
       };
       if (capturableEventIds.isNotEmpty) {
-        addedUncertain = await controller.beginDiscoveryReconciliation(
+        lease = await controller.beginDiscoveryReconciliation(
           capturableEventIds,
         );
         if (!_current(epoch)) return;
@@ -340,7 +340,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       if (!_current(epoch)) return;
       for (final event in events) {
         try {
-          await controller.observeAssignmentAsync(event);
+          await controller.observeAssignmentAsync(event, lease: lease);
         } catch (_) {
           // Durable fence write failed; shared durable/in-memory fence is
           // already enforced without blocking discovery or upload recovery.
@@ -361,8 +361,8 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         });
       }
     } catch (error) {
-      if (_current(epoch) && addedUncertain.isNotEmpty) {
-        await controller.rollbackDiscoveryReconciliation(addedUncertain);
+      if (_current(epoch) && lease.isNotEmpty) {
+        await controller.rollbackDiscoveryReconciliation(lease);
       }
       if (_current(epoch)) {
         setState(
@@ -385,25 +385,34 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
   }
 
   Future<V2AssignedEvent> _readDetail(V2AssignedEvent event, int epoch) async {
-    Set<String> addedUncertain = const {};
+    var lease = V2ReconciliationLease.empty;
     final hasCapturable = controller.savedPreparations.any(
       (s) => s.scope.eventId == event.eventId && s.canCapture,
     );
     if (hasCapturable) {
-      addedUncertain = await controller.beginDiscoveryReconciliation([
-        event.eventId,
-      ]);
+      lease = await controller.beginDiscoveryReconciliation([event.eventId]);
       if (!_current(epoch)) {
         throw StateError('Event detail check interrupted.');
       }
     }
     try {
-      return await widget.discovery.detail(event, () => _current(epoch));
+      final detail = await widget.discovery.detail(
+        event,
+        () => _current(epoch),
+      );
+      if (_current(epoch) && lease.isNotEmpty) {
+        try {
+          await controller.observeAssignmentAsync(detail, lease: lease);
+        } catch (_) {
+          if (!detail.terminal) rethrow;
+        }
+      }
+      return detail;
     } on PostgrestException catch (error) {
       final denied = error.code == '42501' || error.code == '55000';
       if (_current(epoch)) {
-        if (addedUncertain.isNotEmpty) {
-          await controller.rollbackDiscoveryReconciliation(addedUncertain);
+        if (lease.isNotEmpty) {
+          await controller.rollbackDiscoveryReconciliation(lease);
         }
         if (denied) {
           try {
@@ -416,8 +425,8 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       rethrow;
     } on FormatException {
       if (_current(epoch)) {
-        if (addedUncertain.isNotEmpty) {
-          await controller.rollbackDiscoveryReconciliation(addedUncertain);
+        if (lease.isNotEmpty) {
+          await controller.rollbackDiscoveryReconciliation(lease);
         }
         try {
           controller.fenceAssignment(event);
@@ -427,8 +436,8 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
       }
       rethrow;
     } catch (_) {
-      if (_current(epoch) && addedUncertain.isNotEmpty) {
-        await controller.rollbackDiscoveryReconciliation(addedUncertain);
+      if (_current(epoch) && lease.isNotEmpty) {
+        await controller.rollbackDiscoveryReconciliation(lease);
       }
       rethrow;
     }

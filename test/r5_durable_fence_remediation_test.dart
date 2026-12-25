@@ -302,7 +302,7 @@ void main() {
       await gw1.openForAccount(_staffA);
 
       final added = await gw1.beginV2Reconciliation([_eventId]);
-      expect(added, contains(_eventId));
+      expect(added.eventIds, contains(_eventId));
       expect(
         secrets.values[V2CaptureFenceState.storageKeyFor(_staffA)],
         isNotNull,

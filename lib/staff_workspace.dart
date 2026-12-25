@@ -10,6 +10,7 @@ import 'entry_v2.dart';
 import 'entry_v2_workspace.dart';
 import 'offline_capture.dart';
 import 'offline_completion.dart';
+import 'offline_v2_gateway.dart';
 import 'organization_reads.dart';
 import 'roster_connectivity.dart';
 import 'scan_ingestion.dart';
@@ -1159,7 +1160,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _v2Error = null;
     });
 
-    Set<String> addedUncertain = const {};
+    var lease = V2ReconciliationLease.empty;
     final scanGateway = widget.scanGateway;
     try {
       // R6-F02: Ensure account SQLCipher binding completes and establishes any
@@ -1184,9 +1185,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             if (prep.saved.canCapture) prep.saved.scope.eventId,
         };
         if (capturableEventIds.isNotEmpty) {
-          addedUncertain = await scanGateway.beginV2Reconciliation(
-            capturableEventIds,
-          );
+          lease = await scanGateway.beginV2Reconciliation(capturableEventIds);
           if (!current()) return;
         }
       }
@@ -1205,7 +1204,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       List<V2PreparationSummary>? fencedPreps;
       if (_scanStoreReady && scanGateway is SupabaseStaffScanGateway) {
         try {
-          await scanGateway.observeV2DiscoveryAsync(events);
+          await scanGateway.observeV2DiscoveryAsync(events, lease: lease);
           if (!current()) return;
           fencedPreps = scanGateway.readV2Preparations();
         } catch (_) {
@@ -1233,10 +1232,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       }
     } catch (_) {
       if (current() &&
-          addedUncertain.isNotEmpty &&
+          lease.isNotEmpty &&
           _scanStoreReady &&
           scanGateway is SupabaseStaffScanGateway) {
-        await scanGateway.rollbackV2Reconciliation(addedUncertain);
+        await scanGateway.rollbackV2Reconciliation(lease);
       }
       if (!current()) return;
       setState(() {
