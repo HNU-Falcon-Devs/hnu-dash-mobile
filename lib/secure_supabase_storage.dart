@@ -17,10 +17,14 @@ class SecureSessionStorage extends LocalStorage {
   final String supabaseUrl;
   final String _persistSessionKey;
   final SharedPreferencesLocalStorage _legacy;
+  bool _legacyInitialized = false;
 
   @override
   Future<void> initialize() async {
-    await _legacy.initialize();
+    if (!_legacyInitialized) {
+      await _legacy.initialize();
+      _legacyInitialized = true;
+    }
 
     final secureSession = await values.read(_persistSessionKey);
     if (secureSession == null) {

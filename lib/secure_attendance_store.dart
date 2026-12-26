@@ -19,6 +19,42 @@ part 'secure_roster_metadata.dart';
 
 enum ScanStatus { pending, accepted, rejected, duplicate, blocked, legacy }
 
+enum EncryptedStoreFailureKind {
+  /// Temporary Android Keystore or secure-storage read/write failure.
+  secureStorageUnavailable,
+
+  /// Existing encrypted database detected while its encryption key is missing.
+  existingDatabaseMissingKey,
+
+  /// Encrypted database sidecar files (`-journal`, `-wal`, `-shm`) exist
+  /// without the main database file.
+  existingSidecarWithoutDatabase,
+
+  /// Stored encryption key fails strict 64-character lowercase hex validation.
+  malformedKey,
+
+  /// SQLCipher engine unavailable or database authentication/unlock failed.
+  databaseAuthenticationFailed,
+
+  /// Newly created key could not be verified on initial installation.
+  keyVerificationFailed,
+}
+
+class EncryptedStoreException extends StateError {
+  EncryptedStoreException({
+    required this.kind,
+    required this.userMessage,
+    this.cause,
+  }) : super(userMessage);
+
+  final EncryptedStoreFailureKind kind;
+  final String userMessage;
+  final Object? cause;
+
+  bool get isTemporary =>
+      kind == EncryptedStoreFailureKind.secureStorageUnavailable;
+}
+
 class ScanRecord {
   const ScanRecord({
     required this.scanId,
@@ -103,13 +139,31 @@ class SecureAttendanceStore {
     final database = sqlite3.open(databasePath);
 
     try {
-      database.execute("PRAGMA key = \"x'$key'\";");
-      final cipherVersion = database.select('PRAGMA cipher_version;');
-      if (cipherVersion.isEmpty || cipherVersion.first.values.first == null) {
-        throw StateError('The encrypted SQLite build is unavailable.');
+      try {
+        database.execute("PRAGMA key = \"x'$key'\";");
+        final cipherVersion = database.select('PRAGMA cipher_version;');
+        if (cipherVersion.isEmpty || cipherVersion.first.values.first == null) {
+          throw EncryptedStoreException(
+            kind: EncryptedStoreFailureKind.databaseAuthenticationFailed,
+            userMessage:
+                'Encrypted attendance storage is unavailable on this build. '
+                'Existing records were preserved.',
+          );
+        }
+        database.select('SELECT count(*) FROM sqlite_master;');
+        database.execute('PRAGMA cipher_memory_security = ON;');
+      } on EncryptedStoreException {
+        rethrow;
+      } catch (error) {
+        throw EncryptedStoreException(
+          kind: EncryptedStoreFailureKind.databaseAuthenticationFailed,
+          userMessage:
+              'The encrypted attendance database could not be unlocked with '
+              'the stored key. Existing records were preserved; contact your '
+              'coordinator before changing app storage.',
+          cause: error,
+        );
       }
-      database.select('SELECT count(*) FROM sqlite_master;');
-      database.execute('PRAGMA cipher_memory_security = ON;');
       _createSchema(database);
 
       final store = SecureAttendanceStore._(database, staffUserId);
@@ -122,21 +176,69 @@ class SecureAttendanceStore {
     }
   }
 
+  static List<File> _databaseSidecars(File databaseFile) => [
+    File('${databaseFile.path}-wal'),
+    File('${databaseFile.path}-shm'),
+    File('${databaseFile.path}-journal'),
+  ];
+
+  static Future<bool> _hasDatabaseSidecars(File databaseFile) async {
+    for (final sidecar in _databaseSidecars(databaseFile)) {
+      if (await sidecar.exists()) return true;
+    }
+    return false;
+  }
+
   static Future<String> _loadOrCreateKey(
     File databaseFile,
     SecureValueStore keyStore,
   ) async {
-    final existing = await keyStore.read(encryptionKeyName);
+    final String? existing;
+    try {
+      existing = await keyStore.read(encryptionKeyName);
+    } catch (error) {
+      throw EncryptedStoreException(
+        kind: EncryptedStoreFailureKind.secureStorageUnavailable,
+        userMessage:
+            'Secure key storage is temporarily unavailable. Unlock or restart '
+            'the device and try again. Existing attendance records were '
+            'preserved; do not clear app storage or uninstall.',
+        cause: error,
+      );
+    }
+
+    final databaseExists = await databaseFile.exists();
+    final hasSidecars = await _hasDatabaseSidecars(databaseFile);
+    if (!databaseExists && hasSidecars) {
+      throw EncryptedStoreException(
+        kind: EncryptedStoreFailureKind.existingSidecarWithoutDatabase,
+        userMessage:
+            'Encrypted attendance recovery files exist without the main '
+            'database. Existing files were preserved; contact your coordinator '
+            'before changing app storage.',
+      );
+    }
+
     if (existing != null) {
       if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(existing)) {
-        throw StateError('The stored database encryption key is invalid.');
+        throw EncryptedStoreException(
+          kind: EncryptedStoreFailureKind.malformedKey,
+          userMessage:
+              'The stored attendance database encryption key is invalid. '
+              'Existing records were preserved; contact your coordinator '
+              'before changing app storage.',
+        );
       }
       return existing;
     }
 
-    if (await databaseFile.exists()) {
-      throw StateError(
-        'The encrypted attendance database exists but its key is unavailable.',
+    if (databaseExists) {
+      throw EncryptedStoreException(
+        kind: EncryptedStoreFailureKind.existingDatabaseMissingKey,
+        userMessage:
+            'The encrypted attendance database exists, but its encryption key '
+            'is missing. Existing records were preserved; contact your '
+            'coordinator before changing app storage.',
       );
     }
 
@@ -145,9 +247,28 @@ class SecureAttendanceStore {
       32,
       (_) => random.nextInt(256),
     ).map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
-    await keyStore.write(encryptionKeyName, generated);
-    if (await keyStore.read(encryptionKeyName) != generated) {
-      throw StateError('The database encryption key could not be verified.');
+    final String? verified;
+    try {
+      await keyStore.write(encryptionKeyName, generated);
+      verified = await keyStore.read(encryptionKeyName);
+    } catch (error) {
+      throw EncryptedStoreException(
+        kind: EncryptedStoreFailureKind.secureStorageUnavailable,
+        userMessage:
+            'Secure key storage is temporarily unavailable. Unlock or restart '
+            'the device and try again. Existing attendance records were '
+            'preserved; do not clear app storage or uninstall.',
+        cause: error,
+      );
+    }
+    if (verified != generated) {
+      throw EncryptedStoreException(
+        kind: EncryptedStoreFailureKind.keyVerificationFailed,
+        userMessage:
+            'The new database encryption key could not be verified in secure '
+            'storage. Scanning is disabled; try again after restarting the '
+            'device.',
+      );
     }
     return generated;
   }

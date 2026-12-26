@@ -814,13 +814,14 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         _offlineOffset = 0;
         _offlinePreparation = preparation;
       });
-    } catch (_) {
+    } catch (error) {
       if (!_validScan(version, id)) return;
       setState(() {
         _scanStoreReady = false;
-        _scanStoreError =
-            'Secure attendance storage could not be opened. Scanning is '
-            'disabled; existing records have been preserved.';
+        _scanStoreError = error is EncryptedStoreException
+            ? error.userMessage
+            : 'Secure attendance storage could not be opened. Scanning is '
+                  'disabled; existing records have been preserved.';
       });
     }
   }
