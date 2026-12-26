@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
 import 'package:sqflite/sqflite.dart' show getDatabasesPath;
 import 'package:sqlite3/sqlite3.dart';
@@ -20,7 +21,8 @@ part 'secure_roster_metadata.dart';
 enum ScanStatus { pending, accepted, rejected, duplicate, blocked, legacy }
 
 enum EncryptedStoreFailureKind {
-  /// Temporary Android Keystore or secure-storage read/write failure.
+  /// Android Keystore or secure-storage read/write failure (may be temporary
+  /// or permanent; see [EncryptedStoreException.isTemporary]).
   secureStorageUnavailable,
 
   /// Existing encrypted database detected while its encryption key is missing.
@@ -44,15 +46,50 @@ class EncryptedStoreException extends StateError {
   EncryptedStoreException({
     required this.kind,
     required this.userMessage,
+    this.isTemporary = false,
     this.cause,
   }) : super(userMessage);
 
   final EncryptedStoreFailureKind kind;
   final String userMessage;
+  final bool isTemporary;
   final Object? cause;
+}
 
-  bool get isTemporary =>
-      kind == EncryptedStoreFailureKind.secureStorageUnavailable;
+/// Returns true only when [error] carries a recognized temporary device-lock
+/// or transient Keystore unavailability signal, and no permanent cryptographic
+/// or configuration mismatch indicator.
+bool isRecognizedTemporarySecureStorageError(Object error) {
+  if (error is! PlatformException) return false;
+  final combined = '${error.code} ${error.message ?? ''} ${error.details ?? ''}'
+      .toLowerCase();
+  const permanentIndicators = [
+    'badpadding',
+    'bad padding',
+    'invalidkey',
+    'invalid key',
+    'illegalblocksize',
+    'illegal block size',
+    'key mismatch',
+    'algorithm',
+    'unsupported',
+    'migration failed',
+    'nosuchalgorithm',
+    'unrecoverable',
+    'permanently invalidated',
+  ];
+  if (permanentIndicators.any(combined.contains)) {
+    return false;
+  }
+  const temporaryIndicators = [
+    'temporarily unavailable',
+    'usernotauthenticated',
+    'user not authenticated',
+    'device is locked',
+    'keystore is locked',
+    'keyguard',
+  ];
+  return temporaryIndicators.any(combined.contains);
 }
 
 class ScanRecord {
@@ -189,6 +226,24 @@ class SecureAttendanceStore {
     return false;
   }
 
+  static EncryptedStoreException _classifySecureStorageError(Object error) {
+    final temporary = isRecognizedTemporarySecureStorageError(error);
+    return EncryptedStoreException(
+      kind: EncryptedStoreFailureKind.secureStorageUnavailable,
+      isTemporary: temporary,
+      userMessage: temporary
+          ? 'Secure key storage is temporarily unavailable. Unlock or restart '
+                'the device and try again. Existing attendance records were '
+                'preserved; if this continues, contact your coordinator '
+                'without clearing app storage.'
+          : 'Secure key storage could not be accessed. Existing attendance '
+                'records were preserved; do not clear app storage or '
+                'uninstall. Try restarting the device once, and contact your '
+                'coordinator if this continues.',
+      cause: error,
+    );
+  }
+
   static Future<String> _loadOrCreateKey(
     File databaseFile,
     SecureValueStore keyStore,
@@ -197,14 +252,7 @@ class SecureAttendanceStore {
     try {
       existing = await keyStore.read(encryptionKeyName);
     } catch (error) {
-      throw EncryptedStoreException(
-        kind: EncryptedStoreFailureKind.secureStorageUnavailable,
-        userMessage:
-            'Secure key storage is temporarily unavailable. Unlock or restart '
-            'the device and try again. Existing attendance records were '
-            'preserved; do not clear app storage or uninstall.',
-        cause: error,
-      );
+      throw _classifySecureStorageError(error);
     }
 
     final databaseExists = await databaseFile.exists();
@@ -252,22 +300,16 @@ class SecureAttendanceStore {
       await keyStore.write(encryptionKeyName, generated);
       verified = await keyStore.read(encryptionKeyName);
     } catch (error) {
-      throw EncryptedStoreException(
-        kind: EncryptedStoreFailureKind.secureStorageUnavailable,
-        userMessage:
-            'Secure key storage is temporarily unavailable. Unlock or restart '
-            'the device and try again. Existing attendance records were '
-            'preserved; do not clear app storage or uninstall.',
-        cause: error,
-      );
+      throw _classifySecureStorageError(error);
     }
     if (verified != generated) {
       throw EncryptedStoreException(
         kind: EncryptedStoreFailureKind.keyVerificationFailed,
         userMessage:
             'The new database encryption key could not be verified in secure '
-            'storage. Scanning is disabled; try again after restarting the '
-            'device.',
+            'storage. Scanning is disabled; try restarting the device once, '
+            'and contact your coordinator without clearing app storage if this '
+            'continues.',
       );
     }
     return generated;

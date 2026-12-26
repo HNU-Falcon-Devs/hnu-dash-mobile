@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hnu_dash_mobile/main.dart'
+    show startupConfigurationErrorMessage;
 import 'package:hnu_dash_mobile/offline_capture.dart';
 import 'package:hnu_dash_mobile/offline_v2.dart';
 import 'package:hnu_dash_mobile/offline_v2_gateway.dart';
@@ -205,7 +207,11 @@ void main() {
               .having(
                 (e) => e.userMessage,
                 'userMessage',
-                contains('do not clear app storage'),
+                allOf(
+                  contains('temporarily unavailable'),
+                  contains('contact your coordinator'),
+                  contains('without clearing app storage'),
+                ),
               ),
         ),
       );
@@ -357,6 +363,121 @@ void main() {
         wrongKey,
       );
       expect(await File(databasePath).readAsBytes(), originalBytes);
+    });
+
+    test('permanent or unknown secure-storage PlatformException is not '
+        'classified as temporary, retains coordinator escalation, and '
+        'preserves evidence', () async {
+      final initial = await openStore();
+      await initial.createPending(
+        eventId: eventA,
+        checkpointId: checkpointA,
+        studentId: 'SYNTHETIC-00105',
+      );
+      await initial.close();
+
+      final originalKey =
+          secrets.values[SecureAttendanceStore.encryptionKeyName];
+      final originalBytes = await File(databasePath).readAsBytes();
+
+      for (final error in <Object>[
+        PlatformException(
+          code: 'Exception encountered',
+          message: 'BadPaddingException: Key mismatch detected',
+        ),
+        PlatformException(
+          code: 'Exception encountered',
+          message: 'Unsupported algorithm configuration',
+        ),
+        PlatformException(
+          code: 'Exception encountered',
+          message: 'Unclassified storage error',
+        ),
+        StateError('Unexpected secure-storage failure'),
+      ]) {
+        secrets.globalReadError = error;
+        await expectLater(
+          openStore(),
+          throwsA(
+            isA<EncryptedStoreException>()
+                .having(
+                  (e) => e.kind,
+                  'kind',
+                  EncryptedStoreFailureKind.secureStorageUnavailable,
+                )
+                .having((e) => e.isTemporary, 'isTemporary', isFalse)
+                .having(
+                  (e) => e.userMessage,
+                  'userMessage',
+                  allOf(
+                    isNot(contains('temporarily unavailable')),
+                    contains('do not clear app storage'),
+                    contains('contact your coordinator'),
+                  ),
+                ),
+          ),
+        );
+      }
+
+      expect(
+        secrets.values[SecureAttendanceStore.encryptionKeyName],
+        originalKey,
+      );
+      expect(await File(databasePath).readAsBytes(), originalBytes);
+    });
+
+    test('initial key write failure and mismatched key read-back fail closed '
+        'with neutral guidance and coordinator escalation', () async {
+      secrets.globalWriteError = PlatformException(
+        code: 'Exception encountered',
+        message: 'KeyStore write failed with InvalidKeyException',
+      );
+
+      await expectLater(
+        openStore(),
+        throwsA(
+          isA<EncryptedStoreException>()
+              .having(
+                (e) => e.kind,
+                'kind',
+                EncryptedStoreFailureKind.secureStorageUnavailable,
+              )
+              .having((e) => e.isTemporary, 'isTemporary', isFalse)
+              .having(
+                (e) => e.userMessage,
+                'userMessage',
+                allOf(
+                  isNot(contains('temporarily unavailable')),
+                  contains('contact your coordinator'),
+                ),
+              ),
+        ),
+      );
+      expect(await File(databasePath).exists(), isFalse);
+
+      // Mismatched read-back triggers keyVerificationFailed.
+      final mismatchStore = _MismatchedReadBackSecureValueStore();
+      await expectLater(
+        openStore(keyStore: mismatchStore),
+        throwsA(
+          isA<EncryptedStoreException>()
+              .having(
+                (e) => e.kind,
+                'kind',
+                EncryptedStoreFailureKind.keyVerificationFailed,
+              )
+              .having((e) => e.isTemporary, 'isTemporary', isFalse)
+              .having(
+                (e) => e.userMessage,
+                'userMessage',
+                allOf(
+                  contains('contact your coordinator'),
+                  contains('without clearing app storage'),
+                ),
+              ),
+        ),
+      );
+      expect(await File(databasePath).exists(), isFalse);
     });
   });
 
@@ -621,5 +742,54 @@ void main() {
       expect(secure.values[SecureAttendanceStore.encryptionKeyName], dbKey);
       expect(secure.values[markerKey], '{"v":1}');
     });
+
+    test('startup guidance uses neutral wording with coordinator escalation '
+        'for unclassified Supabase initialization failures and temporary '
+        'wording only for recognized temporary storage errors', () {
+      for (final error in <Object>[
+        StateError('Supabase initialization failed'),
+        PlatformException(
+          code: 'Exception encountered',
+          message: 'BadPaddingException: Key mismatch',
+        ),
+        PlatformException(
+          code: 'Exception encountered',
+          message: 'Unknown platform error',
+        ),
+      ]) {
+        final message = startupConfigurationErrorMessage(error);
+        expect(message.toLowerCase(), isNot(contains('temporarily')));
+        expect(message.toLowerCase(), contains('do not clear app storage'));
+        expect(message.toLowerCase(), contains('contact your coordinator'));
+        expect(message.toLowerCase(), contains('preserved'));
+      }
+
+      final tempMessage = startupConfigurationErrorMessage(
+        PlatformException(
+          code: 'Exception encountered',
+          message: 'AndroidKeyStore temporarily unavailable',
+        ),
+      );
+      expect(tempMessage, contains('temporarily unavailable'));
+      expect(tempMessage.toLowerCase(), contains('do not clear app storage'));
+      expect(tempMessage.toLowerCase(), contains('contact your coordinator'));
+    });
   });
+}
+
+class _MismatchedReadBackSecureValueStore implements SecureValueStore {
+  String? _stored;
+
+  @override
+  Future<String?> read(String key) async => _stored == null ? null : '0' * 64;
+
+  @override
+  Future<void> write(String key, String value) async {
+    _stored = value;
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    _stored = null;
+  }
 }
