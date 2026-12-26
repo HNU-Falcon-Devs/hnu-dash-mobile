@@ -5,24 +5,16 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'dash_theme.dart';
 import 'development_scan_policy.dart';
 import 'scan_ingestion.dart';
-import 'secure_attendance_store.dart';
 import 'secure_supabase_storage.dart';
 import 'secure_value_store.dart';
 import 'staff_workspace.dart';
 
 @visibleForTesting
-String startupConfigurationErrorMessage(Object error) {
-  if (isRecognizedTemporarySecureStorageError(error)) {
-    return 'Secure sign-in storage is temporarily unavailable. Existing '
-        'attendance records were preserved; do not clear app storage or '
-        'uninstall. Unlock or restart the device and try again, or contact '
-        'your coordinator if this continues.';
-  }
-  return 'Could not initialize sign-in and secure device storage. Sign-in and '
-      'scanning are unavailable, and existing attendance records were '
-      'preserved. Do not clear app storage or uninstall; try restarting the '
-      'device once, and contact your coordinator if this continues.';
-}
+String startupConfigurationErrorMessage(Object error) =>
+    'Could not initialize sign-in and secure device storage. Sign-in and '
+    'scanning are unavailable, and existing attendance records were '
+    'preserved. Do not clear app storage or uninstall; try restarting the '
+    'device once, and contact your coordinator if this continues.';
 
 const _url = String.fromEnvironment('SUPABASE_URL');
 const _key = String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY');

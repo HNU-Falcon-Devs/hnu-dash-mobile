@@ -743,11 +743,16 @@ void main() {
       expect(secure.values[markerKey], '{"v":1}');
     });
 
-    test('startup guidance uses neutral wording with coordinator escalation '
-        'for unclassified Supabase initialization failures and temporary '
-        'wording only for recognized temporary storage errors', () {
+    test('startup guidance uses neutral, source-agnostic wording with '
+        'coordinator escalation for broad initialization failures including '
+        'unrelated PlatformExceptions with generic temporary-unavailability '
+        'text', () {
       for (final error in <Object>[
         StateError('Supabase initialization failed'),
+        PlatformException(
+          code: 'IOException',
+          message: 'Resource temporarily unavailable',
+        ),
         PlatformException(
           code: 'Exception encountered',
           message: 'BadPaddingException: Key mismatch',
@@ -756,6 +761,10 @@ void main() {
           code: 'Exception encountered',
           message: 'Unknown platform error',
         ),
+        PlatformException(
+          code: 'Exception encountered',
+          message: 'AndroidKeyStore temporarily unavailable',
+        ),
       ]) {
         final message = startupConfigurationErrorMessage(error);
         expect(message.toLowerCase(), isNot(contains('temporarily')));
@@ -763,16 +772,6 @@ void main() {
         expect(message.toLowerCase(), contains('contact your coordinator'));
         expect(message.toLowerCase(), contains('preserved'));
       }
-
-      final tempMessage = startupConfigurationErrorMessage(
-        PlatformException(
-          code: 'Exception encountered',
-          message: 'AndroidKeyStore temporarily unavailable',
-        ),
-      );
-      expect(tempMessage, contains('temporarily unavailable'));
-      expect(tempMessage.toLowerCase(), contains('do not clear app storage'));
-      expect(tempMessage.toLowerCase(), contains('contact your coordinator'));
     });
   });
 }
