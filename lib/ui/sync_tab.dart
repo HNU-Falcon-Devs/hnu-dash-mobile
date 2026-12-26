@@ -105,7 +105,7 @@ class DashSyncTab extends StatelessWidget {
   final VoidCallback onStartOfflineCapture;
   final ValueChanged<String?> onSelectSyncPreparation;
   final VoidCallback onSyncOffline;
-  final VoidCallback onReloadLocalEvidence;
+  final Future<void> Function() onReloadLocalEvidence;
   final ValueChanged<String?> onSelectStatusPreparation;
   final ValueChanged<int> onPagePreparations;
   final VoidCallback onCheckPreparationStatus;
@@ -469,7 +469,7 @@ class DashSyncTab extends StatelessWidget {
     return RefreshIndicator(
       onRefresh: () async {
         if (!scanBusy) {
-          onReloadLocalEvidence();
+          await onReloadLocalEvidence();
         }
       },
       child: ListView(
@@ -499,7 +499,12 @@ class DashSyncTab extends StatelessWidget {
               const SizedBox(height: DashSpace.md),
             ],
             if (!scanStoreReady && scanStoreError == null) ...[
-              const DashSkeletonCard(),
+              Semantics(
+                container: true,
+                liveRegion: true,
+                label: 'Loading your saved scans',
+                child: const DashSkeletonCard(),
+              ),
               const SizedBox(height: DashSpace.md),
             ],
             if (scanMessage != null) ...[
@@ -768,7 +773,7 @@ class DashSyncTab extends StatelessWidget {
                           children: [
                             Semantics(
                               button: true,
-                              label: 'Previous older offline events',
+                              label: 'Newer offline events',
                               child: TextButton(
                                 onPressed: scanBusy || preparationOffset == 0
                                     ? null
@@ -780,7 +785,7 @@ class DashSyncTab extends StatelessWidget {
                             ),
                             Semantics(
                               button: true,
-                              label: 'Next older offline events',
+                              label: 'Older offline events',
                               child: TextButton(
                                 onPressed: scanBusy || preparations.length < 10
                                     ? null

@@ -115,14 +115,14 @@ class DashEventsTab extends StatelessWidget {
       for (final e in legacyEvents) e.id,
       for (final p in v2Preparations) p.saved.scope.eventId,
     };
-    final filteredUnassigned = unassignedSummaries.where((s) {
-      if (s.assigned || assignedEventIds.contains(s.eventId)) return false;
-      if (selectedOrganizationId != null &&
-          s.organizationId != selectedOrganizationId) {
-        return false;
-      }
-      return true;
-    }).toList();
+    final allUnassigned = unassignedSummaries
+        .where((s) => !s.assigned && !assignedEventIds.contains(s.eventId))
+        .toList();
+    final filteredUnassigned = selectedOrganizationId == null
+        ? allUnassigned
+        : allUnassigned
+              .where((s) => s.organizationId == selectedOrganizationId)
+              .toList();
 
     // Event-wide terminal state closes capture for every saved preparation of
     // that event, including preparations retained from previous assignments.
@@ -131,23 +131,31 @@ class DashEventsTab extends StatelessWidget {
         if (e.terminal) e.eventId,
     };
 
-    // Local preparations not matched in currently visible discovered events
-    // (critical when offline or when discovery fails/lags).
-    final discoveredKeys = {
-      for (final e in filteredV2) '${e.eventId}|${e.assignmentId}',
+    // Local preparations not matched in discovered events (critical when
+    // offline or when discovery fails/lags).
+    final allDiscoveredKeys = {
+      for (final e in v2Events) '${e.eventId}|${e.assignmentId}',
     };
-    final standaloneLocalPreps = v2Preparations.where((p) {
+    final allStandaloneLocalPreps = v2Preparations.where((p) {
       final key = '${p.saved.scope.eventId}|${p.saved.scope.assignmentId}';
-      if (discoveredKeys.contains(key)) return false;
-      if (selectedOrganizationId != null &&
-          p.saved.scope.organizationId != selectedOrganizationId) {
-        return false;
-      }
+      if (allDiscoveredKeys.contains(key)) return false;
       final canCapture =
           p.saved.canCapture &&
           !terminalEventIds.contains(p.saved.scope.eventId);
       return canCapture || p.counts.unresolved > 0;
     }).toList();
+    final standaloneLocalPreps = selectedOrganizationId == null
+        ? allStandaloneLocalPreps
+        : allStandaloneLocalPreps
+              .where(
+                (p) => p.saved.scope.organizationId == selectedOrganizationId,
+              )
+              .toList();
+    final allEligibleCount =
+        v2Events.length +
+        legacyEvents.length +
+        allStandaloneLocalPreps.length +
+        allUnassigned.length;
 
     final showInitialV2Skeleton =
         supportsV2 && v2Loading && !v2LoadedOnce && v2Events.isEmpty;
@@ -220,9 +228,7 @@ class DashEventsTab extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.only(right: DashSpace.sm),
                     child: ChoiceChip(
-                      label: Text(
-                        'All (${v2Events.length + legacyEvents.length + standaloneLocalPreps.length + filteredUnassigned.length})',
-                      ),
+                      label: Text('All ($allEligibleCount)'),
                       selected: selectedOrganizationId == null,
                       onSelected: (_) => onSelectOrganization(null),
                     ),
