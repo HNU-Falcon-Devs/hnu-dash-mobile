@@ -48,8 +48,10 @@ Future<void> main() async {
       );
     } catch (_) {
       configurationError =
-          'Could not open secure storage. Sign-in and scanning are '
-          'unavailable. Contact your coordinator before changing app storage.';
+          'Could not open secure sign-in storage. Sign-in is temporarily '
+          'unavailable, and existing attendance records were preserved. '
+          'Unlock or restart the device and try again without clearing app '
+          'storage.';
     }
   }
 
