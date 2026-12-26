@@ -1428,6 +1428,24 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                         const SizedBox(height: DashSpace.md),
                         DashSummaryBox(
                           children: [
+                            RosterIdentityVisibility(
+                              lease: obs.rosterDisplayLease,
+                              builder: (visible) =>
+                                  _ScannerStudentIdentityBlock(
+                                    fullName: visible
+                                        ? obs.studentFullName
+                                        : null,
+                                    yearLevel: visible
+                                        ? obs.studentYearLevel
+                                        : null,
+                                  ),
+                            ),
+                            const Padding(
+                              padding: EdgeInsets.symmetric(
+                                vertical: DashSpace.sm + 2,
+                              ),
+                              child: Divider(),
+                            ),
                             DashKeyValueRow(
                               label: 'Student ID',
                               value: obs.maskedStudentId,

@@ -2319,15 +2319,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                   spacing: DashSpace.sm,
                   runSpacing: DashSpace.xs,
                   children: [
-                    DashStatusPill(
-                      status: eventIsOpen
-                          ? DashStatus.success
-                          : DashStatus.neutral,
-                      icon: eventIsOpen
-                          ? Icons.radio_button_checked_rounded
-                          : Icons.lock_outline_rounded,
-                      label: eventIsOpen ? 'Open' : event.state,
-                    ),
+                    dashEventStatePill(event.state),
                     if (event.offlineEnabled)
                       const DashStatusPill(
                         status: DashStatus.info,
@@ -2724,8 +2716,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           onSelectSyncPreparation: (id) =>
               setState(() => _syncPreparationId = id),
           onSyncOffline: _syncOffline,
-          onReloadLocalEvidence: () {
-            if (_account != null) unawaited(_refreshScanRecords(_account!));
+          onReloadLocalEvidence: () async {
+            final account = _account;
+            if (account == null) return;
+            await _refreshScanRecords(account);
           },
           onSelectStatusPreparation: (id) => setState(() {
             _statusPreparationId = id;

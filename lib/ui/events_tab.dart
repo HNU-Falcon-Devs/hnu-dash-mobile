@@ -84,50 +84,9 @@ class DashEventsTab extends StatelessWidget {
     return null;
   }
 
-  Widget _v2StatePill(String state) {
-    return switch (state) {
-      'OPEN' => const DashStatusPill(
-        status: DashStatus.success,
-        icon: Icons.radio_button_checked_rounded,
-        label: 'Open',
-      ),
-      'SYNCING' => const DashStatusPill(
-        status: DashStatus.info,
-        icon: Icons.cloud_upload_outlined,
-        label: 'Ready to upload',
-      ),
-      'FINALIZED' => const DashStatusPill(
-        status: DashStatus.neutral,
-        icon: Icons.verified_outlined,
-        label: 'Finalized',
-      ),
-      _ => const DashStatusPill(
-        status: DashStatus.neutral,
-        icon: Icons.edit_calendar_outlined,
-        label: 'Draft',
-      ),
-    };
-  }
+  Widget _v2StatePill(String state) => dashEventStatePill(state);
 
-  Widget _legacyStatePill(String state) {
-    return switch (state) {
-      'OPEN' => const DashStatusPill(
-        status: DashStatus.success,
-        icon: Icons.radio_button_checked_rounded,
-        label: 'Open',
-      ),
-      'CLOSED' => const DashStatusPill(
-        status: DashStatus.neutral,
-        icon: Icons.lock_outline_rounded,
-        label: 'Closed',
-      ),
-      _ => DashStatusPill(
-        status: DashStatus.neutral,
-        icon: Icons.event_outlined,
-        label: state,
-      ),
-    };
-  }
+  Widget _legacyStatePill(String state) => dashEventStatePill(state);
 
   @override
   Widget build(BuildContext context) {
@@ -156,14 +115,14 @@ class DashEventsTab extends StatelessWidget {
       for (final e in legacyEvents) e.id,
       for (final p in v2Preparations) p.saved.scope.eventId,
     };
-    final filteredUnassigned = unassignedSummaries.where((s) {
-      if (s.assigned || assignedEventIds.contains(s.eventId)) return false;
-      if (selectedOrganizationId != null &&
-          s.organizationId != selectedOrganizationId) {
-        return false;
-      }
-      return true;
-    }).toList();
+    final allUnassigned = unassignedSummaries
+        .where((s) => !s.assigned && !assignedEventIds.contains(s.eventId))
+        .toList();
+    final filteredUnassigned = selectedOrganizationId == null
+        ? allUnassigned
+        : allUnassigned
+              .where((s) => s.organizationId == selectedOrganizationId)
+              .toList();
 
     // Event-wide terminal state closes capture for every saved preparation of
     // that event, including preparations retained from previous assignments.
@@ -172,23 +131,31 @@ class DashEventsTab extends StatelessWidget {
         if (e.terminal) e.eventId,
     };
 
-    // Local preparations not matched in currently visible discovered events
-    // (critical when offline or when discovery fails/lags).
-    final discoveredKeys = {
-      for (final e in filteredV2) '${e.eventId}|${e.assignmentId}',
+    // Local preparations not matched in discovered events (critical when
+    // offline or when discovery fails/lags).
+    final allDiscoveredKeys = {
+      for (final e in v2Events) '${e.eventId}|${e.assignmentId}',
     };
-    final standaloneLocalPreps = v2Preparations.where((p) {
+    final allStandaloneLocalPreps = v2Preparations.where((p) {
       final key = '${p.saved.scope.eventId}|${p.saved.scope.assignmentId}';
-      if (discoveredKeys.contains(key)) return false;
-      if (selectedOrganizationId != null &&
-          p.saved.scope.organizationId != selectedOrganizationId) {
-        return false;
-      }
+      if (allDiscoveredKeys.contains(key)) return false;
       final canCapture =
           p.saved.canCapture &&
           !terminalEventIds.contains(p.saved.scope.eventId);
       return canCapture || p.counts.unresolved > 0;
     }).toList();
+    final standaloneLocalPreps = selectedOrganizationId == null
+        ? allStandaloneLocalPreps
+        : allStandaloneLocalPreps
+              .where(
+                (p) => p.saved.scope.organizationId == selectedOrganizationId,
+              )
+              .toList();
+    final allEligibleCount =
+        v2Events.length +
+        legacyEvents.length +
+        allStandaloneLocalPreps.length +
+        allUnassigned.length;
 
     final showInitialV2Skeleton =
         supportsV2 && v2Loading && !v2LoadedOnce && v2Events.isEmpty;
@@ -218,7 +185,7 @@ class DashEventsTab extends StatelessWidget {
               icon: Icons.lock_outline_rounded,
               title: 'Secure storage unavailable',
               message: scanStoreError!,
-              action: SizedBox.shrink(key: const Key('scan-store-error')),
+              messageKey: const Key('scan-store-error'),
             ),
             const SizedBox(height: DashSpace.md),
           ],
@@ -246,7 +213,7 @@ class DashEventsTab extends StatelessWidget {
                 icon: Icons.info_outline_rounded,
                 title: 'Status',
                 message: scanMessage!,
-                action: SizedBox.shrink(key: const Key('scan-result-message')),
+                messageKey: const Key('scan-result-message'),
               ),
             ),
             const SizedBox(height: DashSpace.md),
@@ -261,9 +228,7 @@ class DashEventsTab extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.only(right: DashSpace.sm),
                     child: ChoiceChip(
-                      label: Text(
-                        'All (${v2Events.length + legacyEvents.length})',
-                      ),
+                      label: Text('All ($allEligibleCount)'),
                       selected: selectedOrganizationId == null,
                       onSelected: (_) => onSelectOrganization(null),
                     ),
@@ -551,6 +516,7 @@ class DashEventsTab extends StatelessWidget {
     return DashEventCard(
       title: title,
       organization: orgName,
+      scheduleIcon: Icons.offline_pin_outlined,
       schedule: canScan
           ? 'Saved on this device · Ready for offline scanning'
           : 'Scanning closed · Saved scans kept on this device',
@@ -687,10 +653,6 @@ class DashEventsTab extends StatelessWidget {
         onPressed: enabled ? () => onOpenV2Event(event) : null,
         icon: const Icon(Icons.download_for_offline_outlined, size: 18),
         label: const Text('Save for offline'),
-      );
-      secondaryAction = OutlinedButton(
-        onPressed: enabled ? () => onOpenV2Event(event) : null,
-        child: const Text('Details'),
       );
     } else {
       primaryPill = _v2StatePill(event.state);

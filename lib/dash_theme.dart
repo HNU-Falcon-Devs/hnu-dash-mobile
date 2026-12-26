@@ -512,6 +512,7 @@ class DashNotice extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.message,
+    this.messageKey,
     this.action,
   });
 
@@ -519,6 +520,7 @@ class DashNotice extends StatelessWidget {
   final IconData icon;
   final String title;
   final String message;
+  final Key? messageKey;
   final Widget? action;
 
   @override
@@ -552,6 +554,7 @@ class DashNotice extends StatelessWidget {
                   const SizedBox(height: DashSpace.xs),
                   Text(
                     message,
+                    key: messageKey,
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: colors.foreground,
                     ),

@@ -169,7 +169,7 @@ class DashHomeView extends StatelessWidget {
               : organizationLabel(event.organizationId, organizationNames),
           subtitle: event.state == 'OPEN'
               ? (event.offlineEnabled ? 'Open · Offline capable' : 'Open')
-              : event.state,
+              : dashEventStateLabel(event.state),
           schedule: manilaWindow(event.start, event.end),
           status: event.state == 'OPEN'
               ? DashStatus.success
@@ -276,7 +276,7 @@ class DashHomeView extends StatelessWidget {
               icon: Icons.lock_outline_rounded,
               title: 'Secure storage unavailable',
               message: scanStoreError!,
-              action: const SizedBox.shrink(key: Key('scan-store-error')),
+              messageKey: const Key('scan-store-error'),
             ),
             const SizedBox(height: DashSpace.md),
           ],
@@ -288,7 +288,7 @@ class DashHomeView extends StatelessWidget {
                 icon: Icons.info_outline_rounded,
                 title: 'Status',
                 message: scanMessage!,
-                action: const SizedBox.shrink(key: Key('scan-result-message')),
+                messageKey: const Key('scan-result-message'),
               ),
             ),
             const SizedBox(height: DashSpace.md),
@@ -435,7 +435,7 @@ class DashHomeView extends StatelessWidget {
                                       children: [
                                         Text(
                                           item.title,
-                                          maxLines: 1,
+                                          maxLines: 2,
                                           overflow: TextOverflow.ellipsis,
                                           style: theme.textTheme.titleSmall
                                               ?.copyWith(
@@ -445,7 +445,7 @@ class DashHomeView extends StatelessWidget {
                                         const SizedBox(height: 2),
                                         Text(
                                           '${item.orgLabel} · ${item.subtitle}',
-                                          maxLines: 1,
+                                          maxLines: 2,
                                           overflow: TextOverflow.ellipsis,
                                           style: theme.textTheme.bodySmall,
                                         ),
@@ -487,15 +487,7 @@ class DashHomeView extends StatelessWidget {
                           organizationNames,
                         ),
                   schedule: manilaWindow(event.start, event.end),
-                  primaryPill: DashStatusPill(
-                    status: event.state == 'OPEN'
-                        ? DashStatus.success
-                        : DashStatus.neutral,
-                    icon: event.state == 'OPEN'
-                        ? Icons.radio_button_checked_rounded
-                        : Icons.lock_outline_rounded,
-                    label: event.state == 'OPEN' ? 'Open' : event.state,
-                  ),
+                  primaryPill: dashEventStatePill(event.state),
                   secondaryPill: event.offlineEnabled
                       ? const DashStatusPill(
                           status: DashStatus.info,
@@ -599,21 +591,23 @@ class _UpcomingStat extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.baseline,
-      textBaseline: TextBaseline.alphabetic,
-      children: [
-        Text(
-          '$count',
-          style: theme.textTheme.titleMedium?.copyWith(
-            fontWeight: FontWeight.w700,
-            fontFeatures: const [FontFeature.tabularFigures()],
+    return MergeSemantics(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
+        children: [
+          Text(
+            '$count',
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
-        ),
-        const SizedBox(width: 5),
-        Text(label, style: theme.textTheme.bodySmall),
-      ],
+          const SizedBox(width: 5),
+          Text(label, style: theme.textTheme.bodySmall),
+        ],
+      ),
     );
   }
 }
@@ -788,11 +782,12 @@ class _OrganizationHomeCard extends StatelessWidget {
                     vertical: DashSpace.sm + 3,
                   ),
                   child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Expanded(
                         child: Text(
                           line.title,
-                          maxLines: 1,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodyMedium?.copyWith(
                             fontWeight: FontWeight.w500,

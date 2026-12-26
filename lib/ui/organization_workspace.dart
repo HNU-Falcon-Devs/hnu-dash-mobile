@@ -76,35 +76,7 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
     return null;
   }
 
-  Widget _statePill(String state) {
-    return switch (state) {
-      'OPEN' => const DashStatusPill(
-        status: DashStatus.success,
-        icon: Icons.radio_button_checked_rounded,
-        label: 'Open',
-      ),
-      'SYNCING' => const DashStatusPill(
-        status: DashStatus.info,
-        icon: Icons.cloud_upload_outlined,
-        label: 'Ready to upload',
-      ),
-      'FINALIZED' => const DashStatusPill(
-        status: DashStatus.neutral,
-        icon: Icons.verified_outlined,
-        label: 'Finalized',
-      ),
-      'CLOSED' || 'LOCKED' => const DashStatusPill(
-        status: DashStatus.neutral,
-        icon: Icons.lock_outline_rounded,
-        label: 'Closed',
-      ),
-      _ => const DashStatusPill(
-        status: DashStatus.neutral,
-        icon: Icons.edit_calendar_outlined,
-        label: 'Draft',
-      ),
-    };
-  }
+  Widget _statePill(String state) => dashEventStatePill(state);
 
   Widget _buildV2AssignedCard(
     BuildContext context,
@@ -261,10 +233,14 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
     final assignedCount =
         orgV2.length + orgLegacy.length + standalonePreps.length;
     final totalCount = assignedCount + unassignedSummaries.length;
+    final showFilterChips = assignedCount > 0 && unassignedSummaries.isNotEmpty;
+    final effectiveFilter = showFilterChips ? _filter : _OrgEventFilter.all;
     final showAssigned =
-        _filter == _OrgEventFilter.all || _filter == _OrgEventFilter.assigned;
+        effectiveFilter == _OrgEventFilter.all ||
+        effectiveFilter == _OrgEventFilter.assigned;
     final showOrgWide =
-        _filter == _OrgEventFilter.all || _filter == _OrgEventFilter.orgWide;
+        effectiveFilter == _OrgEventFilter.all ||
+        effectiveFilter == _OrgEventFilter.orgWide;
 
     final memberMeta = widget.people != null
         ? '${widget.people!.length} '
@@ -279,7 +255,7 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
           DashSpace.lg,
           DashSpace.md,
           DashSpace.lg,
-          DashSpace.xxl,
+          DashSpace.xxl + MediaQuery.paddingOf(context).bottom,
         ),
         children: [
           DashOrgBanner(
@@ -294,7 +270,7 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
           ),
           const SizedBox(height: DashSpace.md),
 
-          if (assignedCount > 0 && unassignedSummaries.isNotEmpty) ...[
+          if (showFilterChips) ...[
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
@@ -439,7 +415,7 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
                   title: summary.title,
                   organization: org.name,
                   schedule: manilaWindow(summary.startsAt, summary.endsAt),
-                  primaryPill: _statePill(summary.state),
+                  primaryPill: dashEventStatePill(summary.state),
                   secondaryPill: const DashStatusPill(
                     status: DashStatus.neutral,
                     icon: Icons.visibility_outlined,
@@ -448,8 +424,34 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
                   onTap: widget.scanBusy
                       ? null
                       : () => widget.onOpenUnassignedSummary(summary),
+                  primaryAction: OutlinedButton(
+                    onPressed: widget.scanBusy
+                        ? null
+                        : () => widget.onOpenUnassignedSummary(summary),
+                    child: const Text('View summary'),
+                  ),
                 ),
               ),
+          ],
+
+          if (widget.eventSummariesError != null &&
+              widget.eventSummaries != null &&
+              widget.eventSummariesError!.kind !=
+                  OrganizationReadFailureKind.contractNotReleased) ...[
+            DashNotice(
+              status: DashStatus.warning,
+              icon: Icons.cloud_off_rounded,
+              title: 'Showing last loaded organization events',
+              message: widget.eventSummariesError!.message,
+              action: OutlinedButton.icon(
+                onPressed: widget.eventSummariesLoading
+                    ? null
+                    : () => widget.onRefresh(),
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Try again'),
+              ),
+            ),
+            const SizedBox(height: DashSpace.md),
           ],
 
           // Never misrepresent a failed or pending-release summary read as an
@@ -510,8 +512,6 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
   }
 
   Widget _buildPeopleTab(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     final people = widget.people;
 
     if (widget.peopleLoading && people == null) {
@@ -570,7 +570,7 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
           DashSpace.lg,
           DashSpace.md,
           DashSpace.lg,
-          DashSpace.xxl,
+          DashSpace.xxl + MediaQuery.paddingOf(context).bottom,
         ),
         children: [
           DashSectionHeader(
@@ -631,13 +631,19 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
                 '${widget.offline ? 'Refresh when you\'re back online to see updates.' : 'Membership changes are managed on HNU DASH Web.'}',
           ),
           if (widget.peopleError != null && people != null) ...[
-            const SizedBox(height: DashSpace.sm),
-            Text(
-              'Showing last loaded list. Refresh when you\'re back online.',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
+            const SizedBox(height: DashSpace.md),
+            DashNotice(
+              status: DashStatus.warning,
+              icon: Icons.cloud_off_rounded,
+              title: 'Showing last loaded list',
+              message: 'Refresh when you\'re back online to see updates.',
+              action: OutlinedButton.icon(
+                onPressed: widget.peopleLoading
+                    ? null
+                    : () => widget.onRefresh(),
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Try again'),
               ),
-              textAlign: TextAlign.center,
             ),
           ],
         ],
@@ -748,44 +754,51 @@ class _PersonRow extends StatelessWidget {
         ? dashInitials(person.fullName, fallback: 'M')
         : '?';
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: DashSpace.sm),
-      child: Row(
-        children: [
-          Container(
-            width: 38,
-            height: 38,
-            decoration: BoxDecoration(
-              color: isHead ? scheme.primaryContainer : scheme.surfaceContainer,
-              shape: BoxShape.circle,
-              border: Border.all(
+    return Semantics(
+      container: true,
+      label: '${person.displayName}, ${person.roleDisplayLabel}',
+      excludeSemantics: true,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: DashSpace.sm),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
                 color: isHead
-                    ? scheme.primary.withValues(alpha: 0.30)
-                    : scheme.outlineVariant,
+                    ? scheme.primaryContainer
+                    : scheme.surfaceContainer,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: isHead
+                      ? scheme.primary.withValues(alpha: 0.30)
+                      : scheme.outlineVariant,
+                ),
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                initials,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: isHead
+                      ? scheme.onPrimaryContainer
+                      : scheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
-            alignment: Alignment.center,
-            child: Text(
-              initials,
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: isHead
-                    ? scheme.onPrimaryContainer
-                    : scheme.onSurfaceVariant,
-                fontWeight: FontWeight.w700,
+            const SizedBox(width: DashSpace.md),
+            Expanded(
+              child: Text(
+                person.displayName,
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  fontWeight: hasName ? FontWeight.w500 : FontWeight.w400,
+                  color: hasName ? scheme.onSurface : scheme.onSurfaceVariant,
+                ),
               ),
             ),
-          ),
-          const SizedBox(width: DashSpace.md),
-          Expanded(
-            child: Text(
-              person.displayName,
-              style: theme.textTheme.bodyLarge?.copyWith(
-                fontWeight: hasName ? FontWeight.w500 : FontWeight.w400,
-                color: hasName ? scheme.onSurface : scheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

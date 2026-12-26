@@ -225,8 +225,8 @@ class _DashSignInViewState extends State<DashSignInView>
                                               widget.errorTitle ??
                                               'Sign-in unavailable',
                                           message: widget.error!,
-                                          action: const SizedBox.shrink(
-                                            key: Key('workspace-error'),
+                                          messageKey: const Key(
+                                            'workspace-error',
                                           ),
                                         ),
                                       ),
