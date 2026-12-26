@@ -700,4 +700,172 @@ void main() {
       expect(find.text('Student details unavailable'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'WP04: DashCheckpointCard keeps long checkpoint names distinguishable with >= 48x48dp target at 320x640 and 2.0x scale',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      const longA = 'Main Auditorium North Entrance — Upper Mezzanine Gate A';
+      const longB = 'Main Auditorium North Entrance — Upper Mezzanine Gate B';
+      var tapped = '';
+
+      await tester.pumpWidget(
+        _wrap(
+          ListView(
+            padding: const EdgeInsets.all(DashSpace.md),
+            children: [
+              DashCheckpointCard(
+                label: longA,
+                direction: 'IN',
+                windowLabel: '08:00 – 12:00 PHT',
+                selected: true,
+                onTap: () => tapped = 'A',
+              ),
+              DashCheckpointCard(
+                label: longB,
+                direction: 'OUT',
+                windowLabel: '12:00 – 14:00 PHT',
+                selected: false,
+                onTap: () => tapped = 'B',
+              ),
+            ],
+          ),
+          textScale: 2.0,
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.text(longA), findsOneWidget);
+      expect(find.text(longB), findsOneWidget);
+
+      final cardASize = tester.getSize(find.byType(DashCheckpointCard).first);
+      expect(cardASize.width, greaterThanOrEqualTo(48));
+      expect(cardASize.height, greaterThanOrEqualTo(48));
+
+      await tester.tap(find.text(longB));
+      expect(tapped, 'B');
+    },
+  );
+
+  test('WP05: dashDispositionLabel matches only the 5 exact stored values and falls back for uppercase, whitespace-padded, empty, or unknown values', () {
+    expect(dashDispositionLabel('completed'), 'Completed');
+    expect(dashDispositionLabel('missing'), 'Missing');
+    expect(dashDispositionLabel('lost'), 'Lost');
+    expect(dashDispositionLabel('revoked'), 'Access revoked');
+    expect(dashDispositionLabel('undrained'), 'Uploads incomplete');
+    expect(dashDispositionLabel('COMPLETED'), 'Unrecognized accounting status');
+    expect(dashDispositionLabel('Undrained'), 'Unrecognized accounting status');
+    expect(
+      dashDispositionLabel(' completed '),
+      'Unrecognized accounting status',
+    );
+    expect(
+      dashDispositionLabel('\trevoked\n'),
+      'Unrecognized accounting status',
+    );
+    expect(dashDispositionLabel(''), 'Unrecognized accounting status');
+    expect(dashDispositionLabel('   '), 'Unrecognized accounting status');
+    expect(
+      dashDispositionLabel('unexpected_backend_enum'),
+      'Unrecognized accounting status',
+    );
+  });
+
+  testWidgets(
+    'WP05: DashSyncTab renders plain-language disposition with uploaded count and DashTechnicalDisclosure preserves null wording and copyable IDs',
+    (tester) async {
+      final prep = OfflineFixture(DateTime.utc(2026, 12, 26, 0, 0))
+          .parse(requestId);
+      final accounting = OfflineAccounting(
+        'undrained',
+        3,
+        null,
+        DateTime.utc(2026, 12, 26, 1, 0),
+      );
+      final summary = OfflinePreparationSummary(
+        prep,
+        const OfflineQueueCounts(0, 0, 3),
+        null,
+        accounting,
+      );
+
+      await tester.pumpWidget(
+        _wrap(
+          DashSyncTab(
+            supportsV2: false,
+            supportsLegacyOffline: true,
+            scanGatewayAvailable: true,
+            scanStoreReady: true,
+            scanStoreError: null,
+            scanBusy: false,
+            busy: false,
+            offlineMode: false,
+            offlinePreparation: null,
+            offlineCheckpoint: null,
+            scanMessage: null,
+            hasUnresolvedScans: false,
+            v2Preparations: const [],
+            organizationNames: const {},
+            installationUnresolved: 0,
+            scanRecords: const [],
+            offlineCounts: const OfflineQueueCounts(0, 0, 3),
+            offlineSyncGroups: const [],
+            syncPreparationId: null,
+            preparations: [summary],
+            statusPreparationId: prep.id,
+            selectedPreparation: summary,
+            preparationStatus: null,
+            preparationOffset: 0,
+            offlineRecords: const [],
+            offlineOffset: 0,
+            offlineTotal: 0,
+            canCaptureOffline: false,
+            mayComplete: false,
+            onOpenV2Preparation: (_, {autoResume = false}) {},
+            onOpenV2Workspace: () {},
+            onEnterOffline: () {},
+            onExitOffline: () {},
+            onSelectOfflineCheckpoint: (_) {},
+            onStartOfflineCapture: () {},
+            onRetryOnlineScan: (_) {},
+            onSelectSyncPreparation: (_) {},
+            onSyncOffline: () {},
+            onReloadLocalEvidence: () async {},
+            onSelectStatusPreparation: (_) {},
+            onPagePreparations: (_) {},
+            onCheckPreparationStatus: () {},
+            onCompleteSelectedPreparation: () {},
+            onPageOfflineRecords: (_) {},
+          ),
+        ),
+      );
+
+      expect(find.text('Uploads incomplete (3 uploaded)'), findsOneWidget);
+      expect(find.textContaining('undrained'), findsNothing);
+
+      // Verify DashTechnicalDisclosure preserves null-state wording and copyable IDs.
+      await tester.pumpWidget(
+        _wrap(
+          DashTechnicalDisclosure(
+            initiallyExpanded: true,
+            rows: [
+              (label: 'Event ID', value: _eventB, copyable: true),
+              (label: 'Preparation ID', value: _prepB, copyable: true),
+              (
+                label: 'Retained accounting',
+                value: 'Not declared',
+                copyable: false,
+              ),
+            ],
+          ),
+        ),
+      );
+      expect(find.text('Not declared'), findsOneWidget);
+      expect(find.text(_eventB), findsOneWidget);
+      expect(find.text(_prepB), findsOneWidget);
+      expect(find.byIcon(Icons.copy_rounded), findsNWidgets(2));
+    },
+  );
 }
