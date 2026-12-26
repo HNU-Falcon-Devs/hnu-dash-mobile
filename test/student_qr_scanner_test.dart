@@ -411,10 +411,12 @@ void main() {
   );
 
   testWidgets(
-    'duplicate scan during observation shows Already scanned feedback and resumes on dismiss',
+    'WP02: duplicate during observation shows non-blocking warning toast, suppresses consecutive repeats, and allows different student immediately',
     (tester) async {
       void Function(String?)? emitQr;
       var cancelCalls = 0;
+      final observedIds = <String>[];
+      final detectionStates = <bool>[];
 
       await tester.pumpWidget(
         MaterialApp(
@@ -440,10 +442,20 @@ void main() {
               confirmTitle: 'Confirm local capture',
               confirmActionLabel: 'Save & next',
               confirmNotice: 'Encrypted local storage.',
-              onObserve: (_) async {
-                throw const ScannerDuplicateException(
-                  '••••3456 is already scanned locally for this checkpoint. '
-                  'Existing evidence is preserved.',
+              onDetectionActiveChanged: detectionStates.add,
+              onObserve: (id) async {
+                observedIds.add(id);
+                if (id == '00000123456') {
+                  throw const ScannerDuplicateException(
+                    '••••3456 is already scanned locally for this checkpoint. '
+                    'Existing evidence is preserved.',
+                  );
+                }
+                return ScannerObservation(
+                  studentId: id,
+                  maskedStudentId: maskStudentId(id),
+                  checkpointLabel: 'Gate In',
+                  checkpointDirection: 'IN',
                 );
               },
               onConfirm: () async =>
@@ -455,26 +467,50 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      // First duplicate triggers warning toast (non-blocking) and re-arms detection.
       emitQr!('00000123456');
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump();
 
-      expect(find.text('Already scanned'), findsOneWidget);
+      expect(find.text('Already scanned'), findsNothing);
+      expect(find.text('Try again'), findsNothing);
       expect(
         find.textContaining('••••3456 is already scanned locally'),
         findsOneWidget,
       );
       expect(cancelCalls, 1);
+      expect(observedIds, ['00000123456']);
+      expect(detectionStates, [false, true]);
 
-      await tester.tap(find.text('Try again'));
-      await tester.pumpAndSettle();
-      expect(find.text('Already scanned'), findsNothing);
+      // Consecutive callbacks for the same held QR are suppressed without
+      // additional onObserve calls, camera pause/restart, or cancel calls.
+      emitQr!('00000123456');
+      emitQr!('00000123456');
+      await tester.pump();
+      expect(observedIds, ['00000123456']);
+      expect(cancelCalls, 1);
+      expect(detectionStates, [false, true]);
+
+      // Different student immediately proceeds to explicit confirmation.
+      emitQr!('SYNTHETIC-002');
+      await tester.pump();
+      await tester.pump();
+      expect(observedIds, ['00000123456', 'SYNTHETIC-002']);
+      expect(find.text('Confirm local capture'), findsOneWidget);
+      expect(find.text('Save & next'), findsOneWidget);
+
+      // Flush pending toast timer cleanly before teardown.
+      await tester.pump(const Duration(seconds: 4));
     },
   );
 
   testWidgets(
-    'duplicate race during confirmation shows Already scanned feedback instead of generic error',
+    'WP02: duplicate race during confirmation shows non-blocking warning toast, preserves saved count, and suppresses repeats',
     (tester) async {
       void Function(String?)? emitQr;
+      var observeCalls = 0;
+      var cancelCalls = 0;
+      final detectionStates = <bool>[];
 
       await tester.pumpWidget(
         MaterialApp(
@@ -500,6 +536,220 @@ void main() {
               confirmTitle: 'Confirm local capture',
               confirmActionLabel: 'Save & next',
               confirmNotice: 'Encrypted local storage.',
+              onDetectionActiveChanged: detectionStates.add,
+              onObserve: (id) async {
+                observeCalls++;
+                return ScannerObservation(
+                  studentId: id,
+                  maskedStudentId: maskStudentId(id),
+                  checkpointLabel: 'Gate In',
+                  checkpointDirection: 'IN',
+                );
+              },
+              onConfirm: () async {
+                throw const ScannerDuplicateException(
+                  '••••3456 is already scanned and submitted for this checkpoint. '
+                  'Existing evidence is preserved.',
+                );
+              },
+              onCancel: () => cancelCalls++,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      emitQr!('00000123456');
+      await tester.pump();
+      await tester.pump();
+      await tester.tap(find.text('Save & next'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Already scanned'), findsNothing);
+      expect(find.text('Couldn\'t save scan'), findsNothing);
+      expect(
+        find.textContaining('already scanned and submitted'),
+        findsOneWidget,
+      );
+      expect(find.text('Offline · 1 queued'), findsOneWidget);
+      expect(cancelCalls, 1);
+      expect(detectionStates.last, isTrue);
+
+      // Repeated callback for same QR stays suppressed.
+      emitQr!('00000123456');
+      await tester.pump();
+      expect(observeCalls, 1);
+
+      await tester.pump(const Duration(seconds: 4));
+    },
+  );
+
+  testWidgets(
+    'WP02: checkpoint change, lifecycle inactive/resume, and account event reset suppression; late duplicate cannot restore stale suppression',
+    (tester) async {
+      void Function(String?)? emitQr;
+      var observeCalls = 0;
+      var selectedCheckpoint = 'cp-1';
+      final accountController = StreamController<String?>.broadcast();
+      addTearDown(accountController.close);
+      Completer<ScannerObservation>? delayedObserve;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StudentQrScannerPage(
+            scannerBuilder: (_, onValue, _) {
+              emitQr = onValue;
+              return const SizedBox.expand();
+            },
+            session: ScannerSessionConfig(
+              eventTitle: 'QA Event',
+              organizationLabel: 'DASH QA Organization',
+              checkpoints: const [
+                ScannerCheckpointOption(
+                  id: 'cp-1',
+                  label: 'Gate In',
+                  direction: 'IN',
+                  windowLabel: '08:00 – 12:00 PHT',
+                ),
+                ScannerCheckpointOption(
+                  id: 'cp-2',
+                  label: 'Gate Out',
+                  direction: 'OUT',
+                  windowLabel: '12:00 – 14:00 PHT',
+                ),
+              ],
+              initialCheckpointId: 'cp-1',
+              initialSavedCount: 0,
+              isLocalOnly: true,
+              confirmTitle: 'Confirm local capture',
+              confirmActionLabel: 'Save & next',
+              confirmNotice: 'Encrypted local storage.',
+              accountChanges: accountController.stream,
+              isSessionValid: () => true,
+              onSelectCheckpoint: (id) => selectedCheckpoint = id,
+              onObserve: (id) async {
+                observeCalls++;
+                if (delayedObserve != null) {
+                  return delayedObserve.future;
+                }
+                throw const ScannerDuplicateException(
+                  '••••3456 already scanned.',
+                );
+              },
+              onConfirm: () async =>
+                  const ScannerCommitResult(feedbackMessage: 'Saved'),
+              onCancel: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Trigger duplicate and verify suppression.
+      emitQr!('00000123456');
+      await tester.pump();
+      await tester.pump();
+      expect(observeCalls, 1);
+
+      emitQr!('00000123456');
+      await tester.pump();
+      expect(observeCalls, 1);
+
+      // 2. Switch checkpoint -> clears suppression.
+      await tester.tap(find.byKey(const Key('scanner-checkpoint-switcher')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Gate Out'));
+      await tester.pumpAndSettle();
+      expect(selectedCheckpoint, 'cp-2');
+
+      emitQr!('00000123456');
+      await tester.pump();
+      await tester.pump();
+      expect(observeCalls, 2);
+
+      // 3. Inactive -> resumed clears suppression.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+
+      emitQr!('00000123456');
+      await tester.pump();
+      await tester.pump();
+      expect(observeCalls, 3);
+
+      // 4. Account change event clears suppression.
+      accountController.add('staff-revalidated');
+      await tester.pump();
+
+      emitQr!('00000123456');
+      await tester.pump();
+      await tester.pump();
+      expect(observeCalls, 4);
+
+      // 5. Late async duplicate after lifecycle invalidation cannot repopulate suppression.
+      accountController.add('staff-revalidated');
+      await tester.pump();
+      delayedObserve = Completer<ScannerObservation>();
+      emitQr!('00000123456');
+      await tester.pump();
+      expect(observeCalls, 5);
+
+      // Lifecycle goes inactive while onObserve is in flight.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+
+      // Late duplicate completes after invalidation.
+      delayedObserve.completeError(
+        const ScannerDuplicateException('Late duplicate'),
+      );
+      await tester.pump();
+      delayedObserve = null;
+
+      // Resume foreground: same QR must NOT be suppressed by the late error.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      emitQr!('00000123456');
+      await tester.pump();
+      await tester.pump();
+      expect(observeCalls, 6);
+
+      await tester.pump(const Duration(seconds: 4));
+    },
+  );
+
+  testWidgets(
+    'WP02: genuine persistence failure and blocked claim remain blocking with detection paused until explicit Try again',
+    (tester) async {
+      void Function(String?)? emitQr;
+      final detectionStates = <bool>[];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StudentQrScannerPage(
+            scannerBuilder: (_, onValue, _) {
+              emitQr = onValue;
+              return const SizedBox.expand();
+            },
+            session: ScannerSessionConfig(
+              eventTitle: 'QA Event',
+              organizationLabel: 'DASH QA Organization',
+              checkpoints: const [
+                ScannerCheckpointOption(
+                  id: 'cp-1',
+                  label: 'Gate In',
+                  direction: 'IN',
+                  windowLabel: '08:00 – 12:00 PHT',
+                ),
+              ],
+              initialCheckpointId: 'cp-1',
+              initialSavedCount: 1,
+              isLocalOnly: true,
+              confirmTitle: 'Confirm local capture',
+              confirmActionLabel: 'Save & next',
+              confirmNotice: 'Encrypted local storage.',
+              onDetectionActiveChanged: detectionStates.add,
               onObserve: (id) async => ScannerObservation(
                 studentId: id,
                 maskedStudentId: maskStudentId(id),
@@ -507,9 +757,8 @@ void main() {
                 checkpointDirection: 'IN',
               ),
               onConfirm: () async {
-                throw const ScannerDuplicateException(
-                  '••••3456 is already scanned and submitted for this checkpoint. '
-                  'Existing evidence is preserved.',
+                throw StateError(
+                  'Resolve or escalate the original evidence first.',
                 );
               },
               onCancel: () {},
@@ -524,12 +773,139 @@ void main() {
       await tester.tap(find.text('Save & next'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Already scanned'), findsOneWidget);
-      expect(
-        find.textContaining('already scanned and submitted'),
-        findsOneWidget,
+      expect(find.text('Couldn\'t save scan'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      expect(detectionStates.last, isFalse);
+
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Couldn\'t save scan'), findsNothing);
+      expect(detectionStates.last, isTrue);
+    },
+  );
+
+  testWidgets(
+    'WP04: complete scanner screen at 320x640 and 2.0x text scale keeps long checkpoint names, warning toast, camera viewport, targets, semantics, and confirmation lock accessible',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      void Function(String?)? emitQr;
+      const longCpA = 'Main Auditorium North Entrance — Upper Mezzanine Gate A';
+      const longCpB = 'Main Auditorium North Entrance — Upper Mezzanine Gate B';
+      final cameraKey = GlobalKey();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(320, 640),
+              padding: EdgeInsets.only(top: 24, bottom: 16),
+              textScaler: TextScaler.linear(2.0),
+            ),
+            child: StudentQrScannerPage(
+              scannerBuilder: (_, onValue, _) {
+                emitQr = onValue;
+                return ColoredBox(key: cameraKey, color: Colors.black);
+              },
+              session: ScannerSessionConfig(
+                eventTitle: 'Annual Campus Orientation Assembly',
+                organizationLabel: 'College of Computer Studies',
+                checkpoints: const [
+                  ScannerCheckpointOption(
+                    id: 'cp-a',
+                    label: longCpA,
+                    direction: 'IN',
+                    windowLabel: '08:00 – 12:00 PHT',
+                  ),
+                  ScannerCheckpointOption(
+                    id: 'cp-b',
+                    label: longCpB,
+                    direction: 'OUT',
+                    windowLabel: '12:00 – 14:00 PHT',
+                  ),
+                ],
+                initialCheckpointId: 'cp-a',
+                initialSavedCount: 4,
+                isLocalOnly: true,
+                confirmTitle: 'Confirm local capture',
+                confirmActionLabel: 'Save & next',
+                confirmNotice: 'Encrypted local storage.',
+                onSelectCheckpoint: (_) {},
+                onObserve: (id) async {
+                  if (id == '00000123456') {
+                    throw const ScannerDuplicateException(
+                      '••••3456 was already scanned on this device for this checkpoint. '
+                      'No duplicate was saved.',
+                    );
+                  }
+                  return ScannerObservation(
+                    studentId: id,
+                    maskedStudentId: maskStudentId(id),
+                    checkpointLabel: longCpA,
+                    checkpointDirection: 'IN',
+                  );
+                },
+                onConfirm: () async =>
+                    const ScannerCommitResult(feedbackMessage: 'Saved'),
+                onCancel: () {},
+              ),
+            ),
+          ),
+        ),
       );
-      expect(find.text('Could not save scan'), findsNothing);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // Long checkpoint name remains distinguishable (not arbitrarily truncated).
+      expect(find.text(longCpA), findsOneWidget);
+
+      // Interactive switcher target meets >= 48x48dp Android guidance.
+      final switcherFinder = find.byKey(
+        const Key('scanner-checkpoint-switcher'),
+      );
+      final switcherSize = tester.getSize(switcherFinder);
+      expect(switcherSize.width, greaterThanOrEqualTo(48));
+      expect(switcherSize.height, greaterThanOrEqualTo(48));
+
+      // Semantics expose full checkpoint identity, direction, and switchability.
+      final semanticsHandle = tester.ensureSemantics();
+      try {
+        expect(
+          tester.getSemantics(switcherFinder).label,
+          contains('Checkpoint $longCpA, IN. Tap to switch'),
+        );
+
+        // Camera surface retains positive usable viewport height.
+        final cameraSize = tester.getSize(find.byKey(cameraKey));
+        expect(cameraSize.height, greaterThan(100));
+
+        // Warning toast remains visible without overflow.
+        emitQr!('00000123456');
+        await tester.pump();
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.textContaining('••••3456 was already scanned on this device'),
+          findsOneWidget,
+        );
+
+        // Confirmation locks checkpoint switching and announces locked state.
+        emitQr!('SYNTHETIC-002');
+        await tester.pump();
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Confirm local capture'), findsOneWidget);
+        expect(
+          tester.getSemantics(switcherFinder).label,
+          contains('Locked during confirmation'),
+        );
+
+        await tester.pump(const Duration(seconds: 4));
+      } finally {
+        semanticsHandle.dispose();
+      }
     },
   );
 }

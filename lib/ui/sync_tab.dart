@@ -821,7 +821,7 @@ class DashSyncTab extends StatelessWidget {
                                 DashKeyValueRow(
                                   label: 'Recorded status',
                                   value:
-                                      '${item.accounting!.disposition} '
+                                      '${dashDispositionLabel(item.accounting!.disposition)} '
                                       '(${item.accounting!.uploaded} uploaded)',
                                 ),
                               DashKeyValueRow(

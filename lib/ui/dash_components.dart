@@ -330,6 +330,20 @@ String dashEventStateLabel(String state) {
   };
 }
 
+/// Presentation-only plain-language label for stored offline accounting
+/// dispositions. Unknown or empty values never imply completion and never
+/// expose unrestricted raw strings in primary UI.
+String dashDispositionLabel(String disposition) {
+  return switch (disposition.trim().toLowerCase()) {
+    'completed' => 'Completed',
+    'missing' => 'Missing',
+    'lost' => 'Lost',
+    'revoked' => 'Access revoked',
+    'undrained' => 'Uploads incomplete',
+    _ => 'Unrecognized accounting status',
+  };
+}
+
 /// Consistent status pill for backend event lifecycle states.
 Widget dashEventStatePill(String state) {
   return switch (state.toUpperCase()) {

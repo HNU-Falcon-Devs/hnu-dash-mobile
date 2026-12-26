@@ -1454,7 +1454,9 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
             ),
             (
               label: 'Retained accounting',
-              value: saved.disposition ?? 'Not declared',
+              value: saved.disposition == null
+                  ? 'Not declared'
+                  : dashDispositionLabel(saved.disposition!),
               copyable: false,
             ),
             if (saved.intent != null)

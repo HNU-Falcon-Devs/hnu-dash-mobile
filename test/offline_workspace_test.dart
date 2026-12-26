@@ -232,7 +232,7 @@ void main() {
       await tester.tap(find.text('Finish & submit count').last);
       await tester.pumpAndSettle();
       expect(scans.completionCalls, 1);
-      expect(find.textContaining('completed (0 uploaded)'), findsOneWidget);
+      expect(find.textContaining('Completed (0 uploaded)'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
     },
