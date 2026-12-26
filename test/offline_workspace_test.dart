@@ -214,22 +214,22 @@ void main() {
       }
 
       await tap('Synthetic Assembly');
-      await tap('Prepare offline (online)');
-      await tap('Open Sync');
-      await tap('Select preparation for status');
-      await tester.tap(find.text('Synthetic Assembly\n$preparationA').last);
+      await tap('Save for offline');
+      await tap('Open Uploads');
+      await tap('Choose an event');
+      await tester.tap(find.text('Synthetic Assembly').last);
       await tester.pumpAndSettle();
       expect(scans.completionCalls, 0);
-      await tap('Check server status (online)');
+      await tap('Check event status');
       expect(scans.statusCalls, 1);
-      await tap('Complete preparation (online)');
-      expect(find.text('Confirm immutable completion'), findsOneWidget);
+      await tap('Finish & submit count');
+      expect(find.text('Finish uploading for this event?'), findsOneWidget);
       expect(scans.completionCalls, 0);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(scans.completionCalls, 0);
-      await tap('Complete preparation (online)');
-      await tester.tap(find.text('Declare completion'));
+      await tap('Finish & submit count');
+      await tester.tap(find.text('Finish & submit count').last);
       await tester.pumpAndSettle();
       expect(scans.completionCalls, 1);
       expect(find.textContaining('completed (0 uploaded)'), findsOneWidget);
@@ -294,49 +294,46 @@ void main() {
 
     await tap('Synthetic Assembly');
     expect(scans.preparationCalls, 0);
-    await tap('Prepare offline (online)');
+    await tap('Save for offline');
     expect(scans.preparationCalls, 1);
     await tester.scrollUntilVisible(
-      find.text('Preparation saved. Open Sync to enter offline mode.'),
+      find.text(
+        'This event is saved for offline scanning. Open Uploads to start offline scanning.',
+      ),
       100,
     );
     expect(
-      find.text('Preparation saved. Open Sync to enter offline mode.'),
+      find.text(
+        'This event is saved for offline scanning. Open Uploads to start offline scanning.',
+      ),
       findsOneWidget,
     );
     expect(scans.saved, 0);
-    await tap('Open Sync');
-    await tap('Enter offline capture mode');
+    await tap('Open Uploads');
+    await tap('Start offline scanning');
     await tester.binding.handlePopRoute();
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.textContaining('OFFLINE MODE'), findsOneWidget);
-    expect(
-      find.text('Exit offline capture mode before leaving.'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('Offline scanning'), findsOneWidget);
+    expect(find.text('Exit offline scanning before leaving.'), findsOneWidget);
     expect(scans.saved, 0);
     await tap('Entrance');
-    await tap(
-      closedAlpha ? 'Scan HNU ID offline' : 'Scan synthetic ID offline',
-    );
+    await tap(closedAlpha ? 'Scan HNU ID offline' : 'Scan test ID offline');
     await tester.tap(find.text('Use synthetic QR'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Confirm offline capture'), findsOneWidget);
+    expect(find.text('Confirm offline scan'), findsOneWidget);
     expect(find.text('••••3456'), findsOneWidget);
     expect(scans.saved, 0);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(scans.saved, 0);
-    await tap(
-      closedAlpha ? 'Scan HNU ID offline' : 'Scan synthetic ID offline',
-    );
+    await tap(closedAlpha ? 'Scan HNU ID offline' : 'Scan test ID offline');
     await tester.tap(find.text('Use synthetic QR'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump(const Duration(milliseconds: 500));
-    await tester.tap(find.text('Save offline claim'));
+    await tester.tap(find.text('Save scan'));
     await tester.pumpAndSettle();
     expect(scans.saved, 1);
     expect(scans.captures, isEmpty);
@@ -349,26 +346,21 @@ void main() {
       ),
       findsOneWidget,
     );
-    await tap('Exit offline capture mode');
-    await tester.scrollUntilVisible(
-      find.text('Sync queued claims (online)'),
-      150,
-    );
-    await tester.ensureVisible(find.text('Sync queued claims (online)'));
+    await tap('Exit offline scanning');
+    await tester.scrollUntilVisible(find.text('Upload saved scans'), 150);
+    await tester.ensureVisible(find.text('Upload saved scans'));
     expect(
       tester
           .widget<OutlinedButton>(
-            find.widgetWithText(OutlinedButton, 'Sync queued claims (online)'),
+            find.widgetWithText(OutlinedButton, 'Upload saved scans'),
           )
           .onPressed,
       isNull,
     );
-    await tap('Select preparation to sync');
-    await tester.tap(
-      find.text('Synthetic Assembly • 1 queued\n$preparationA').last,
-    );
+    await tap('Choose an event to upload');
+    await tester.tap(find.text('Synthetic Assembly · 1 waiting').last);
     await tester.pumpAndSettle();
-    await tap('Sync queued claims (online)');
+    await tap('Upload saved scans');
     expect(scans.syncCalls, 1);
     expect(find.text('Submitted claims await review.'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -428,31 +420,29 @@ void main() {
     }
 
     await tap('Synthetic Assembly');
-    await tap('Prepare offline (online)');
-    await tap('Open Sync');
-    await tap('Enter offline capture mode');
+    await tap('Save for offline');
+    await tap('Open Uploads');
+    await tap('Start offline scanning');
     await tap('Entrance');
-    await tap(
-      closedAlpha ? 'Scan HNU ID offline' : 'Scan synthetic ID offline',
-    );
+    await tap(closedAlpha ? 'Scan HNU ID offline' : 'Scan test ID offline');
     await tester.tap(find.text('Use synthetic QR'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Confirm offline capture'), findsOneWidget);
+    expect(find.text('Confirm offline scan'), findsOneWidget);
     expect(scans.saved, 0);
     gateway.assigned = [];
     gateway.setAccount(staffB);
     await tester.pumpAndSettle();
-    expect(find.text('Confirm offline capture'), findsNothing);
-    expect(find.text('Save offline claim'), findsNothing);
-    expect(find.textContaining('OFFLINE MODE'), findsNothing);
+    expect(find.text('Confirm offline scan'), findsNothing);
+    expect(find.text('Save scan'), findsNothing);
+    expect(find.textContaining('Offline scanning'), findsNothing);
     expect(scans.saved, 0);
     gateway.setAccount(staffA);
     await tester.pumpAndSettle();
     expect(scans.saved, 0);
     expect(scans.syncCalls, 0);
-    expect(find.text('Enter offline capture mode'), findsNothing);
+    expect(find.text('Start offline scanning'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
   });
@@ -557,18 +547,16 @@ void main() {
       }
 
       await tap('Synthetic Assembly');
-      await tap('Prepare offline (online)');
-      await tap('Open Sync');
-      await tap('Enter offline capture mode');
+      await tap('Save for offline');
+      await tap('Open Uploads');
+      await tap('Start offline scanning');
       await tap('Entrance');
-      await tap(
-        closedAlpha ? 'Scan HNU ID offline' : 'Scan synthetic ID offline',
-      );
+      await tap(closedAlpha ? 'Scan HNU ID offline' : 'Scan test ID offline');
       await tester.tap(find.text('Use synthetic QR'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
 
-      expect(find.text('Confirm offline capture'), findsOneWidget);
+      expect(find.text('Confirm offline scan'), findsOneWidget);
       expect(find.text('Ben LeadingZero'), findsOneWidget);
 
       // Advance past the 10s lease deadline while dialog stays open.
@@ -576,15 +564,13 @@ void main() {
       expect(find.text('Ben LeadingZero'), findsNothing);
       expect(find.text('Student details unavailable'), findsOneWidget);
       // Saving remains enabled and succeeds with unchanged evidence semantics.
-      await tester.tap(find.text('Save offline claim'));
+      await tester.tap(find.text('Save scan'));
       await tester.pumpAndSettle();
       expect(scans.saved, 1);
 
       // Open confirmation again and verify AppLifecycleState.inactive hides
       // frozen student PII immediately while keeping offline mode active.
-      await tap(
-        closedAlpha ? 'Scan HNU ID offline' : 'Scan synthetic ID offline',
-      );
+      await tap(closedAlpha ? 'Scan HNU ID offline' : 'Scan test ID offline');
       await tester.tap(find.text('Use synthetic QR'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
@@ -593,7 +579,7 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await tester.pump();
       expect(find.text('Ben LeadingZero'), findsNothing);
-      expect(find.text('Confirm offline capture'), findsNothing);
+      expect(find.text('Confirm offline scan'), findsNothing);
 
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();

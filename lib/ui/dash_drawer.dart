@@ -43,6 +43,7 @@ class DashNavigationDrawer extends StatelessWidget {
     required this.organizations,
     required this.syncBadgeCount,
     required this.offline,
+    this.hasOfflineReadyEvents = false,
     required this.canNavigate,
     required this.onSelectDestination,
     required this.onSelectOrganization,
@@ -53,6 +54,7 @@ class DashNavigationDrawer extends StatelessWidget {
   final List<DashOrgEntry> organizations;
   final int syncBadgeCount;
   final bool offline;
+  final bool hasOfflineReadyEvents;
   final bool canNavigate;
   final ValueChanged<DashDestination> onSelectDestination;
   final ValueChanged<String> onSelectOrganization;
@@ -174,9 +176,9 @@ class DashNavigationDrawer extends StatelessWidget {
                   const SizedBox(height: 2),
                   navItem(
                     key: const Key('drawer-sync'),
-                    icon: Icons.cloud_sync_outlined,
-                    selectedIcon: Icons.cloud_sync_rounded,
-                    label: 'Sync and recovery',
+                    icon: Icons.cloud_upload_outlined,
+                    selectedIcon: Icons.cloud_upload_rounded,
+                    label: 'Uploads',
                     selected:
                         activeOrganizationId == null &&
                         currentDestination == DashDestination.sync,
@@ -339,8 +341,10 @@ class DashNavigationDrawer extends StatelessWidget {
               ),
               child: Text(
                 offline
-                    ? 'Offline · Local prepared scans active'
-                    : 'Verified @hnu.edu.ph session',
+                    ? (hasOfflineReadyEvents
+                          ? 'You\'re offline · Offline-ready events available'
+                          : 'You\'re offline')
+                    : 'Signed in with @hnu.edu.ph',
                 style: theme.textTheme.bodySmall,
               ),
             ),

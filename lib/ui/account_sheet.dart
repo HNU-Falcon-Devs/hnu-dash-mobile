@@ -220,17 +220,17 @@ class DashAccountDialog extends StatelessWidget {
                                 if (identity!.studentName == null) ...[
                                   const SizedBox(height: DashSpace.sm),
                                   Text(
-                                    'Student identity not linked. Use HNU DASH '
-                                    'Web to recheck your link. Assigned staff '
-                                    'access is separate.',
+                                    'Your Student ID isn\'t linked yet. Open '
+                                    'HNU DASH on the web to check your link. '
+                                    'Your assigned staff events still work.',
                                     style: theme.textTheme.bodySmall,
                                   ),
                                 ],
                                 if (offline) ...[
                                   const SizedBox(height: DashSpace.sm),
                                   Text(
-                                    'Offline · Showing same-session account '
-                                    'context.',
+                                    'You\'re offline · Account info will '
+                                    'refresh when you\'re back online.',
                                     style: theme.textTheme.bodySmall,
                                   ),
                                 ],
@@ -242,11 +242,14 @@ class DashAccountDialog extends StatelessWidget {
                         DashNotice(
                           status: DashStatus.warning,
                           icon: Icons.cloud_off_rounded,
-                          title: 'Online account context unavailable',
-                          message:
-                              'Online account context unavailable. Refresh '
-                              'when connected. Original evidence and recovery '
-                              'remain separate.',
+                          title: 'Account details unavailable offline',
+                          message: onRefreshIdentity == null
+                              ? 'Account details aren\'t available right now. '
+                                    'Your saved scans are still safe on this '
+                                    'device.'
+                              : 'Connect to the internet and tap Try again to '
+                                    'refresh your account details. Your saved '
+                                    'scans are still safe on this device.',
                           action: onRefreshIdentity == null
                               ? null
                               : OutlinedButton.icon(
@@ -255,7 +258,7 @@ class DashAccountDialog extends StatelessWidget {
                                     Icons.refresh_rounded,
                                     size: 18,
                                   ),
-                                  label: const Text('Retry'),
+                                  label: const Text('Try again'),
                                 ),
                         ),
                       const SizedBox(height: DashSpace.lg),
@@ -277,7 +280,7 @@ class DashAccountDialog extends StatelessWidget {
                         child: Padding(
                           padding: const EdgeInsets.all(DashSpace.md),
                           child: Text(
-                            'No active organization affiliations reported.',
+                            'You aren\'t listed in any organizations yet.',
                             style: theme.textTheme.bodySmall,
                           ),
                         ),
@@ -360,11 +363,12 @@ class DashAccountDialog extends StatelessWidget {
                       DashNotice(
                         status: DashStatus.warning,
                         icon: Icons.lock_outline_rounded,
-                        title: 'Local evidence preserved',
+                        title: 'Saved scans stay on this device',
                         message:
-                            '$unresolvedCount local '
-                            '${unresolvedCount == 1 ? 'record stays' : 'records stay'} '
-                            'encrypted and bound to this account if you sign out.',
+                            '$unresolvedCount saved '
+                            '${unresolvedCount == 1 ? 'scan stays' : 'scans stay'} '
+                            'encrypted on this device for your account even if '
+                            'you sign out.',
                       ),
                     ],
                     const SizedBox(height: DashSpace.lg),

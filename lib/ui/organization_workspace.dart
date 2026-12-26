@@ -86,7 +86,7 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
       'SYNCING' => const DashStatusPill(
         status: DashStatus.info,
         icon: Icons.cloud_upload_outlined,
-        label: 'Sync open',
+        label: 'Ready to upload',
       ),
       'FINALIZED' => const DashStatusPill(
         status: DashStatus.neutral,
@@ -142,7 +142,7 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
         secondaryPill = DashStatusPill(
           status: DashStatus.warning,
           icon: Icons.cloud_upload_outlined,
-          label: '${queued + attempted} to sync',
+          label: '${queued + attempted} to upload',
         );
       }
       primaryAction = FilledButton.tonalIcon(
@@ -153,7 +153,7 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
                   : widget.onOpenV2Event(event)
             : null,
         icon: const Icon(Icons.cloud_upload_outlined, size: 18),
-        label: const Text('Open sync & status'),
+        label: const Text('Upload scans'),
       );
     } else if (isReadyLocal) {
       primaryPill = const DashStatusPill(
@@ -166,7 +166,7 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
               status: DashStatus.info,
               useBrand: true,
               icon: Icons.inventory_2_outlined,
-              label: '$queued queued locally',
+              label: '$queued saved',
             )
           : _statePill(event.state);
       primaryAction = FilledButton.icon(
@@ -174,7 +174,7 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
             ? () => widget.onOpenV2Preparation(prep, autoResume: true)
             : null,
         icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
-        label: Text(queued > 0 ? 'Resume scanning' : 'Start scanning'),
+        label: Text(queued > 0 ? 'Continue scanning' : 'Start scanning'),
       );
       secondaryAction = OutlinedButton(
         onPressed: enabled ? () => widget.onOpenV2Preparation(prep) : null,
@@ -184,14 +184,14 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
       primaryPill = const DashStatusPill(
         status: DashStatus.warning,
         icon: Icons.download_for_offline_outlined,
-        label: 'Needs prep',
+        label: 'Not saved yet',
       );
       secondaryPill = _statePill(event.state);
       primaryAction = FilledButton.tonalIcon(
         style: dashTonalButtonStyle(Theme.of(context).colorScheme),
         onPressed: enabled ? () => widget.onOpenV2Event(event) : null,
         icon: const Icon(Icons.download_for_offline_outlined, size: 18),
-        label: const Text('Prepare offline'),
+        label: const Text('Save for offline'),
       );
       secondaryAction = OutlinedButton(
         onPressed: enabled ? () => widget.onOpenV2Event(event) : null,
@@ -230,6 +230,10 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
     final orgLegacy = widget.legacyEvents
         .where((e) => e.organizationId == org.organizationId)
         .toList();
+    final terminalEventIds = {
+      for (final e in widget.v2Events)
+        if (e.terminal) e.eventId,
+    };
     final discoveredKeys = {
       for (final e in orgV2) '${e.eventId}|${e.assignmentId}',
     };
@@ -237,7 +241,10 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
       if (p.saved.scope.organizationId != org.organizationId) return false;
       final key = '${p.saved.scope.eventId}|${p.saved.scope.assignmentId}';
       if (discoveredKeys.contains(key)) return false;
-      return p.saved.canCapture || p.counts.unresolved > 0;
+      final canCapture =
+          p.saved.canCapture &&
+          !terminalEventIds.contains(p.saved.scope.eventId);
+      return canCapture || p.counts.unresolved > 0;
     }).toList();
 
     final assignedIds = {
@@ -332,48 +339,58 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
             for (final prep in standalonePreps)
               Padding(
                 padding: const EdgeInsets.only(bottom: DashSpace.md),
-                child: DashEventCard(
-                  title:
-                      prep.saved.preparation.receipt['event_title'] as String,
-                  organization: org.name,
-                  schedule: prep.saved.canCapture
-                      ? 'Saved locally · Ready for offline scanning'
-                      : 'Capture closed · Local evidence retained',
-                  highlighted: prep.saved.canCapture,
-                  primaryPill: prep.saved.canCapture
-                      ? const DashStatusPill(
-                          status: DashStatus.success,
-                          icon: Icons.offline_pin_outlined,
-                          label: 'Ready offline',
-                        )
-                      : const DashStatusPill(
-                          status: DashStatus.neutral,
-                          icon: Icons.lock_outline_rounded,
-                          label: 'Capture closed',
-                        ),
-                  onTap: widget.scanStoreReady && !widget.scanBusy
-                      ? () => widget.onOpenV2Preparation(prep)
-                      : null,
-                  primaryAction: prep.saved.canCapture
-                      ? FilledButton.icon(
-                          onPressed: widget.scanStoreReady && !widget.scanBusy
-                              ? () => widget.onOpenV2Preparation(
-                                  prep,
-                                  autoResume: true,
-                                )
-                              : null,
-                          icon: const Icon(
-                            Icons.qr_code_scanner_rounded,
-                            size: 18,
-                          ),
-                          label: const Text('Resume local scanning'),
-                        )
-                      : OutlinedButton(
-                          onPressed: widget.scanStoreReady && !widget.scanBusy
-                              ? () => widget.onOpenV2Preparation(prep)
-                              : null,
-                          child: const Text('Open sync & status'),
-                        ),
+                child: Builder(
+                  builder: (context) {
+                    final canCapture =
+                        prep.saved.canCapture &&
+                        !terminalEventIds.contains(prep.saved.scope.eventId);
+                    return DashEventCard(
+                      title:
+                          prep.saved.preparation.receipt['event_title']
+                              as String,
+                      organization: org.name,
+                      schedule: canCapture
+                          ? 'Saved on this device · Ready for offline scanning'
+                          : 'Scanning closed · Saved scans kept on this device',
+                      highlighted: canCapture,
+                      primaryPill: canCapture
+                          ? const DashStatusPill(
+                              status: DashStatus.success,
+                              icon: Icons.offline_pin_outlined,
+                              label: 'Ready offline',
+                            )
+                          : const DashStatusPill(
+                              status: DashStatus.neutral,
+                              icon: Icons.lock_outline_rounded,
+                              label: 'Scanning closed',
+                            ),
+                      onTap: widget.scanStoreReady && !widget.scanBusy
+                          ? () => widget.onOpenV2Preparation(prep)
+                          : null,
+                      primaryAction: canCapture
+                          ? FilledButton.icon(
+                              onPressed:
+                                  widget.scanStoreReady && !widget.scanBusy
+                                  ? () => widget.onOpenV2Preparation(
+                                      prep,
+                                      autoResume: true,
+                                    )
+                                  : null,
+                              icon: const Icon(
+                                Icons.qr_code_scanner_rounded,
+                                size: 18,
+                              ),
+                              label: const Text('Continue scanning'),
+                            )
+                          : OutlinedButton(
+                              onPressed:
+                                  widget.scanStoreReady && !widget.scanBusy
+                                  ? () => widget.onOpenV2Preparation(prep)
+                                  : null,
+                              child: const Text('Check & upload'),
+                            ),
+                    );
+                  },
                 ),
               ),
             for (final event in orgV2)
@@ -457,13 +474,13 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
               title:
                   widget.eventSummariesError!.kind ==
                       OrganizationReadFailureKind.contractNotReleased
-                  ? 'Organization-wide summaries unavailable'
-                  : 'Could not load organization events',
+                  ? 'Organization event list not available yet'
+                  : 'Couldn\'t load organization events',
               message:
                   widget.eventSummariesError!.kind ==
                       OrganizationReadFailureKind.contractNotReleased
-                  ? 'Organization-wide read-only summaries are pending '
-                        'Backend release. Your assigned events remain available.'
+                  ? 'Other organization events aren\'t available to view here '
+                        'yet. Your assigned events still work normally.'
                   : widget.eventSummariesError!.message,
               action:
                   widget.eventSummariesError!.kind ==
@@ -474,7 +491,7 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
                           ? null
                           : () => widget.onRefresh(),
                       icon: const Icon(Icons.refresh_rounded, size: 18),
-                      label: const Text('Retry'),
+                      label: const Text('Try again'),
                     ),
             ),
           ] else if (totalCount == 0) ...[
@@ -520,11 +537,11 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
                   : Icons.cloud_off_rounded,
               status: pendingRelease ? DashStatus.info : DashStatus.warning,
               title: pendingRelease
-                  ? 'People directory pending Backend release'
-                  : 'Could not load People directory',
+                  ? 'Member directory not available yet'
+                  : 'Couldn\'t load member directory',
               message: pendingRelease
-                  ? 'The read-only organization People directory is awaiting '
-                        'Backend PR #57 release.'
+                  ? 'The organization member directory isn\'t available yet. '
+                        'Your assigned events still work normally.'
                   : widget.peopleError!.message,
               action: pendingRelease
                   ? null
@@ -533,7 +550,7 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
                           ? null
                           : () => widget.onRefresh(),
                       icon: const Icon(Icons.refresh_rounded, size: 18),
-                      label: const Text('Retry'),
+                      label: const Text('Try again'),
                     ),
             ),
           ],
@@ -558,9 +575,9 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
         children: [
           DashSectionHeader(
             title:
-                'Directory · ${list.length} '
+                'Members · ${list.length} '
                 '${list.length == 1 ? 'member' : 'members'}',
-            trailing: widget.offline ? 'Same-session view' : 'Read-only',
+            trailing: widget.offline ? 'Offline' : 'View only',
           ),
           const SizedBox(height: DashSpace.sm),
           if (list.isEmpty)
@@ -608,15 +625,15 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
           DashNotice(
             status: DashStatus.neutral,
             icon: Icons.info_outline_rounded,
-            title: 'Read-only organization directory',
+            title: 'View-only member list',
             message:
-                'Displays authorized names and Head/Staff roles only. '
-                '${widget.offline ? 'Retained in active session memory only — not stored offline.' : 'Membership changes are managed on HNU DASH Web.'}',
+                'Shows organization Heads and Staff members. '
+                '${widget.offline ? 'Refresh when you\'re back online to see updates.' : 'Membership changes are managed on HNU DASH Web.'}',
           ),
           if (widget.peopleError != null && people != null) ...[
             const SizedBox(height: DashSpace.sm),
             Text(
-              'Showing same-session directory. Refresh when connected.',
+              'Showing last loaded list. Refresh when you\'re back online.',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),

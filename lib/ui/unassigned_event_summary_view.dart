@@ -30,7 +30,7 @@ class UnassignedEventSummaryView extends StatelessWidget {
       'SYNCING' => const DashStatusPill(
         status: DashStatus.info,
         icon: Icons.cloud_upload_outlined,
-        label: 'Sync open',
+        label: 'Ready to upload',
       ),
       'FINALIZED' => const DashStatusPill(
         status: DashStatus.neutral,
@@ -136,11 +136,11 @@ class UnassignedEventSummaryView extends StatelessWidget {
                 const DashNotice(
                   status: DashStatus.neutral,
                   icon: Icons.lock_outline_rounded,
-                  title: 'Attendance controls unavailable',
+                  title: 'View only',
                   message:
-                      'You are viewing an authorized organization summary. '
-                      'Offline preparation, QR scanning, and sync controls '
-                      'are restricted to staff assigned to this event.',
+                      'You are not assigned as attendance staff for this '
+                      'event. Only assigned staff can save it for offline use, '
+                      'scan student IDs, or upload attendance.',
                 ),
               ],
             ),

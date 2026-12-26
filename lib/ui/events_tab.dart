@@ -94,7 +94,7 @@ class DashEventsTab extends StatelessWidget {
       'SYNCING' => const DashStatusPill(
         status: DashStatus.info,
         icon: Icons.cloud_upload_outlined,
-        label: 'Sync open',
+        label: 'Ready to upload',
       ),
       'FINALIZED' => const DashStatusPill(
         status: DashStatus.neutral,
@@ -165,6 +165,13 @@ class DashEventsTab extends StatelessWidget {
       return true;
     }).toList();
 
+    // Event-wide terminal state closes capture for every saved preparation of
+    // that event, including preparations retained from previous assignments.
+    final terminalEventIds = {
+      for (final e in v2Events)
+        if (e.terminal) e.eventId,
+    };
+
     // Local preparations not matched in currently visible discovered events
     // (critical when offline or when discovery fails/lags).
     final discoveredKeys = {
@@ -177,7 +184,10 @@ class DashEventsTab extends StatelessWidget {
           p.saved.scope.organizationId != selectedOrganizationId) {
         return false;
       }
-      return p.saved.canCapture || p.counts.unresolved > 0;
+      final canCapture =
+          p.saved.canCapture &&
+          !terminalEventIds.contains(p.saved.scope.eventId);
+      return canCapture || p.counts.unresolved > 0;
     }).toList();
 
     final showInitialV2Skeleton =
@@ -216,14 +226,14 @@ class DashEventsTab extends StatelessWidget {
             DashNotice(
               status: DashStatus.warning,
               icon: Icons.pending_actions_rounded,
-              title: 'Pending online scan needs retry',
+              title: 'Pending scan needs retry',
               message:
-                  'Retry the pending scan in Sync before capturing a new '
-                  'online or legacy offline attendance record.',
+                  'Retry your pending scan in Uploads before scanning another '
+                  'student.',
               action: OutlinedButton.icon(
                 onPressed: onGoToSync,
-                icon: const Icon(Icons.cloud_sync_outlined, size: 18),
-                label: const Text('Review in Sync'),
+                icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+                label: const Text('Go to Uploads'),
               ),
             ),
             const SizedBox(height: DashSpace.md),
@@ -287,14 +297,26 @@ class DashEventsTab extends StatelessWidget {
             DashNotice(
               status: DashStatus.warning,
               icon: Icons.wifi_off_rounded,
-              title: 'Server unreachable',
+              title: 'You\'re offline',
               message:
-                  'Could not refresh assigned events. Prepared events saved on '
-                  'this device remain ready for local scanning.',
+                  standaloneLocalPreps.any(
+                        (p) =>
+                            p.saved.canCapture &&
+                            !terminalEventIds.contains(p.saved.scope.eventId),
+                      ) ||
+                      filteredV2.any(
+                        (e) =>
+                            !e.terminal &&
+                            _findPrep(e)?.saved.canCapture == true,
+                      )
+                  ? 'Couldn\'t refresh your events. Events already saved for '
+                        'offline scanning are still available.'
+                  : 'Couldn\'t refresh your events. Connect to the internet '
+                        'and try again.',
               action: OutlinedButton.icon(
                 onPressed: v2Loading ? null : () => onRefresh(),
                 icon: const Icon(Icons.refresh_rounded, size: 18),
-                label: const Text('Retry'),
+                label: const Text('Try again'),
               ),
             ),
             const SizedBox(height: DashSpace.md),
@@ -302,12 +324,28 @@ class DashEventsTab extends StatelessWidget {
 
           // Saved local preparations available independently of discovery.
           if (supportsV2 && standaloneLocalPreps.isNotEmpty) ...[
-            const DashSectionHeader(title: 'Ready offline on this device'),
+            DashSectionHeader(
+              title:
+                  standaloneLocalPreps.any(
+                    (p) =>
+                        p.saved.canCapture &&
+                        !terminalEventIds.contains(p.saved.scope.eventId),
+                  )
+                  ? 'Ready offline on this device'
+                  : 'Saved on this device',
+            ),
             const SizedBox(height: DashSpace.sm),
             for (final prep in standaloneLocalPreps)
               Padding(
                 padding: const EdgeInsets.only(bottom: DashSpace.md),
-                child: _buildLocalPrepCard(context, prep, canInteractV2),
+                child: _buildLocalPrepCard(
+                  context,
+                  prep,
+                  canInteractV2,
+                  terminalClosed: terminalEventIds.contains(
+                    prep.saved.scope.eventId,
+                  ),
+                ),
               ),
           ],
 
@@ -336,12 +374,12 @@ class DashEventsTab extends StatelessWidget {
               DashStateCard(
                 icon: Icons.cloud_off_rounded,
                 status: DashStatus.error,
-                title: 'Could not load events',
+                title: 'Couldn\'t load events',
                 message: v2Error!,
                 action: FilledButton.icon(
                   onPressed: v2Loading ? null : () => onRefresh(),
                   icon: const Icon(Icons.refresh_rounded),
-                  label: const Text('Retry'),
+                  label: const Text('Try again'),
                 ),
               ),
               const SizedBox(height: DashSpace.md),
@@ -350,13 +388,13 @@ class DashEventsTab extends StatelessWidget {
               DashStateCard(
                 icon: Icons.cloud_off_rounded,
                 status: DashStatus.error,
-                title: 'Could not load events',
+                title: 'Couldn\'t load events',
                 message: legacyError!,
                 messageKey: const Key('workspace-error'),
                 action: FilledButton.icon(
                   onPressed: legacyBusy ? null : () => onRefresh(),
                   icon: const Icon(Icons.refresh_rounded),
-                  label: const Text('Retry'),
+                  label: const Text('Try again'),
                 ),
               ),
               const SizedBox(height: DashSpace.md),
@@ -498,8 +536,9 @@ class DashEventsTab extends StatelessWidget {
   Widget _buildLocalPrepCard(
     BuildContext context,
     V2PreparationSummary prep,
-    bool enabled,
-  ) {
+    bool enabled, {
+    bool terminalClosed = false,
+  }) {
     final title = prep.saved.preparation.receipt['event_title'] as String;
     final orgName = organizationLabel(
       prep.saved.scope.organizationId,
@@ -507,14 +546,14 @@ class DashEventsTab extends StatelessWidget {
     );
     final queued = prep.counts.queued;
     final blocked = prep.counts.blocked;
-    final canScan = prep.saved.canCapture;
+    final canScan = prep.saved.canCapture && !terminalClosed;
 
     return DashEventCard(
       title: title,
       organization: orgName,
       schedule: canScan
-          ? 'Saved locally · Ready for offline scanning'
-          : 'Capture closed · Local evidence retained',
+          ? 'Saved on this device · Ready for offline scanning'
+          : 'Scanning closed · Saved scans kept on this device',
       highlighted: canScan,
       primaryPill: canScan
           ? const DashStatusPill(
@@ -526,19 +565,19 @@ class DashEventsTab extends StatelessWidget {
           ? const DashStatusPill(
               status: DashStatus.error,
               icon: Icons.gpp_bad_outlined,
-              label: 'Blocked',
+              label: 'Needs help',
             )
           : const DashStatusPill(
               status: DashStatus.neutral,
               icon: Icons.lock_outline_rounded,
-              label: 'Capture closed',
+              label: 'Scanning closed',
             ),
       secondaryPill: queued > 0
           ? DashStatusPill(
               status: DashStatus.info,
               useBrand: true,
               icon: Icons.inventory_2_outlined,
-              label: '$queued queued locally',
+              label: '$queued saved',
             )
           : null,
       onTap: enabled ? () => onOpenV2Preparation(prep) : null,
@@ -548,12 +587,12 @@ class DashEventsTab extends StatelessWidget {
                   ? () => onOpenV2Preparation(prep, autoResume: true)
                   : null,
               icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
-              label: const Text('Resume local scanning'),
+              label: const Text('Continue scanning'),
             )
           : OutlinedButton.icon(
               onPressed: enabled ? () => onOpenV2Preparation(prep) : null,
-              icon: const Icon(Icons.cloud_sync_outlined, size: 18),
-              label: const Text('Open in Sync'),
+              icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+              label: const Text('Check & upload'),
             ),
     );
   }
@@ -596,7 +635,7 @@ class DashEventsTab extends StatelessWidget {
         secondaryPill = DashStatusPill(
           status: DashStatus.warning,
           icon: Icons.cloud_upload_outlined,
-          label: '${queued + attempted} to sync',
+          label: '${queued + attempted} to upload',
         );
       }
       primaryAction = FilledButton.tonalIcon(
@@ -607,7 +646,7 @@ class DashEventsTab extends StatelessWidget {
                   : onOpenV2Event(event)
             : null,
         icon: const Icon(Icons.cloud_upload_outlined, size: 18),
-        label: const Text('Open sync & status'),
+        label: const Text('Upload scans'),
       );
     } else if (isReadyLocal) {
       primaryPill = const DashStatusPill(
@@ -620,7 +659,7 @@ class DashEventsTab extends StatelessWidget {
           status: DashStatus.info,
           useBrand: true,
           icon: Icons.inventory_2_outlined,
-          label: '$queued queued locally',
+          label: '$queued saved',
         );
       } else {
         secondaryPill = _v2StatePill(event.state);
@@ -630,7 +669,7 @@ class DashEventsTab extends StatelessWidget {
             ? () => onOpenV2Preparation(prep, autoResume: true)
             : null,
         icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
-        label: Text(queued > 0 ? 'Resume scanning' : 'Start scanning'),
+        label: Text(queued > 0 ? 'Continue scanning' : 'Start scanning'),
       );
       secondaryAction = OutlinedButton(
         onPressed: enabled ? () => onOpenV2Preparation(prep) : null,
@@ -640,14 +679,14 @@ class DashEventsTab extends StatelessWidget {
       primaryPill = const DashStatusPill(
         status: DashStatus.warning,
         icon: Icons.download_for_offline_outlined,
-        label: 'Needs prep',
+        label: 'Not saved yet',
       );
       secondaryPill = _v2StatePill(event.state);
       primaryAction = FilledButton.tonalIcon(
         style: dashTonalButtonStyle(Theme.of(context).colorScheme),
         onPressed: enabled ? () => onOpenV2Event(event) : null,
         icon: const Icon(Icons.download_for_offline_outlined, size: 18),
-        label: const Text('Prepare offline'),
+        label: const Text('Save for offline'),
       );
       secondaryAction = OutlinedButton(
         onPressed: enabled ? () => onOpenV2Event(event) : null,
@@ -659,7 +698,7 @@ class DashEventsTab extends StatelessWidget {
         secondaryPill = const DashStatusPill(
           status: DashStatus.warning,
           icon: Icons.help_outline_rounded,
-          label: 'Prepared elsewhere',
+          label: 'Saved on another device',
         );
       }
       primaryAction = OutlinedButton(

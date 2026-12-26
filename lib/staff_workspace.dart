@@ -10,6 +10,7 @@ import 'entry_v2.dart';
 import 'entry_v2_workspace.dart';
 import 'offline_capture.dart';
 import 'offline_completion.dart';
+import 'offline_v2_gateway.dart';
 import 'organization_reads.dart';
 import 'roster_connectivity.dart';
 import 'scan_ingestion.dart';
@@ -231,21 +232,28 @@ class StaffWorkspace extends StatefulWidget {
     required this.gateway,
     this.scanGateway,
     this.scannerPageBuilder,
+    this.scannerSurfaceBuilder,
+    this.openCameraSettings,
     this.onSessionChanged,
     this.appearance = ThemeMode.system,
     this.appearanceBusy = false,
     this.appearanceError,
     this.onAppearanceChanged,
+    @visibleForTesting this.v2DiscoveryFactory,
   });
 
   final StaffGateway gateway;
   final StaffScanGateway? scanGateway;
   final Widget Function()? scannerPageBuilder;
+  final ScannerSurfaceBuilder? scannerSurfaceBuilder;
+  final Future<bool> Function()? openCameraSettings;
   final ValueChanged<bool>? onSessionChanged;
   final ThemeMode appearance;
   final bool appearanceBusy;
   final String? appearanceError;
   final ValueChanged<ThemeMode>? onAppearanceChanged;
+  final V2Discovery Function(String owner, bool Function() current)?
+  v2DiscoveryFactory;
 
   @override
   State<StaffWorkspace> createState() => _StaffWorkspaceState();
@@ -272,6 +280,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   bool _busy = false;
   int _epoch = 0;
   int _accountEpoch = 0;
+  Future<void>? _scanBindFuture;
   final _activationByOwner = <String, Future<InvitationCheck>>{};
   int? _activatingGeneration;
   bool _invitationsPending = true;
@@ -295,6 +304,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   // Policy-2 direct Events & Sync snapshot state
   List<V2AssignedEvent> _v2Events = [];
   Map<String, String> _v2OrganizationNames = const {};
+  Map<String, String> _persistedOrganizationNames = const {};
+  Map<String, String> _pendingOrganizationNames = const {};
   bool _v2Loading = false;
   bool _v2LoadedOnce = false;
   String? _v2Error;
@@ -315,6 +326,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   OfflinePreparationStatus? _preparationStatus;
   DialogRoute<bool>? _offlineConfirmationRoute;
   Route<String>? _scannerRoute;
+  bool _scannerAwaitingSettings = false;
   bool _offlineMode = false;
   bool _foreground = true;
   bool _backgrounded = false;
@@ -330,7 +342,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   }
 
   bool get _supportsV2 =>
-      widget.gateway is SupabaseStaffGateway &&
+      (widget.v2DiscoveryFactory != null ||
+          widget.gateway is SupabaseStaffGateway) &&
       widget.scanGateway is SupabaseStaffScanGateway;
 
   List<ScanRecord> _scanRecords = [];
@@ -342,9 +355,25 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   String? _scanMessage;
 
   Map<String, String> get _mergedOrganizationNames => {
+    ..._persistedOrganizationNames,
     ..._v2OrganizationNames,
     ...?_identity?.organizationNames,
   };
+
+  void _persistOrganizationNames(
+    Map<String, String> names, {
+    required String owner,
+    required int generation,
+  }) {
+    if (names.isEmpty || !_validScanAccount(owner, generation)) return;
+    _persistedOrganizationNames = {..._persistedOrganizationNames, ...names};
+    final gateway = widget.scanGateway;
+    if (_scanStoreReady && gateway is OrganizationNameCacheGateway) {
+      (gateway as OrganizationNameCacheGateway).saveOrganizationNames(names);
+    } else {
+      _pendingOrganizationNames = {..._pendingOrganizationNames, ...names};
+    }
+  }
 
   int get _syncBadgeCount {
     var total = 0;
@@ -426,6 +455,33 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   bool get _showOfflineStrip =>
       _offlineMode || (_refreshFailedOffline && _hasSameSessionContent);
 
+  Set<String> get _terminalV2EventIds {
+    final ids = <String>{
+      for (final e in _v2Events)
+        if (e.terminal) e.eventId,
+    };
+    final gateway = widget.scanGateway;
+    if (gateway is SupabaseStaffScanGateway) {
+      ids.addAll(gateway.fencedV2EventsForCurrentAccount());
+    }
+    return ids;
+  }
+
+  bool get _hasOfflineReadyEvent {
+    if (_offlineMode) return true;
+    final closedEvents = _terminalV2EventIds;
+    final gateway = widget.scanGateway;
+    return _v2Preparations.any((p) {
+      if (!p.saved.canCapture || closedEvents.contains(p.saved.scope.eventId)) {
+        return false;
+      }
+      if (gateway is SupabaseStaffScanGateway) {
+        return gateway.isV2PreparationCapturePermitted(p.saved);
+      }
+      return true;
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -462,8 +518,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       }
     }, onError: (Object _) {});
     if (_account != null) {
+      _scanBindFuture = _bindScanAccount(_account!);
       _refresh();
-      _bindScanAccount(_account!);
     }
   }
 
@@ -556,8 +612,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _identityUnavailable = true;
       _v2Loading = false;
     });
-    _syncEpoch++;
-    _exitOffline();
+    if (!_scannerAwaitingSettings) {
+      _syncEpoch++;
+      _exitOffline();
+    }
     setState(() => _preparationStatus = null);
   }
 
@@ -572,6 +630,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     _v2DiscoveryEpoch++;
     _syncEpoch++;
     _offlineTimer?.cancel();
+    _scannerAwaitingSettings = false;
     _dismissOfflineConfirmation();
     _dismissScannerRoute();
     setState(() {
@@ -599,6 +658,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _busy = false;
       _v2Events = [];
       _v2OrganizationNames = const {};
+      _persistedOrganizationNames = const {};
+      _pendingOrganizationNames = const {};
       _v2Loading = false;
       _v2LoadedOnce = false;
       _v2Error = null;
@@ -641,14 +702,16 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _clear();
       widget.onSessionChanged?.call(id != null);
       if (id != null) {
+        _scanBindFuture = _bindScanAccount(id);
         _refresh();
-        _bindScanAccount(id);
       } else {
+        _scanBindFuture = null;
         unawaited(widget.scanGateway?.close());
       }
     } else if (id == null) {
       _clearRosterMetadataOnAccountChange();
       _clear();
+      _scanBindFuture = null;
       widget.onSessionChanged?.call(false);
       unawaited(widget.scanGateway?.close());
     } else if (!_activationByOwner.containsKey(id)) {
@@ -695,6 +758,16 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       final records = await gateway.readRecent();
       final unresolved = await gateway.hasUnresolvedRecords();
       if (!_validScan(version, id)) return;
+      // Flush any organization names buffered while opening or reading initial
+      // records; no await occurs between this flush and _scanStoreReady = true.
+      if (_pendingOrganizationNames.isNotEmpty &&
+          gateway is OrganizationNameCacheGateway) {
+        final pending = Map<String, String>.from(_pendingOrganizationNames);
+        _pendingOrganizationNames = const {};
+        (gateway as OrganizationNameCacheGateway).saveOrganizationNames(
+          pending,
+        );
+      }
       final offline = _offlineGateway;
       final counts = offline?.offlineCounts();
       final offlineRecords = offline?.recentOffline();
@@ -702,17 +775,28 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       final preparations =
           offline?.preparations(offset: _preparationOffset) ?? [];
       final preparation = offline?.activePreparation;
+      if (_v2Events.isNotEmpty && gateway is SupabaseStaffScanGateway) {
+        await gateway.observeV2DiscoveryAsync(_v2Events);
+        if (!_validScan(version, id)) return;
+      }
       final v2Preps = gateway is SupabaseStaffScanGateway
           ? gateway.readV2Preparations()
           : const <V2PreparationSummary>[];
       final installUnresolved = gateway is SupabaseStaffScanGateway
           ? gateway.readInstallationUnresolved()
           : 0;
+      final savedOrgNames = gateway is OrganizationNameCacheGateway
+          ? (gateway as OrganizationNameCacheGateway).readOrganizationNames()
+          : const <String, String>{};
       setState(() {
         _scanRecords = records;
         _hasUnresolvedScans = unresolved;
         _v2Preparations = v2Preps;
         _installationUnresolved = installUnresolved;
+        _persistedOrganizationNames = {
+          ..._persistedOrganizationNames,
+          ...savedOrgNames,
+        };
         _scanStoreReady = true;
         _offlineCounts = counts ?? const OfflineQueueCounts(0, 0, 0);
         _offlineRecords = offlineRecords ?? [];
@@ -756,17 +840,28 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       final preparations =
           offline?.preparations(offset: _preparationOffset) ?? [];
       final preparation = offline?.activePreparation;
+      if (_v2Events.isNotEmpty && gateway is SupabaseStaffScanGateway) {
+        await gateway.observeV2DiscoveryAsync(_v2Events);
+        if (!_validScan(version, id)) return;
+      }
       final v2Preps = gateway is SupabaseStaffScanGateway
           ? gateway.readV2Preparations()
           : const <V2PreparationSummary>[];
       final installUnresolved = gateway is SupabaseStaffScanGateway
           ? gateway.readInstallationUnresolved()
           : 0;
+      final savedOrgNames = gateway is OrganizationNameCacheGateway
+          ? (gateway as OrganizationNameCacheGateway).readOrganizationNames()
+          : const <String, String>{};
       setState(() {
         _scanRecords = records;
         _hasUnresolvedScans = unresolved;
         _v2Preparations = v2Preps;
         _installationUnresolved = installUnresolved;
+        _persistedOrganizationNames = {
+          ..._persistedOrganizationNames,
+          ...savedOrgNames,
+        };
         _offlineCounts = counts ?? const OfflineQueueCounts(0, 0, 0);
         _offlineRecords = offlineRecords ?? [];
         _offlineSyncGroups = syncGroups;
@@ -833,6 +928,11 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     try {
       final identity = await gateway.accountIdentity(owner, current);
       if (!current()) return;
+      _persistOrganizationNames(
+        identity.organizationNames,
+        owner: owner,
+        generation: generation,
+      );
       setState(() {
         _identity = identity;
         _identityLoading = false;
@@ -1039,8 +1139,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   Future<void> _refreshV2Discovery() async {
     final owner = _account;
     final gateway = widget.gateway;
+    final discoveryFactory = widget.v2DiscoveryFactory;
     if (owner == null ||
-        gateway is! SupabaseStaffGateway ||
+        (discoveryFactory == null && gateway is! SupabaseStaffGateway) ||
         _offlineMode ||
         _scanBusy) {
       return;
@@ -1059,19 +1160,62 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _v2Error = null;
     });
 
+    var lease = V2ReconciliationLease.empty;
+    final scanGateway = widget.scanGateway;
     try {
-      final discovery = V2Discovery(
-        owner: owner,
-        available: current,
-        session: gateway.currentStaffSession,
-        organizationClient: gateway.client,
-        rpc: (name, parameters, token) =>
-            pinnedV2DiscoveryRpc(gateway.client, name, parameters, token),
-      );
+      // R6-F02: Ensure account SQLCipher binding completes and establishes any
+      // required write-ahead uncertainty marker BEFORE dispatching initial
+      // discovery RPCs.
+      if (scanGateway is SupabaseStaffScanGateway) {
+        if (!_scanStoreReady) {
+          final pendingBind = _scanBindFuture;
+          if (pendingBind != null) {
+            await pendingBind;
+            if (!current()) return;
+          }
+        }
+        if (!_scanStoreReady) {
+          // Storage binding failed or is unavailable; capture is already
+          // disabled fail-closed — do not dispatch un-markered discovery.
+          return;
+        }
+        final savedPreps = scanGateway.readV2Preparations();
+        final capturableEventIds = <String>{
+          for (final prep in savedPreps)
+            if (prep.saved.canCapture) prep.saved.scope.eventId,
+        };
+        if (capturableEventIds.isNotEmpty) {
+          lease = await scanGateway.beginV2Reconciliation(capturableEventIds);
+          if (!current()) return;
+        }
+      }
+      final discovery =
+          discoveryFactory?.call(owner, current) ??
+          V2Discovery(
+            owner: owner,
+            available: current,
+            session: (gateway as SupabaseStaffGateway).currentStaffSession,
+            organizationClient: gateway.client,
+            rpc: (name, parameters, token) =>
+                pinnedV2DiscoveryRpc(gateway.client, name, parameters, token),
+          );
       final events = await discovery.list(current);
       if (!current()) return;
+      List<V2PreparationSummary>? fencedPreps;
+      if (_scanStoreReady && scanGateway is SupabaseStaffScanGateway) {
+        try {
+          await scanGateway.observeV2DiscoveryAsync(events, lease: lease);
+          if (!current()) return;
+          fencedPreps = scanGateway.readV2Preparations();
+        } catch (_) {
+          // Non-fatal: shared durable/in-memory fence still enforces closure.
+        }
+      }
       setState(() {
         _v2Events = events;
+        if (fencedPreps != null) {
+          _v2Preparations = fencedPreps;
+        }
         _v2LoadedOnce = true;
         _refreshFailedOffline = false;
         _lastUpdated = DateTime.now().toUtc();
@@ -1081,17 +1225,30 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         current,
       );
       if (current() && names.isNotEmpty) {
+        _persistOrganizationNames(names, owner: owner, generation: generation);
         setState(() {
           _v2OrganizationNames = {..._v2OrganizationNames, ...names};
         });
       }
     } catch (_) {
+      if (current() &&
+          lease.isNotEmpty &&
+          _scanStoreReady &&
+          scanGateway is SupabaseStaffScanGateway) {
+        await scanGateway.rollbackV2Reconciliation(lease);
+        lease = V2ReconciliationLease.empty;
+      }
       if (!current()) return;
       setState(() {
-        _v2Error = 'Could not refresh assigned events.';
+        _v2Error = 'Couldn\'t refresh your assigned events. Check your connection and try again.';
         if (_hasSameSessionContent) _refreshFailedOffline = true;
       });
     } finally {
+      // R8-F02 / R8-F01: Retire any remaining un-reconciled or cancelled lease
+      // ownership without erasing durable uncertainty.
+      if (lease.isNotEmpty && scanGateway is SupabaseStaffScanGateway) {
+        await scanGateway.cancelV2Reconciliation(lease);
+      }
       if (current()) setState(() => _v2Loading = false);
     }
   }
@@ -1175,7 +1332,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       if (!_valid(version, id)) return;
       setState(() {
         _busy = false;
-        _error = 'Could not load events. Check your connection and tap Retry.';
+        _error = 'Couldn\'t load your events. Check your internet connection and try again.';
         if (_hasSameSessionContent) _refreshFailedOffline = true;
       });
     }
@@ -1208,7 +1365,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         _checkpoints = [];
         _selectedCheckpoint = null;
         _busy = false;
-        _error = 'Event access could not be verified. Refresh assignments.';
+        _error = 'Your access to this event needs to be updated. Refresh your events or contact your organization Head.';
       });
     }
   }
@@ -1237,6 +1394,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           StudentQrScannerPage(
             contextTitle: event.title,
             contextSubtitle: '${checkpoint.label} (${checkpoint.direction})',
+            onAwaitingSettingsChanged: (awaiting) {
+              _scannerAwaitingSettings = awaiting;
+            },
           ),
     );
     _scannerRoute = scannerRoute;
@@ -1244,6 +1404,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     try {
       rawStudentId = await Navigator.of(context).push<String>(scannerRoute);
     } finally {
+      _scannerAwaitingSettings = false;
       if (identical(_scannerRoute, scannerRoute)) {
         _scannerRoute = null;
       }
@@ -1594,9 +1755,16 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         builder: (_) =>
             widget.scannerPageBuilder?.call() ??
             StudentQrScannerPage(
+              scannerBuilder: widget.scannerSurfaceBuilder,
+              openSettings:
+                  widget.openCameraSettings ??
+                  StudentQrScannerPage.defaultOpenSettings,
               contextTitle: preparation.title,
               contextSubtitle:
                   '${checkpoint.label} (${checkpoint.direction}) · Offline',
+              onAwaitingSettingsChanged: (awaiting) {
+                _scannerAwaitingSettings = awaiting;
+              },
             ),
       );
       _scannerRoute = scannerRoute;
@@ -1604,6 +1772,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       try {
         rawStudentId = await Navigator.of(context).push<String>(scannerRoute);
       } finally {
+        _scannerAwaitingSettings = false;
         if (identical(_scannerRoute, scannerRoute)) {
           _scannerRoute = null;
         }
@@ -1623,7 +1792,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       final confirmation = DialogRoute<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('Confirm offline capture'),
+          title: const Text('Confirm offline scan'),
           scrollable: true,
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1667,7 +1836,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
               ),
               const SizedBox(height: DashSpace.md),
               Text(
-                'Save locally as unverified evidence, not finalized attendance.',
+                'Saved on this device. Your organization Head will finalize '
+                'attendance after you upload.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
@@ -1679,7 +1849,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Save offline claim'),
+              child: const Text('Save scan'),
             ),
           ],
         ),
@@ -1701,8 +1871,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       if (!_validScanAccount(account, generation)) return;
       setState(() {
         _scanMessage =
-            'Saved locally — unverified offline claim. No upload or '
-            'attendance acceptance was performed.';
+            'Scan saved on this device. Upload when you\'re back online.';
       });
       await _refreshScanRecords(account);
     } on OfflineCaptureException catch (error) {
@@ -1827,13 +1996,13 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       final confirmation = DialogRoute<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('Confirm immutable completion'),
+          title: const Text('Finish uploading for this event?'),
           scrollable: true,
           content: Text(
-            '${item.preparation.title}\nPreparation: $id\n'
-            'Acknowledged claims: $count\n'
-            'This stops new capture for this preparation. This declaration '
-            'is not proof of all evidence or accepted attendance.',
+            '${item.preparation.title}\n\n'
+            'Uploaded scans: $count\n'
+            'Finishing stops further scanning for this event on your device. '
+            'Your organization Head will still review and finalize attendance.',
           ),
           actions: [
             TextButton(
@@ -1842,7 +2011,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Declare completion'),
+              child: const Text('Finish & submit count'),
             ),
           ],
         ),
@@ -1977,7 +2146,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     var uncertainExit = false;
     try {
       bool foreground() => mounted && _foreground;
-      final controller = scanGateway.openV2Workspace(foreground);
+      final controller = scanGateway.openV2Workspace(
+        foreground,
+        initialTerminalEvents: _terminalV2EventIds,
+      );
       try {
         final discovery = V2Discovery(
           owner: account,
@@ -1987,6 +2159,17 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           rpc: (name, parameters, token) =>
               pinnedV2DiscoveryRpc(gateway.client, name, parameters, token),
         );
+        final effectiveAutoResume =
+            autoResumeCapture &&
+            (initialPreparationId == null ||
+                !_v2Preparations.any(
+                  (p) =>
+                      p.saved.preparation.id == initialPreparationId &&
+                      (_terminalV2EventIds.contains(p.saved.scope.eventId) ||
+                          !scanGateway.isV2PreparationCapturePermitted(
+                            p.saved,
+                          )),
+                ));
         uncertainExit =
             await Navigator.of(context).push<bool>(
               MaterialPageRoute(
@@ -1998,7 +2181,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                   initialEvent: initialEvent,
                   initialPreparationId: initialPreparationId,
                   initialOrganizationNames: _mergedOrganizationNames,
-                  autoResumeCapture: autoResumeCapture,
+                  autoResumeCapture: effectiveAutoResume,
                   focusedMode: focusedMode,
                 ),
               ),
@@ -2010,7 +2193,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     } catch (_) {
       if (_validScanAccount(account, generation)) {
         setState(() {
-          _scanMessage = 'Event operations unavailable. Evidence retained.';
+          _scanMessage =
+              'Event attendance couldn\'t be opened. Your saved scans are still '
+              'safe on this device.';
         });
       }
     } finally {
@@ -2020,9 +2205,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         if (uncertainExit && _validScanAccount(account, generation)) {
           setState(() {
             _scanMessage =
-                'Operation outcome may be unknown. Original evidence is '
-                'retained; open Sync to check status or retry only the '
-                'original saved request.';
+                'Your last upload may still be finishing. Open Uploads to '
+                'check status or retry — your saved scans are still safe on '
+                'this device.';
           });
         }
       }
@@ -2170,7 +2355,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             status: DashStatus.warning,
             icon: Icons.lock_outline_rounded,
             title: 'Event is not open',
-            message: 'Last observed event is not OPEN. Refresh assignments.',
+            message:
+                'This event isn\'t open for scanning right now. Refresh your '
+                'events to check again.',
           )
         else
           const DashNotice(
@@ -2178,8 +2365,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             icon: Icons.qr_code_scanner_rounded,
             title: 'Choose a checkpoint',
             message:
-                'Select a checkpoint below. The server validates each online '
-                'scan; received evidence is not finalized attendance.',
+                'Select a checkpoint below to start scanning. Your '
+                'organization Head will finalize attendance.',
           ),
         if (_scanMessage != null) ...[
           const SizedBox(height: DashSpace.md),
@@ -2230,16 +2417,18 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           DashNotice(
             status: DashStatus.success,
             icon: Icons.offline_pin_outlined,
-            title: 'Preparation saved',
-            message: 'Preparation saved. Open Sync to enter offline mode.',
+            title: 'Saved for offline',
+            message:
+                'This event is saved for offline scanning. Open Uploads to '
+                'start offline scanning.',
             action: OutlinedButton.icon(
               onPressed: () => setState(() {
                 _selected = null;
                 _activeOrganizationId = null;
                 _destination = DashDestination.sync;
               }),
-              icon: const Icon(Icons.cloud_sync_outlined, size: 18),
-              label: const Text('Open Sync'),
+              icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+              label: const Text('Open Uploads'),
             ),
           ),
         ],
@@ -2264,7 +2453,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                 ? _prepareOffline
                 : null,
             icon: const Icon(Icons.download_for_offline_outlined, size: 18),
-            label: const Text('Prepare offline (online)'),
+            label: const Text('Save for offline'),
           ),
       ],
     );
@@ -2497,6 +2686,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           scanMessage: _scanMessage,
           supportsV2: _supportsV2,
           v2Preparations: _v2Preparations,
+          terminalEventIds: _terminalV2EventIds,
           installationUnresolved: _installationUnresolved,
           organizationNames: _mergedOrganizationNames,
           onOpenV2Preparation: (prep, {bool autoResume = false}) =>
@@ -2569,7 +2759,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         if (_offlineMode) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Exit offline capture mode before leaving.'),
+              content: Text('Exit offline scanning before leaving.'),
             ),
           );
         } else if (_selected != null && !_scanBusy) {
@@ -2594,6 +2784,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                 organizations: orgs,
                 syncBadgeCount: badgeCount,
                 offline: _showOfflineStrip,
+                hasOfflineReadyEvents: _hasOfflineReadyEvent,
                 canNavigate: canChangeDestination,
                 onSelectDestination: (next) {
                   Navigator.of(context).pop();
@@ -2646,13 +2837,13 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                 Flexible(
                   child: Text(
                     _selected != null
-                        ? 'Event Operations'
+                        ? 'Event attendance'
                         : activeOrg != null
                         ? activeOrg.name
                         : switch (destination) {
                             DashDestination.home => 'HNU DASH',
                             DashDestination.events => 'Events',
-                            DashDestination.sync => 'Sync and recovery',
+                            DashDestination.sync => 'Uploads',
                             DashDestination.settings => 'Settings',
                           },
                     overflow: TextOverflow.ellipsis,
@@ -2691,11 +2882,52 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         body: Column(
           children: [
             const DashAlphaStrip(),
-            if (_showOfflineStrip) const DashOfflineStrip(),
+            if (_showOfflineStrip)
+              DashOfflineStrip(
+                message: _hasOfflineReadyEvent
+                    ? 'You\'re offline · Offline-ready events can still be scanned'
+                    : 'You\'re offline · Showing last loaded info',
+              ),
+            if (_activatingGeneration != null &&
+                !_offlineMode &&
+                _selected == null)
+              Semantics(
+                liveRegion: true,
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: DashSpace.lg,
+                    vertical: DashSpace.sm,
+                  ),
+                  color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                  child: Text(
+                    'Checking for staff invitations…',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              ),
             if (_showInvitationRetry && !_offlineMode && _selected == null)
-              const Text(
-                'Invitations could not be checked. Refresh assignments online to retry.',
-                textAlign: TextAlign.center,
+              Padding(
+                key: const Key('invitation-retry-banner'),
+                padding: const EdgeInsets.fromLTRB(
+                  DashSpace.lg,
+                  DashSpace.md,
+                  DashSpace.lg,
+                  0,
+                ),
+                child: DashNotice(
+                  status: DashStatus.warning,
+                  icon: Icons.mark_email_unread_outlined,
+                  title: 'Couldn\'t check for staff invitations',
+                  message:
+                      'Check your internet connection and try again to load '
+                      'newly assigned events.',
+                  action: OutlinedButton.icon(
+                    onPressed: _busy ? null : () => _refresh(),
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Try again'),
+                  ),
+                ),
               ),
             if (showTopLinearProgress) const LinearProgressIndicator(),
             Expanded(child: bodyContent),

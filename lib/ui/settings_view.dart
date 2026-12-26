@@ -117,7 +117,7 @@ class DashSettingsView extends StatelessWidget {
           ),
         ),
         const SizedBox(height: DashSpace.xl),
-        const DashSectionHeader(title: 'Offline & data handling'),
+        const DashSectionHeader(title: 'Offline & privacy'),
         const SizedBox(height: DashSpace.sm),
         Card(
           child: Padding(
@@ -142,17 +142,16 @@ class DashSettingsView extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Same-session retention only',
+                            'Session info refreshes online',
                             style: theme.textTheme.titleSmall?.copyWith(
                               fontWeight: FontWeight.w700,
                             ),
                           ),
                           const SizedBox(height: DashSpace.xs),
                           Text(
-                            'Organizations, event summaries, and People '
-                            'directories remain in active session memory for '
-                            'the same account. No persistent directory cache '
-                            'is stored on disk.',
+                            'Event lists and member directories stay available '
+                            'while you\'re signed in and refresh when you\'re '
+                            'back online.',
                             style: theme.textTheme.bodySmall,
                           ),
                         ],
@@ -181,15 +180,15 @@ class DashSettingsView extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Encrypted attendance evidence',
+                            'Protected offline scans',
                             style: theme.textTheme.titleSmall?.copyWith(
                               fontWeight: FontWeight.w700,
                             ),
                           ),
                           const SizedBox(height: DashSpace.xs),
                           Text(
-                            'Prepared events and queued scans use SQLCipher '
-                            'storage isolated per verified account.',
+                            'Offline events and saved scans are encrypted on '
+                            'this device and kept separate for each account.',
                             style: theme.textTheme.bodySmall,
                           ),
                         ],

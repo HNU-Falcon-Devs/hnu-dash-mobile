@@ -339,7 +339,7 @@ void main() {
         await tester.tap(unassignedTitle);
         await tester.pumpAndSettle();
         expect(find.text('Event summary'), findsOneWidget);
-        expect(find.text('Attendance controls unavailable'), findsOneWidget);
+        expect(find.text('View only'), findsOneWidget);
         expect(find.text('Scan Student ID'), findsNothing);
         expect(find.text('Prepare offline'), findsNothing);
 
@@ -355,7 +355,7 @@ void main() {
         expect(find.text('Althea P. Navarro'), findsOneWidget);
         expect(find.text('Name unavailable'), findsOneWidget);
         expect(find.textContaining('@hnu.edu.ph'), findsNothing);
-        expect(find.text('Read-only organization directory'), findsOneWidget);
+        expect(find.text('View-only member list'), findsOneWidget);
 
         // Return to Home and open empty organization (JRC).
         await tester.binding.handlePopRoute();
@@ -368,10 +368,7 @@ void main() {
         // Pending PR #57 People RPC shows truthful notice (never fake empty list).
         await tester.tap(find.byKey(const Key('org-tab-people')));
         await tester.pumpAndSettle();
-        expect(
-          find.text('People directory pending Backend release'),
-          findsOneWidget,
-        );
+        expect(find.text('Member directory not available yet'), findsOneWidget);
       },
     );
 
@@ -456,7 +453,7 @@ void main() {
 
         await tester.tap(find.text('Save locally'));
         await tester.pumpAndSettle();
-        expect(find.text('Local · 15 queued'), findsOneWidget);
+        expect(find.text('Offline · 15 queued'), findsOneWidget);
 
         // 2. Unavailable student metadata renders honest fallback without blocking save.
         emitQr(qr2);
@@ -467,7 +464,7 @@ void main() {
         );
         expect(find.text('Student details unavailable'), findsOneWidget);
         expect(
-          find.textContaining('Verify the physical ID before saving'),
+          find.textContaining('Check the student\'s physical ID before saving'),
           findsOneWidget,
         );
         expect(find.text(maskStudentId(qr2)), findsOneWidget);

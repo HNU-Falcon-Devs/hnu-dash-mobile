@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'development_scan_policy.dart';
+import 'entry_v2.dart';
 import 'offline_capture.dart';
 import 'offline_completion.dart';
 import 'offline_roster_metadata.dart';
@@ -101,6 +104,13 @@ abstract interface class OfflineRosterMetadataGateway {
   void clearRosterMetadataForAccountChange();
 }
 
+/// Optional account-scoped display-name cache backed by SQLCipher so cold
+/// offline launches retain human-readable organization names.
+abstract interface class OrganizationNameCacheGateway {
+  Map<String, String> readOrganizationNames();
+  void saveOrganizationNames(Map<String, String> names);
+}
+
 typedef CurrentStaffId = String? Function();
 
 /// Immutable identity and bearer token captured for one RPC submission.
@@ -170,7 +180,8 @@ class SupabaseStaffScanGateway
     implements
         StaffScanGateway,
         OfflineScanGateway,
-        OfflineRosterMetadataGateway {
+        OfflineRosterMetadataGateway,
+        OrganizationNameCacheGateway {
   SupabaseStaffScanGateway.forSupabase(
     SupabaseClient client, {
     required SecureValueStore secureValues,
@@ -199,6 +210,7 @@ class SupabaseStaffScanGateway
          rosterRpc: (name, parameters, token) =>
              pinnedRosterMetadataRpc(client, name, parameters, token),
          rosterClock: observeAndroidClock,
+         secureValues: secureValues,
          openStore: (staffUserId) => SecureAttendanceStore.openOnDevice(
            staffUserId: staffUserId,
            keyStore: secureValues,
@@ -218,6 +230,7 @@ class SupabaseStaffScanGateway
     V2RpcCall? v2Rpc,
     RosterMetadataRpc? rosterRpc,
     V2Clock rosterClock = observeAndroidClock,
+    SecureValueStore? secureValues,
   }) : this._(
          currentStaffId: currentStaffId,
          currentSession: currentSession,
@@ -229,6 +242,7 @@ class SupabaseStaffScanGateway
          v2Rpc: v2Rpc,
          rosterRpc: rosterRpc,
          rosterClock: rosterClock,
+         secureValues: secureValues,
          openStore: openStore,
        );
 
@@ -244,6 +258,7 @@ class SupabaseStaffScanGateway
     required this._v2Rpc,
     required this._rosterRpc,
     required this._rosterClock,
+    required this._secureValues,
   });
 
   final CurrentStaffId _currentStaffId;
@@ -254,10 +269,47 @@ class SupabaseStaffScanGateway
   final V2RpcCall? _v2Rpc;
   final RosterMetadataRpc? _rosterRpc;
   final V2Clock _rosterClock;
+  final SecureValueStore? _secureValues;
   OfflineV2Controller? _v2Workspace;
   SecureAttendanceStore? _store;
   String? _staffUserId;
   int _bindingEpoch = 0;
+  V2CaptureFenceState? _activeFenceState;
+  final Map<String, Future<void>> _markerQueueByOwner =
+      <String, Future<void>>{};
+
+  /// Serializes all durable marker read/write/delete operations for [owner]
+  /// across concurrent calls (R6-F04) and across A -> B -> A binding
+  /// generations (R6-F06) so stale async writes can never reorder behind or
+  /// overwrite newer durable knowledge.
+  Future<T> _runSerializedMarkerOp<T>(
+    String owner,
+    Future<T> Function() action,
+  ) {
+    final previous = _markerQueueByOwner[owner];
+    final completer = Completer<T>();
+    Future<void> run() async {
+      try {
+        completer.complete(await action());
+      } catch (error, stackTrace) {
+        completer.completeError(error, stackTrace);
+      }
+    }
+
+    final Future<void> next = previous == null
+        ? run()
+        : previous.then<void>((_) => run());
+    _markerQueueByOwner[owner] = next;
+    unawaited(
+      next.whenComplete(() {
+        if (identical(_markerQueueByOwner[owner], next)) {
+          _markerQueueByOwner.remove(owner);
+        }
+      }),
+    );
+    return completer.future;
+  }
+
   bool _rosterRevalidating = false;
   Future<void> _opening = Future<void>.value();
   Object? _operation;
@@ -299,12 +351,115 @@ class SupabaseStaffScanGateway
         await store.close();
         throw StateError('The authenticated Staff account changed.');
       }
+      V2CaptureFenceState fenceState;
+      final secure = _secureValues;
+      if (secure == null) {
+        fenceState = V2CaptureFenceState(staffUserId);
+      } else {
+        // R6-F06: Serialize open-time marker read behind any prior in-flight
+        // durable marker write for the same account across A -> B -> A.
+        fenceState = await _runSerializedMarkerOp(staffUserId, () async {
+          try {
+            final raw = await secure.read(
+              V2CaptureFenceState.storageKeyFor(staffUserId),
+            );
+            // R7-B02: Treat ONLY null as an absent marker. Empty strings and
+            // all other non-null payloads must undergo strict validation.
+            return raw == null
+                ? V2CaptureFenceState(staffUserId)
+                : V2CaptureFenceState.fromJson(staffUserId, raw);
+          } catch (_) {
+            // R6-F05: Marker storage read failed. Mark unrecoveredDurableState
+            // so capture fails closed and durable storage is never overwritten
+            // or erased until a subsequent read succeeds.
+            return V2CaptureFenceState(staffUserId)
+              ..accountUncertain = true
+              ..unrecoveredDurableState = true;
+          }
+        });
+      }
+      if (generation != _bindingEpoch || _currentStaffId() != staffUserId) {
+        await store.close();
+        throw StateError('The authenticated Staff account changed.');
+      }
+      // Bounded SQLCipher reconciliation for previously confirmed terminal
+      // events and preparation-specific fences. Never clears unresolved
+      // uncertainty (uncertainEvents / accountUncertain /
+      // unrecoveredDurableState) without authoritative server reconciliation.
+      if (!fenceState.unrecoveredDurableState &&
+          (fenceState.confirmedTerminalEvents.isNotEmpty ||
+              fenceState.fencedPreparations.isNotEmpty)) {
+        var changed = false;
+        try {
+          final savedList = store.savedV2Preparations();
+          for (final saved in savedList) {
+            final id = saved.preparation.id;
+            final shouldClose =
+                saved.canCapture &&
+                (fenceState.confirmedTerminalEvents.contains(
+                      saved.scope.eventId,
+                    ) ||
+                    fenceState.fencedPreparations.contains(id));
+            if (!shouldClose) continue;
+            try {
+              store.stopV2Capture(id);
+              if (fenceState.fencedPreparations.remove(id)) changed = true;
+            } catch (_) {
+              // Keep durable marker active; do not block store opening.
+            }
+          }
+          final afterList = store.savedV2Preparations();
+          for (final eventId in fenceState.confirmedTerminalEvents.toList()) {
+            final stillOpen = afterList.any(
+              (s) => s.scope.eventId == eventId && s.canCapture,
+            );
+            if (!stillOpen) {
+              fenceState.confirmedTerminalEvents.remove(eventId);
+              fenceState.uncertainEvents.remove(eventId);
+              changed = true;
+            }
+          }
+        } catch (_) {
+          // Keep durable marker active; do not block store opening.
+        }
+        if (changed && secure != null) {
+          await _runSerializedMarkerOp(staffUserId, () async {
+            if (generation != _bindingEpoch ||
+                _currentStaffId() != staffUserId) {
+              return;
+            }
+            try {
+              final key = V2CaptureFenceState.storageKeyFor(staffUserId);
+              if (fenceState.isEmpty) {
+                await secure.delete(key);
+              } else {
+                await secure.write(key, fenceState.toJson());
+              }
+              fenceState.markDurablySynced();
+            } catch (_) {
+              fenceState.accountUncertain = true;
+            }
+          });
+        }
+      }
+      if (generation != _bindingEpoch || _currentStaffId() != staffUserId) {
+        await store.close();
+        throw StateError('The authenticated Staff account changed.');
+      }
       _store = store;
       _staffUserId = staffUserId;
+      _activeFenceState = fenceState;
     });
     _opening = opening.then<void>((_) {}, onError: (Object _) {});
     await opening;
   }
+
+  bool _isBoundOwner(String owner, int epoch) =>
+      _bindingEpoch == epoch &&
+      _staffUserId == owner &&
+      _currentStaffId() == owner &&
+      _activeFenceState != null &&
+      _activeFenceState!.owner == owner;
 
   /// Read-only account-scoped snapshot of saved Policy-2 preparations so
   /// Events and Sync can display local readiness without holding the exclusive
@@ -321,21 +476,402 @@ class SupabaseStaffScanGateway
     ];
   }
 
+  /// Account-scoped confirmed terminal events known for the currently bound
+  /// owner (distinguished from unresolved uncertainty).
+  Set<String> fencedV2EventsForCurrentAccount() {
+    final staff = _staffUserId;
+    final state = _activeFenceState;
+    if (staff == null ||
+        state == null ||
+        state.owner != staff ||
+        _currentStaffId() != staff) {
+      return const {};
+    }
+    return Set<String>.unmodifiable(state.confirmedTerminalEvents);
+  }
+
+  /// Account-scoped events with unresolved durable uncertainty (distinguished
+  /// from confirmed terminal status).
+  Set<String> uncertainV2EventsForCurrentAccount() {
+    final staff = _staffUserId;
+    final state = _activeFenceState;
+    if (staff == null ||
+        state == null ||
+        state.owner != staff ||
+        _currentStaffId() != staff) {
+      return const {};
+    }
+    return Set<String>.unmodifiable(state.uncertainEvents);
+  }
+
+  /// True when marker storage itself failed for the current account, requiring
+  /// fail-closed offline capture until authoritative reconciliation succeeds.
+  bool get isCurrentAccountCaptureUncertain {
+    final staff = _staffUserId;
+    final state = _activeFenceState;
+    if (staff == null ||
+        state == null ||
+        state.owner != staff ||
+        _currentStaffId() != staff) {
+      return false;
+    }
+    return state.accountUncertain;
+  }
+
+  /// True only when both persisted SQLCipher state AND shared account-scoped
+  /// terminal/uncertainty/preparation fences permit capture.
+  bool isV2PreparationCapturePermitted(V2SavedPreparation saved) {
+    final staff = _staffUserId;
+    final state = _activeFenceState;
+    if (staff == null ||
+        state == null ||
+        state.owner != staff ||
+        _currentStaffId() != staff) {
+      return false;
+    }
+    return saved.canCapture &&
+        !state.isCaptureBlocked(
+          eventId: saved.scope.eventId,
+          preparationId: saved.preparation.id,
+        );
+  }
+
+  /// Establishes a durable write-ahead uncertainty marker in secure storage
+  /// BEFORE a network discovery operation can leave the client dependent on
+  /// its result. Returns an operation-scoped [V2ReconciliationLease] whose
+  /// rollback releases only its own claim (R7-B01). Fails closed for offline
+  /// capture if marker persistence throws.
+  Future<V2ReconciliationLease> beginV2Reconciliation(
+    Iterable<String> eventIds,
+  ) async {
+    _ensureCurrentAccount();
+    final staff = _staffUserId!;
+    final epoch = _bindingEpoch;
+    return _GatewayFencePersistence(
+      this,
+      staff,
+      epoch,
+    ).beginReconciliation(eventIds);
+  }
+
+  /// Releases only [lease]'s reconciliation ownership after a clean transport
+  /// failure that delivered no server response. Never clears pre-existing
+  /// uncertainty, confirmed terminal state, or uncertainty still owned by
+  /// another unresolved operation (R7-B01).
+  Future<void> rollbackV2Reconciliation(V2ReconciliationLease lease) async {
+    final staff = _staffUserId;
+    if (staff == null || _currentStaffId() != staff || lease.isEmpty) {
+      return;
+    }
+    final epoch = _bindingEpoch;
+    await _GatewayFencePersistence(
+      this,
+      staff,
+      epoch,
+    ).rollbackReconciliation(lease);
+  }
+
+  /// Retires [lease]'s active operation ownership on cancellation, navigation
+  /// invalidation, or partial completion without erasing durable event-level
+  /// uncertainty (R8-F02).
+  Future<void> cancelV2Reconciliation(V2ReconciliationLease lease) async {
+    final staff = _staffUserId;
+    if (staff == null || _currentStaffId() != staff || lease.isEmpty) {
+      return;
+    }
+    final epoch = _bindingEpoch;
+    await _GatewayFencePersistence(
+      this,
+      staff,
+      epoch,
+    ).cancelReconciliation(lease);
+  }
+
+  /// Applies the capture fence to saved Policy-2 preparations when event
+  /// discovery observes terminal, non-terminal, or contradictory status.
+  /// Updates the shared account-scoped [V2CaptureFenceState] synchronously
+  /// BEFORE attempting SQLCipher writes so all controllers fail closed even if
+  /// persistence throws.
+  ///
+  /// Returns `true` when all durable SQLCipher fence writes succeeded (or none
+  /// were needed), and `false` if any durable write failed while the shared
+  /// fence remains enforced. Never treats a failed write as durable.
+  bool observeV2Discovery(List<V2AssignedEvent> events) {
+    final result = _observeV2DiscoveryDetailed(events);
+    final staff = _staffUserId;
+    final epoch = _bindingEpoch;
+    if (staff != null && _secureValues != null && _isBoundOwner(staff, epoch)) {
+      unawaited(_GatewayFencePersistence(this, staff, epoch).persist());
+    }
+    return result.persistedAll;
+  }
+
+  ({bool persistedAll, Set<String> reconciledEventIds})
+  _observeV2DiscoveryDetailed(List<V2AssignedEvent> events) {
+    final store = _store;
+    final staff = _staffUserId;
+    final state = _activeFenceState;
+    if (store == null ||
+        staff == null ||
+        state == null ||
+        state.owner != staff ||
+        _currentStaffId() != staff) {
+      return (persistedAll: false, reconciledEventIds: const <String>{});
+    }
+    for (final event in events) {
+      if (event.terminal) {
+        state.confirmedTerminalEvents.add(event.eventId);
+        state.preExistingUncertainEvents.add(event.eventId);
+        state.uncertainEvents.add(event.eventId);
+      }
+    }
+    final savedList = store.savedV2Preparations();
+    var persistedAll = true;
+    final failedTerminalEvents = <String>{};
+    final failedNonTerminalEvents = <String>{};
+    final reconciledEventIds = <String>{};
+
+    // Bounded reconciliation for any previously known terminal events or
+    // preparation-specific fences whose durable SQLCipher write failed earlier.
+    for (final saved in savedList) {
+      final id = saved.preparation.id;
+      final eventId = saved.scope.eventId;
+      if (saved.canCapture &&
+          (state.confirmedTerminalEvents.contains(eventId) ||
+              state.fencedPreparations.contains(id))) {
+        try {
+          store.stopV2Capture(id);
+          state.fencedPreparations.remove(id);
+        } catch (_) {
+          persistedAll = false;
+          if (state.confirmedTerminalEvents.contains(eventId)) {
+            failedTerminalEvents.add(eventId);
+          }
+        }
+      }
+    }
+
+    for (final event in events) {
+      var eventSqlOk = true;
+      for (final saved in savedList) {
+        final scope = saved.scope;
+        if (scope.eventId != event.eventId) continue;
+        final id = saved.preparation.id;
+        if (event.terminal) {
+          try {
+            store.stopV2Capture(id);
+            state.fencedPreparations.remove(id);
+          } catch (_) {
+            persistedAll = false;
+            eventSqlOk = false;
+            failedTerminalEvents.add(event.eventId);
+          }
+          continue;
+        }
+        if (scope.assignmentId != event.assignmentId) continue;
+        if (scope.organizationId != event.organizationId ||
+            !event.preparationExists) {
+          state.fencedPreparations.add(id);
+          try {
+            store.stopV2Capture(id);
+            state.fencedPreparations.remove(id);
+          } catch (_) {
+            persistedAll = false;
+            eventSqlOk = false;
+            failedNonTerminalEvents.add(event.eventId);
+          }
+        } else {
+          try {
+            if (!store.recordV2DiscoveryState(id, event.state)) {
+              state.fencedPreparations.add(id);
+            }
+          } catch (_) {
+            // R9-B01 / R10-F01 / R11-B01: Failed discovery persistence retains
+            // durable recoverable uncertainty so rollback cannot reopen
+            // capture. Only add a permanent preparation fence when
+            // authoritative lifecycle evidence establishes a genuine
+            // regression/contradiction (event already progressed beyond
+            // DRAFT), never for a temporary SQLCipher failure on legitimate
+            // DRAFT or OPEN discovery.
+            persistedAll = false;
+            eventSqlOk = false;
+            final isLifecycleContradiction =
+                event.state == 'DRAFT' &&
+                (saved.hasProgressedBeyondDraft ||
+                    state.confirmedTerminalEvents.contains(event.eventId));
+            if (isLifecycleContradiction) {
+              state.fencedPreparations.add(id);
+            }
+            state.preExistingUncertainEvents.add(event.eventId);
+            state.uncertainEvents.add(event.eventId);
+            failedNonTerminalEvents.add(event.eventId);
+          }
+        }
+      }
+      if (!event.terminal && !eventSqlOk) {
+        state.preExistingUncertainEvents.add(event.eventId);
+        state.uncertainEvents.add(event.eventId);
+      }
+      if (event.terminal &&
+          eventSqlOk &&
+          !failedTerminalEvents.contains(event.eventId)) {
+        state.activeReconciliationLeases.remove(event.eventId);
+        state.preExistingUncertainEvents.remove(event.eventId);
+        state.uncertainEvents.remove(event.eventId);
+        reconciledEventIds.add(event.eventId);
+        if (!store.savedV2Preparations().any(
+          (s) => s.scope.eventId == event.eventId && s.canCapture,
+        )) {
+          state.confirmedTerminalEvents.remove(event.eventId);
+        }
+      } else if (!event.terminal &&
+          eventSqlOk &&
+          !failedNonTerminalEvents.contains(event.eventId) &&
+          !state.confirmedTerminalEvents.contains(event.eventId)) {
+        reconciledEventIds.add(event.eventId);
+        if (state.canClearNonTerminalUncertainty(event.eventId)) {
+          state.preExistingUncertainEvents.remove(event.eventId);
+          state.uncertainEvents.remove(event.eventId);
+        }
+      }
+    }
+
+    return (persistedAll: persistedAll, reconciledEventIds: reconciledEventIds);
+  }
+
+  /// Async variant of [observeV2Discovery] that awaits durable persistence of
+  /// shared fence/uncertainty state in secure storage before returning.
+  ///
+  /// When [lease] is provided, releases ONLY the exact events whose
+  /// authoritative reconciliation succeeded (R8-F01); omitted or failed events
+  /// retain protection and durable uncertainty.
+  Future<bool> observeV2DiscoveryAsync(
+    List<V2AssignedEvent> events, {
+    V2ReconciliationLease lease = V2ReconciliationLease.empty,
+  }) async {
+    final staff = _staffUserId;
+    final epoch = _bindingEpoch;
+    final result = _observeV2DiscoveryDetailed(events);
+    final sqlOk = result.persistedAll;
+    if (staff == null || !_isBoundOwner(staff, epoch)) return false;
+    final state = _activeFenceState!;
+    if (lease.isNotEmpty && result.reconciledEventIds.isNotEmpty) {
+      state.releaseLease(
+        lease,
+        eventIds: result.reconciledEventIds,
+        authoritative: true,
+      );
+    }
+    final persistence = _GatewayFencePersistence(this, staff, epoch);
+    final persisted = await persistence.persist();
+    if (!_isBoundOwner(staff, epoch)) return false;
+    if (!persisted) {
+      for (final event in events) {
+        if (!event.terminal &&
+            !state.confirmedTerminalEvents.contains(event.eventId)) {
+          state.preExistingUncertainEvents.add(event.eventId);
+          state.uncertainEvents.add(event.eventId);
+        }
+      }
+      state.accountUncertain = true;
+      return false;
+    }
+    if (sqlOk &&
+        !state.unrecoveredDurableState &&
+        state.accountUncertain &&
+        state.uncertainEvents.isEmpty &&
+        state.confirmedTerminalEvents.isEmpty &&
+        state.fencedPreparations.isEmpty) {
+      state.accountUncertain = false;
+      final cleared = await persistence.persist();
+      if (!_isBoundOwner(staff, epoch)) return false;
+      if (!cleared) {
+        state.accountUncertain = true;
+        return false;
+      }
+    }
+    return sqlOk;
+  }
+
   /// Read-only installation-wide unresolved count (development guard).
   int readInstallationUnresolved() {
     _ensureCurrentAccount();
     return _store!.installationUnresolvedCount();
   }
 
+  /// Reads account-scoped organization display names cached in SQLCipher for
+  /// cold offline launches.
+  @override
+  Map<String, String> readOrganizationNames() {
+    final store = _store;
+    final staff = _staffUserId;
+    if (store == null || staff == null || _currentStaffId() != staff) {
+      return const {};
+    }
+    try {
+      return store.readOrganizationDisplayNames();
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// Saves account-scoped organization display names into SQLCipher so cold
+  /// offline launches retain human-readable names instead of raw IDs.
+  @override
+  void saveOrganizationNames(Map<String, String> names) {
+    final store = _store;
+    final staff = _staffUserId;
+    if (names.isEmpty ||
+        store == null ||
+        staff == null ||
+        _currentStaffId() != staff) {
+      return;
+    }
+    try {
+      store.saveOrganizationDisplayNames(names);
+    } catch (_) {
+      // Display names are advisory only; never fail workspace loading.
+    }
+  }
+
   /// Exclusive lease for the ordinary policy-2 route; legacy operations
   /// cannot run while the successor controller holds the shared handle.
-  OfflineV2Controller openV2Workspace(bool Function() foreground) {
+  OfflineV2Controller openV2Workspace(
+    bool Function() foreground, {
+    Iterable<String> initialTerminalEvents = const {},
+  }) {
     _ensureCurrentAccount();
     final rpc = _v2Rpc;
     if (rpc == null || _operation != null) {
       throw StateError('Another attendance operation is in progress.');
     }
     suspendOffline();
+    final staff = _staffUserId!;
+    final epoch = _bindingEpoch;
+    final state = _activeFenceState ??= V2CaptureFenceState(staff);
+    state.confirmedTerminalEvents.addAll(initialTerminalEvents);
+    // Bounded reconciliation before opening workspace; failures keep the
+    // shared durable fence active without blocking upload recovery.
+    if (state.confirmedTerminalEvents.isNotEmpty ||
+        state.fencedPreparations.isNotEmpty) {
+      try {
+        for (final saved in _store!.savedV2Preparations()) {
+          final id = saved.preparation.id;
+          if (saved.canCapture &&
+              (state.confirmedTerminalEvents.contains(saved.scope.eventId) ||
+                  state.fencedPreparations.contains(id))) {
+            try {
+              _store!.stopV2Capture(id);
+              state.fencedPreparations.remove(id);
+            } catch (_) {
+              // Keep fail-closed shared fence active; do not block recovery.
+            }
+          }
+        }
+      } catch (_) {
+        // Keep fail-closed shared fence active; do not block recovery.
+      }
+    }
     final controller = OfflineV2Controller(
       store: _store!,
       currentStaffId: _currentStaffId,
@@ -345,6 +881,8 @@ class SupabaseStaffScanGateway
       rpc: rpc,
       rosterRpc: _rosterRpc,
       clock: _rosterClock,
+      fenceState: state,
+      fencePersistence: _GatewayFencePersistence(this, staff, epoch),
     );
     _v2Workspace = controller;
     _operation = controller;
@@ -481,6 +1019,7 @@ class SupabaseStaffScanGateway
     final store = _store;
     _store = null;
     _staffUserId = null;
+    _activeFenceState = null;
     if (store != null) await store.close();
   }
 
@@ -531,7 +1070,7 @@ class SupabaseStaffScanGateway
       return const ScanAttemptResult(
         record: null,
         message:
-            'Resolve the existing pending attempt before scanning another ID.',
+            'Retry the pending scan in Uploads before scanning another ID.',
         retryAllowed: false,
       );
     }
@@ -689,7 +1228,7 @@ class SupabaseStaffScanGateway
     if (current != null &&
         current.eventId == eventId &&
         current.assignmentId == assignmentId) {
-      return 'An existing preparation is active. Enter offline capture mode explicitly.';
+      return 'This event is already saved for offline scanning. Open Uploads to start offline mode.';
     }
     suspendOffline();
     final epoch = ++_offlineEpoch;
@@ -706,7 +1245,7 @@ class SupabaseStaffScanGateway
     try {
       if (await store.hasUnresolvedRecords()) {
         ensureContext();
-        return 'Resolve the pending online attempt before preparing offline.';
+        return 'Retry the pending scan in Uploads before saving this event for offline use.';
       }
       ensureContext();
       final request = store.offlineRequest(eventId, assignmentId);
@@ -754,7 +1293,7 @@ class SupabaseStaffScanGateway
       // needs the original dispatch from this account's uninterrupted process.
       final anchor = parsed.replayed ? original : dispatch;
       if (anchor == null) {
-        return 'Original preparation recovered without a safe time anchor. Existing evidence is retained; prepare again when the old lease expires.';
+        return 'This event was restored, but offline scanning cannot start right now. Your saved scans are still on this device.';
       }
       _offlineGuard = OfflineTimeGuard(
         preparation: parsed,
@@ -777,20 +1316,20 @@ class SupabaseStaffScanGateway
           () => captureEpoch == _captureEpoch && _offlineEpoch == epoch,
         );
       }
-      return 'Offline preparation saved. Enter offline capture mode explicitly.';
+      return 'Event saved for offline scanning. Open Uploads to start offline mode.';
     } on PostgrestException catch (error) {
       ensureContext();
       if (error.code == '42501') {
         invalidateOffline();
-        return 'Offline access could not be verified. Refresh assignments or contact support.';
+        return 'Your organization access needs to be updated. Contact your organization Head.';
       }
       if (error.code == '55000') {
-        return 'A new preparation is not currently permitted. An earlier preparation may still be active; refresh and retry explicitly.';
+        return 'This event cannot be saved for offline scanning right now. Refresh your events and try again.';
       }
-      return 'No valid preparation was confirmed. The request ID is retained; retry the same request or contact support.';
+      return 'Could not save this event for offline scanning. Check your connection and try again.';
     } catch (_) {
       ensureContext();
-      return 'No valid preparation was confirmed. The request ID is retained; retry explicitly.';
+      return 'Could not save this event for offline scanning. Check your connection and try again.';
     }
   });
 
@@ -811,7 +1350,7 @@ class SupabaseStaffScanGateway
         guard == null ||
         guard.preparation.id != preparationId) {
       throw const OfflineCaptureException(
-        'No safely prepared offline context. Reconnect and prepare again.',
+        'This event is no longer available for offline scanning. Connect to the internet and save it again.',
       );
     }
     _ensureBoundAccount(store, staff);
@@ -973,7 +1512,7 @@ class SupabaseStaffScanGateway
       if (!before.drained ||
           before.counts.submitted != count ||
           (before.intent != null && before.intent != count)) {
-        return 'Completion requires the unchanged local acknowledged count and no unresolved claims.';
+        return 'Upload all waiting scans before finishing this event.';
       }
       final status = await _readPreparationStatus(
         store,
@@ -986,15 +1525,15 @@ class SupabaseStaffScanGateway
       if (status.accounting != null) {
         return status.accounting!.disposition == 'completed' &&
                 status.accounting!.declared == count
-            ? 'Server records completion for this count; evidence is retained.'
-            : 'Server accounting differs from local evidence. Contact support.';
+            ? 'Your final scan count is already recorded. Your saved scans stay on this device.'
+            : 'Your uploaded count doesn\'t match the event total. Contact your organization Head or support.';
       }
       if (!status.canComplete ||
           status.uploaded != count ||
           !current.drained ||
           current.counts.submitted != count ||
           !shouldContinue()) {
-        return 'Completion unavailable or count mismatch. Preserve evidence and reload status.';
+        return 'This event can\'t be finished right now. Check event status and try again.';
       }
       final rpc = _complete;
       if (rpc == null) throw StateError('Completion unavailable.');
@@ -1010,7 +1549,7 @@ class SupabaseStaffScanGateway
       }, session.accessToken);
       _ensureBoundAccount(store, staff);
       if (!shouldContinue()) {
-        return 'Completion response interrupted. Reload status; saved declaration is retained.';
+        return 'We couldn\'t confirm your final count. Check event status to see if it went through.';
       }
       final accounting = OfflineAccounting.acknowledgement(
         raw,
@@ -1018,10 +1557,10 @@ class SupabaseStaffScanGateway
         count,
       );
       store.recordAccounting(preparationId, accounting);
-      return 'Preparation completed on the server. Claims still await manager review.';
+      return 'Finished uploading. Your organization Head will review and finalize attendance.';
     } catch (_) {
       _ensureBoundAccount(store, staff);
-      return 'Completion not confirmed. Any saved declaration is retained; reload status or retry the same count.';
+      return 'We couldn\'t confirm your final count. Check event status or retry submitting the same count.';
     }
   });
 
@@ -1058,12 +1597,12 @@ class SupabaseStaffScanGateway
     // Do not filter by client time: an authorized replay can outlive expiry.
     final queued = store.readQueuedOffline(preparationId);
     if (queued.isEmpty) {
-      return 'No queued claims for this preparation. Reload local evidence.';
+      return 'No saved scans are waiting to upload for this event.';
     }
     for (final claim in queued) {
       _ensureBoundAccount(store, staff);
       if (!shouldContinue()) {
-        return 'Sync paused outside the foreground. Resume explicitly.';
+        return 'Upload paused because the app left the screen. Your saved scans are still on this device — tap Upload to continue.';
       }
       if (claim.staffId != staff || claim.preparationId != preparationId) {
         throw StateError('Offline claim owner mismatch.');
@@ -1074,10 +1613,10 @@ class SupabaseStaffScanGateway
         if (session == null ||
             session.staffUserId != staff ||
             session.accessToken.isEmpty) {
-          return 'Sync paused: sign in as the original Staff account. Saved evidence is retained.';
+          return 'Upload paused. Sign in with the same HNU account to continue. Your saved scans are still on this device.';
         }
         if (!shouldContinue()) {
-          return 'Sync paused outside the foreground. Resume explicitly.';
+          return 'Upload paused because the app left the screen. Your saved scans are still on this device — tap Upload to continue.';
         }
         final response = await upload(claim.parameters, session.accessToken);
         _ensureBoundAccount(store, staff);
@@ -1089,28 +1628,28 @@ class SupabaseStaffScanGateway
         if (error.code == '23505' || error.code == '22023') {
           store.blockOffline(claim);
           onProgress(store.offlineCounts());
-          return 'Sync paused: immutable evidence conflicts or is invalid. Contact support with the capture UUID; do not replace it.';
+          return 'A saved scan could not be accepted. It has been kept on this device — contact your organization Head or support with the scan details.';
         }
         if (error.code == '42501') {
           _stopPreparation(preparationId, terminal: true);
-          return 'Sync paused: access could not be verified. Sign in again or contact support.';
+          return 'Your organization access needs to be updated. Contact your organization Head.';
         }
         if (error.code == '55000') {
           _stopPreparation(preparationId, terminal: true);
-          return 'Sync paused: the server is not accepting this claim. Contact support; the original UUID is retained.';
+          return 'This event is not accepting uploads right now. Your saved scans are still on this device — contact your organization Head.';
         }
-        return 'Sync paused: no durable acknowledgement confirmed. Retry the original queued claim explicitly.';
+        return 'Attendance couldn\'t be uploaded. Your saved scans are still on this device — check your connection and try again.';
       } catch (_) {
         _ensureBoundAccount(store, staff);
-        return 'Sync paused: no durable acknowledgement confirmed. Retry the original queued claim explicitly.';
+        return 'Attendance couldn\'t be uploaded. Your saved scans are still on this device — check your connection and try again.';
       }
     }
-    return 'Selected preparation upload pass finished. Submitted claims await review; other evidence is unchanged.';
+    return 'Saved scans uploaded. Your organization Head will review and finalize attendance.';
   });
 
   ScanAttemptResult _pendingResult(ScanRecord record) => ScanAttemptResult(
     record: record,
-    message: 'No authoritative receipt was confirmed. This attempt is saved as pending. Retry it manually using the same scan ID.',
+    message: 'Attendance couldn\'t be uploaded. Your saved scan is still on this device — retry it in Uploads.',
     retryAllowed: true,
   );
 
@@ -1141,7 +1680,7 @@ class SupabaseStaffScanGateway
         );
         return ScanAttemptResult(
           record: blocked,
-          message: 'This scan ID conflicts with existing Backend evidence. Do not create a replacement scan; contact support.',
+          message: 'This scan could not be accepted because of a conflict. It has been kept on this device — contact your organization Head or support.',
           retryAllowed: false,
         );
       case '42501':
@@ -1150,7 +1689,7 @@ class SupabaseStaffScanGateway
         }
         return ScanAttemptResult(
           record: record,
-          message: 'Access could not be verified. No receipt was confirmed. Sign in again or contact your event manager before retrying.',
+          message: 'Your organization access needs to be updated. Contact your organization Head before retrying.',
           retryAllowed: true,
         );
       case '55000':
@@ -1159,7 +1698,7 @@ class SupabaseStaffScanGateway
         }
         return ScanAttemptResult(
           record: record,
-          message: 'The event is not currently accepting new scans. No receipt was returned. Retry this same attempt only if the event is reopened.',
+          message: 'This event is no longer available for scanning. Retry this scan only if the event reopens.',
           retryAllowed: true,
         );
       case '22023':
@@ -1173,19 +1712,19 @@ class SupabaseStaffScanGateway
             staffUserId: record.staffUserId,
             status: ScanStatus.blocked,
           ),
-          message: 'The Backend rejected this immutable scan payload. No receipt was returned. Do not create a replacement scan; contact support.',
+          message: 'This scan could not be accepted. It has been kept on this device — contact your organization Head or support.',
           retryAllowed: false,
         );
       case '40001':
         return ScanAttemptResult(
           record: record,
-          message: 'The Backend could not confirm durable receipt storage. This attempt remains pending; retry the same scan ID manually.',
+          message: 'Attendance couldn\'t be uploaded. Your saved scan is still on this device — retry it in Uploads.',
           retryAllowed: true,
         );
       default:
         return ScanAttemptResult(
           record: record,
-          message: 'No authoritative receipt was confirmed. This attempt is saved as pending. Retry it manually using the same scan ID.',
+          message: 'Attendance couldn\'t be uploaded. Your saved scan is still on this device — retry it in Uploads.',
           retryAllowed: true,
         );
     }
@@ -1217,15 +1756,15 @@ class SupabaseStaffScanGateway
 
   String _receiptMessage(_ParsedReceipt receipt) {
     final replay = receipt.replayed
-        ? ' The original receipt was recovered.'
+        ? ' Your earlier upload was confirmed.'
         : '';
     switch (receipt.outcome) {
       case ScanStatus.accepted:
-        return 'Backend accepted the scan evidence. This is not finalized attendance.$replay';
+        return 'Scan uploaded. Your organization Head will finalize attendance.$replay';
       case ScanStatus.rejected:
-        return 'Backend recorded a rejected attempt. The reason is not exposed.$replay';
+        return 'Scan was not accepted for this event.$replay';
       case ScanStatus.duplicate:
-        return 'Backend recorded a duplicate attempt; no additional accepted capture was created.$replay';
+        return 'This student was already scanned for this checkpoint.$replay';
       case ScanStatus.pending:
       case ScanStatus.blocked:
       case ScanStatus.legacy:
@@ -1277,4 +1816,197 @@ class _ParsedReceipt {
 class _PreparationClock {
   final wall = DateTime.now().toUtc();
   final stopwatch = Stopwatch()..start();
+}
+
+class _GatewayFencePersistence implements V2FencePersistence {
+  _GatewayFencePersistence(this._gateway, this._owner, this._epoch);
+
+  final SupabaseStaffScanGateway _gateway;
+  final String _owner;
+  final int _epoch;
+
+  /// Must be called only inside [_gateway._runSerializedMarkerOp].
+  /// If durable state was unread/corrupt on open (R6-F05), attempts to read
+  /// and merge it before allowing any write or delete. Returns `false` if
+  /// durable state still cannot be recovered.
+  Future<bool> _ensureRecoveredLocked(
+    V2CaptureFenceState state,
+    SecureValueStore secure,
+  ) async {
+    if (!state.unrecoveredDurableState) return true;
+    final key = V2CaptureFenceState.storageKeyFor(_owner);
+    try {
+      final raw = await secure.read(key);
+      if (!_gateway._isBoundOwner(_owner, _epoch)) return false;
+      // R7-B02: Treat ONLY null as an absent marker. Empty strings and all
+      // other non-null payloads must undergo strict validation.
+      if (raw == null) {
+        state.unrecoveredDurableState = false;
+        return true;
+      }
+      final recovered = V2CaptureFenceState.fromJson(_owner, raw);
+      state.mergeRecovered(recovered);
+      return !state.unrecoveredDurableState;
+    } catch (_) {
+      if (_gateway._isBoundOwner(_owner, _epoch)) {
+        state.accountUncertain = true;
+        state.unrecoveredDurableState = true;
+      }
+      return false;
+    }
+  }
+
+  @override
+  Future<V2ReconciliationLease> beginReconciliation(Iterable<String> eventIds) {
+    final targetIds = eventIds.toSet();
+    if (!_gateway._isBoundOwner(_owner, _epoch)) {
+      return Future<V2ReconciliationLease>.error(
+        StateError('The authenticated Staff account changed.'),
+      );
+    }
+    return _gateway._runSerializedMarkerOp(_owner, () async {
+      if (!_gateway._isBoundOwner(_owner, _epoch)) {
+        throw StateError('The authenticated Staff account changed.');
+      }
+      final state = _gateway._activeFenceState!;
+      final secure = _gateway._secureValues;
+      if (secure != null && state.unrecoveredDurableState) {
+        final recovered = await _ensureRecoveredLocked(state, secure);
+        if (!_gateway._isBoundOwner(_owner, _epoch)) {
+          throw StateError('The authenticated Staff account changed.');
+        }
+        if (!recovered) {
+          throw StateError('Durable terminal-state marker could not be read.');
+        }
+      }
+      final leaseIds = <String>{
+        for (final id in targetIds)
+          if (!state.confirmedTerminalEvents.contains(id)) id,
+      };
+      final lease = leaseIds.isEmpty
+          ? V2ReconciliationLease.empty
+          : V2ReconciliationLease(token: Object(), eventIds: leaseIds);
+      state.registerLease(lease);
+
+      // R6-F01: Distinguish in-memory uncertainty from confirmed durable
+      // persistence. Any target not yet confirmed in durable sets MUST be
+      // written and confirmed before returning.
+      final needsDurableWrite =
+          secure != null &&
+          targetIds.any(
+            (id) =>
+                !state.durableUncertainEvents.contains(id) &&
+                !state.durableTerminalEvents.contains(id),
+          );
+      if (needsDurableWrite) {
+        final key = V2CaptureFenceState.storageKeyFor(_owner);
+        final payload = state.toJson();
+        try {
+          await secure.write(key, payload);
+        } catch (_) {
+          if (_gateway._isBoundOwner(_owner, _epoch)) {
+            state.preExistingUncertainEvents.addAll(leaseIds);
+            state.releaseLease(lease);
+            state.accountUncertain = true;
+          }
+          rethrow;
+        }
+        if (!_gateway._isBoundOwner(_owner, _epoch)) {
+          throw StateError('The authenticated Staff account changed.');
+        }
+        state.markDurablySynced();
+      }
+      return lease;
+    });
+  }
+
+  @override
+  Future<void> rollbackReconciliation(V2ReconciliationLease lease) async {
+    if (lease.isEmpty || !_gateway._isBoundOwner(_owner, _epoch)) {
+      return;
+    }
+    await _gateway._runSerializedMarkerOp(_owner, () async {
+      if (!_gateway._isBoundOwner(_owner, _epoch)) return;
+      final state = _gateway._activeFenceState!;
+      final hadUncertain = Set<String>.from(state.uncertainEvents);
+      state.releaseLease(lease);
+      // Only persist if rollback actually changed the set of uncertain events
+      // (another unresolved lease may still own protection for these events).
+      if (hadUncertain.length == state.uncertainEvents.length &&
+          hadUncertain.containsAll(state.uncertainEvents)) {
+        return;
+      }
+      final persisted = await _persistLocked(state);
+      if (!persisted && _gateway._isBoundOwner(_owner, _epoch)) {
+        for (final id in lease.eventIds) {
+          if (hadUncertain.contains(id)) {
+            state.preExistingUncertainEvents.add(id);
+            state.uncertainEvents.add(id);
+          }
+        }
+        state.accountUncertain = true;
+      }
+    });
+  }
+
+  @override
+  Future<void> cancelReconciliation(V2ReconciliationLease lease) async {
+    if (lease.isEmpty || !_gateway._isBoundOwner(_owner, _epoch)) {
+      return;
+    }
+    await _gateway._runSerializedMarkerOp(_owner, () async {
+      if (!_gateway._isBoundOwner(_owner, _epoch)) return;
+      final state = _gateway._activeFenceState!;
+      state.cancelLease(lease);
+      // Persist any promoted uncertainty without deleting durable markers.
+      if (state.uncertainEvents.isNotEmpty ||
+          state.confirmedTerminalEvents.isNotEmpty ||
+          state.fencedPreparations.isNotEmpty) {
+        await _persistLocked(state);
+      }
+    });
+  }
+
+  @override
+  Future<bool> persist() {
+    if (!_gateway._isBoundOwner(_owner, _epoch)) {
+      return Future<bool>.value(false);
+    }
+    return _gateway._runSerializedMarkerOp(_owner, () async {
+      if (!_gateway._isBoundOwner(_owner, _epoch)) return false;
+      return _persistLocked(_gateway._activeFenceState!);
+    });
+  }
+
+  Future<bool> _persistLocked(V2CaptureFenceState state) async {
+    if (!_gateway._isBoundOwner(_owner, _epoch)) return false;
+    final secure = _gateway._secureValues;
+    if (secure == null) {
+      state.markDurablySynced();
+      return true;
+    }
+    if (state.unrecoveredDurableState) {
+      final recovered = await _ensureRecoveredLocked(state, secure);
+      if (!_gateway._isBoundOwner(_owner, _epoch)) return false;
+      if (!recovered) return false;
+    }
+    final key = V2CaptureFenceState.storageKeyFor(_owner);
+    final empty = state.isEmpty;
+    final payload = empty ? null : state.toJson();
+    try {
+      if (empty) {
+        await secure.delete(key);
+      } else {
+        await secure.write(key, payload!);
+      }
+      if (!_gateway._isBoundOwner(_owner, _epoch)) return false;
+      state.markDurablySynced();
+      return true;
+    } catch (_) {
+      if (_gateway._isBoundOwner(_owner, _epoch)) {
+        state.accountUncertain = true;
+      }
+      return false;
+    }
+  }
 }

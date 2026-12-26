@@ -144,12 +144,15 @@ class StudentQrScannerPage extends StatefulWidget {
   const StudentQrScannerPage({
     super.key,
     this.scannerBuilder,
-    this.openSettings = openAppSettings,
+    this.openSettings = defaultOpenSettings,
     this.onObservation,
     this.session,
     this.contextTitle,
     this.contextSubtitle,
+    this.onAwaitingSettingsChanged,
   });
+
+  static Future<bool> defaultOpenSettings() => openAppSettings();
 
   final ScannerSurfaceBuilder? scannerBuilder;
   final Future<bool> Function() openSettings;
@@ -157,6 +160,7 @@ class StudentQrScannerPage extends StatefulWidget {
   final ScannerSessionConfig? session;
   final String? contextTitle;
   final String? contextSubtitle;
+  final ValueChanged<bool>? onAwaitingSettingsChanged;
 
   @override
   State<StudentQrScannerPage> createState() => _StudentQrScannerPageState();
@@ -174,6 +178,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
   bool _torchOn = false;
 
   ScannerProblem? _problem;
+  bool _openedSettingsForPermission = false;
   String? _inlineMessage;
   String? _toastMessage;
   bool _toastWarning = false;
@@ -231,16 +236,37 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _foreground = true;
-      if (_phase == _ScanPhase.scanning &&
-          _problem == null &&
-          !_checkpointPickerOpen) {
-        _setDetectionActive(true);
+      if (_phase == _ScanPhase.scanning && !_checkpointPickerOpen) {
+        if (_problem == ScannerProblem.permissionDenied &&
+            _openedSettingsForPermission) {
+          _openedSettingsForPermission = false;
+          widget.onAwaitingSettingsChanged?.call(false);
+          if (_session?.isSessionValid != null &&
+              !_session!.isSessionValid!()) {
+            _terminateSafely(popRoute: true);
+            return;
+          }
+          unawaited(_retryCamera());
+        } else if (_problem == null) {
+          _setDetectionActive(true);
+        }
       }
       return;
     }
     _foreground = false;
     if (state == AppLifecycleState.inactive) {
       _suspendForInactive();
+      return;
+    }
+    if (_openedSettingsForPermission &&
+        _problem == ScannerProblem.permissionDenied &&
+        _phase == _ScanPhase.scanning) {
+      // User explicitly left for system app settings to grant camera access.
+      // No student identity or pending scan is visible; keep the route so
+      // returning from settings can safely recheck session & restart camera.
+      _toastTimer?.cancel();
+      _setDetectionActive(false);
+      unawaited(_safeStopCamera());
       return;
     }
     _terminateSafely(popRoute: true);
@@ -334,6 +360,10 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
         _phase == _ScanPhase.confirming ||
         _phase == _ScanPhase.error;
     _phase = _ScanPhase.closed;
+    if (_openedSettingsForPermission) {
+      _openedSettingsForPermission = false;
+      widget.onAwaitingSettingsChanged?.call(false);
+    }
     _pending = null;
     _warningAcknowledged = false;
     _toastTimer?.cancel();
@@ -472,10 +502,10 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
         _pending = null;
         _warningAcknowledged = false;
         _phase = _ScanPhase.error;
-        _errorTitle = 'Capture unavailable';
+        _errorTitle = 'Couldn\'t prepare scan';
         _errorMessage =
-            'This scan could not be prepared safely. Dismiss to try again or '
-            'close the scanner.';
+            'Something went wrong while preparing this scan. Try scanning '
+            'again or finish scanning.';
       });
     }
   }
@@ -497,8 +527,8 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
         _pending = null;
         _warningAcknowledged = false;
         _phase = _ScanPhase.error;
-        _errorTitle = 'Schedule warning expired';
-        _errorMessage = 'Please dismiss and scan the Student ID again.';
+        _errorTitle = 'Please scan again';
+        _errorMessage = 'That scan timed out. Tap Try again and scan the ID.';
       });
     }
   }
@@ -573,10 +603,10 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
         _pending = null;
         _warningAcknowledged = false;
         _phase = _ScanPhase.error;
-        _errorTitle = 'Could not save scan';
+        _errorTitle = 'Couldn\'t save scan';
         _errorMessage =
-            'The scan was not saved securely. Existing evidence is preserved. '
-            'Dismiss to resume or close the scanner.';
+            'This scan wasn\'t saved, but your earlier saved scans are safe. '
+            'Tap Try again to resume scanning.';
       });
     }
   }
@@ -730,6 +760,10 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
 
   Future<void> _retryCamera() async {
     if (!mounted || !_foreground || _phase != _ScanPhase.scanning) return;
+    if (_openedSettingsForPermission) {
+      _openedSettingsForPermission = false;
+      widget.onAwaitingSettingsChanged?.call(false);
+    }
     if (widget.scannerBuilder == null) {
       // Replace the failed controller so remounting MobileScanner starts from a
       // clean state without stale MobileScannerState.error re-triggering
@@ -751,12 +785,28 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
   }
 
   Future<void> _openSettings() async {
-    await widget.openSettings();
+    if (_problem == ScannerProblem.permissionDenied) {
+      _openedSettingsForPermission = true;
+      widget.onAwaitingSettingsChanged?.call(true);
+    }
+    try {
+      final opened = await widget.openSettings();
+      if (!opened && _openedSettingsForPermission && mounted) {
+        _openedSettingsForPermission = false;
+        widget.onAwaitingSettingsChanged?.call(false);
+      }
+    } catch (_) {
+      if (_openedSettingsForPermission) {
+        _openedSettingsForPermission = false;
+        widget.onAwaitingSettingsChanged?.call(false);
+      }
+    }
   }
 
   Widget _problemPanel(ScannerProblem problem) {
     final denied = problem == ScannerProblem.permissionDenied;
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     return Container(
       color: theme.scaffoldBackgroundColor,
       child: Column(
@@ -772,41 +822,60 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                       ? Icons.no_photography_rounded
                       : Icons.videocam_off_rounded,
                   status: DashStatus.error,
-                  title: denied ? 'Camera access needed' : 'Camera unavailable',
+                  title: denied
+                      ? 'Camera access needed'
+                      : 'Camera couldn\'t start',
                   message: denied
                       ? (closedAlpha
-                            ? 'Camera permission is required to scan an HNU ID.'
-                            : 'Camera permission is required to scan an '
-                                  'approved synthetic test QR code.')
-                      : 'The camera is unavailable. Check camera access and '
-                            'try again.',
+                            ? 'HNU DASH needs camera access to scan student HNU IDs.'
+                            : 'HNU DASH needs camera access to scan approved test QR codes.')
+                      : 'Close any other app using the camera, then try again.',
                   action: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       if (denied) ...[
-                        Text(
-                          'Allow access in Android settings, then return and '
-                          'retry.',
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.bodySmall,
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainer,
+                            borderRadius: BorderRadius.circular(DashRadius.md),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(DashSpace.md),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'How to turn on camera access',
+                                  style: theme.textTheme.labelLarge,
+                                ),
+                                const SizedBox(height: DashSpace.xs + 2),
+                                Text(
+                                  '1. Tap Open settings below.\n'
+                                  '2. Open Permissions → Camera and choose Allow while using the app.\n'
+                                  '3. Return here and the camera will restart automatically.',
+                                  style: theme.textTheme.bodySmall,
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                         const SizedBox(height: DashSpace.md),
                         FilledButton.icon(
                           onPressed: _openSettings,
                           icon: const Icon(Icons.settings_outlined),
-                          label: const Text('Open app settings'),
+                          label: const Text('Open settings'),
                         ),
                         const SizedBox(height: DashSpace.sm),
                         OutlinedButton.icon(
                           onPressed: _retryCamera,
                           icon: const Icon(Icons.refresh_rounded),
-                          label: const Text('Retry camera'),
+                          label: const Text('Check camera again'),
                         ),
                       ] else
                         FilledButton.icon(
                           onPressed: _retryCamera,
                           icon: const Icon(Icons.refresh_rounded),
-                          label: const Text('Retry camera'),
+                          label: const Text('Try camera again'),
                         ),
                       if (Navigator.of(context).canPop()) ...[
                         const SizedBox(height: DashSpace.xs),
@@ -985,7 +1054,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                           ? Icons.offline_pin_outlined
                           : Icons.cloud_upload_outlined,
                       label: session.isLocalOnly
-                          ? 'Local · $_savedCount ${session.savedCountLabel}'
+                          ? 'Offline · $_savedCount ${session.savedCountLabel}'
                           : 'Online · $_savedCount ${session.savedCountLabel}',
                     ),
                   ],
@@ -1208,7 +1277,9 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                     runSpacing: DashSpace.sm,
                     children: [
                       Text(
-                        closedAlpha ? 'Scan one HNU ID QR · No image saved' : 'Approved synthetic test QR only · No image saved',
+                        closedAlpha
+                            ? 'Point camera at a student\'s HNU ID QR code'
+                            : 'Point camera at an approved test QR code',
                         style: theme.textTheme.bodySmall,
                       ),
                       if (session != null)
@@ -1216,7 +1287,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                           onPressed: _phase == _ScanPhase.persisting
                               ? null
                               : () => _terminateSafely(popRoute: true),
-                          child: const Text('Stop scanning'),
+                          child: const Text('Done scanning'),
                         ),
                     ],
                   ),
@@ -1312,7 +1383,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                           title: _errorTitle ?? 'Scan error',
                           message:
                               _errorMessage ??
-                              'This scan could not be saved safely.',
+                              'This scan couldn\'t be saved. Try again.',
                         ),
                         const SizedBox(height: DashSpace.lg),
                         Wrap(
@@ -1321,11 +1392,11 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                           children: [
                             OutlinedButton(
                               onPressed: () => _terminateSafely(popRoute: true),
-                              child: const Text('Close scanner'),
+                              child: const Text('Done scanning'),
                             ),
                             FilledButton(
                               onPressed: _cancelPendingAndRearm,
-                              child: const Text('Dismiss and resume'),
+                              child: const Text('Try again'),
                             ),
                           ],
                         ),
@@ -1337,13 +1408,13 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Text(
-                              obs.warningTitle ?? 'Schedule warning',
+                              obs.warningTitle ?? 'Outside scheduled time',
                               style: theme.textTheme.titleLarge,
                             ),
                             const DashStatusPill(
                               status: DashStatus.warning,
                               icon: Icons.warning_amber_rounded,
-                              label: 'Outside window',
+                              label: 'Outside schedule',
                             ),
                           ],
                         ),
@@ -1351,10 +1422,8 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                         DashNotice(
                           status: DashStatus.warning,
                           icon: Icons.schedule_rounded,
-                          title: 'Check planned timing',
-                          message:
-                              obs.warningMessage ??
-                              'Continue collecting unverified local evidence?',
+                          title: 'Check event schedule',
+                          message: obs.warningMessage ?? 'This scan is outside the scheduled time. Do you still want to save it?',
                         ),
                         const SizedBox(height: DashSpace.md),
                         DashSummaryBox(
@@ -1374,7 +1443,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                         const SizedBox(height: DashSpace.lg),
                         _SheetActionBar(
                           cancelLabel: 'Cancel',
-                          confirmLabel: 'Continue',
+                          confirmLabel: 'Continue anyway',
                           busy: false,
                           onCancel: _cancelPendingAndRearm,
                           onConfirm: _acknowledgeWarning,
@@ -1398,8 +1467,8 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                                   ? Icons.offline_pin_outlined
                                   : Icons.cloud_upload_outlined,
                               label: session.isLocalOnly
-                                  ? 'Local only'
-                                  : 'Online submit',
+                                  ? 'Saved on device'
+                                  : 'Uploads now',
                             ),
                           ],
                         ),
@@ -1934,8 +2003,8 @@ class _ScannerStudentIdentityBlock extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Name and year level could not be loaded locally. Verify '
-                  'the physical ID before saving.',
+                  'Name and year level aren\'t available right now. Check the '
+                  'student\'s physical ID before saving.',
                   style: theme.textTheme.bodySmall,
                 ),
               ],

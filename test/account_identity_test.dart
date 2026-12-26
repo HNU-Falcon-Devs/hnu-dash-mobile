@@ -254,7 +254,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('new@hnu.edu.ph'), findsNothing);
     expect(
-      find.textContaining('Online account context unavailable'),
+      find.textContaining('Account details unavailable offline'),
       findsWidgets,
     );
   });

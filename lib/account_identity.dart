@@ -172,5 +172,7 @@ Future<Map<String, String>> readOrganizationNames({
 
 String organizationLabel(String? id, Map<String, String> names) {
   if (id == null) return 'Organization unavailable';
-  return names[id] ?? 'Organization name unavailable ($id)';
+  final name = names[id]?.trim();
+  if (name != null && name.isNotEmpty) return name;
+  return 'Organization name unavailable';
 }

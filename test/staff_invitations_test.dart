@@ -228,7 +228,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(gateway.calls, hasLength(3));
       expect(gateway.reads, [staffA]);
-      expect(find.textContaining('Invitations could'), findsNothing);
+      expect(find.byKey(const Key('invitation-retry-banner')), findsNothing);
     },
   );
 
@@ -249,7 +249,7 @@ void main() {
       gateway.checks.single.completeError(TimeoutException('offline'));
       await tester.pumpAndSettle();
       expect(gateway.reads, [staffA]);
-      expect(find.textContaining('Invitations could'), findsOneWidget);
+      expect(find.byKey(const Key('invitation-retry-banner')), findsOneWidget);
       gateway.setAccount(staffA);
       await tester.pumpAndSettle();
       expect(gateway.calls, [staffA]);
@@ -264,7 +264,7 @@ void main() {
       expect(scans.saved, 2);
       expect(scans.syncCalls, 0);
       expect(scans.openedAccounts, [staffA]);
-      expect(find.textContaining('Invitations could'), findsNothing);
+      expect(find.byKey(const Key('invitation-retry-banner')), findsNothing);
     },
   );
 }
