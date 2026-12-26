@@ -626,11 +626,15 @@ class OfflineV2Controller {
             if (_selected == id) stop();
           }
         } catch (error) {
-          // R9-B01: A failed discovery persistence (e.g. contradictory DRAFT
-          // capture_closed write failure) MUST retain durable uncertainty and
-          // preparation-level protection so rollback cannot reopen capture.
+          // R9-B01 / R10-F01: Failed discovery persistence retains durable
+          // recoverable uncertainty so rollback cannot reopen capture. Only
+          // add a permanent preparation fence for non-OPEN contradictions
+          // (e.g. DRAFT on a known-OPEN preparation), never for a temporary
+          // OPEN server_state write failure.
           allNonTerminalHealthy = false;
-          _fenceState.fencedPreparations.add(id);
+          if (event.state != 'OPEN') {
+            _fenceState.fencedPreparations.add(id);
+          }
           _fenceState.preExistingUncertainEvents.add(event.eventId);
           _fenceState.uncertainEvents.add(event.eventId);
           if (_selected == id) stop();

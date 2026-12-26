@@ -686,11 +686,16 @@ class SupabaseStaffScanGateway
               state.fencedPreparations.add(id);
             }
           } catch (_) {
-            // R9-B01: Failed discovery persistence retains durable uncertainty
-            // and preparation protection so rollback cannot reopen capture.
+            // R9-B01 / R10-F01: Failed discovery persistence retains durable
+            // recoverable uncertainty so rollback cannot reopen capture. Only
+            // add a permanent preparation fence for non-OPEN contradictions
+            // (e.g. DRAFT), never for a temporary OPEN server_state write
+            // failure.
             persistedAll = false;
             eventSqlOk = false;
-            state.fencedPreparations.add(id);
+            if (event.state != 'OPEN') {
+              state.fencedPreparations.add(id);
+            }
             state.preExistingUncertainEvents.add(event.eventId);
             state.uncertainEvents.add(event.eventId);
             failedNonTerminalEvents.add(event.eventId);
