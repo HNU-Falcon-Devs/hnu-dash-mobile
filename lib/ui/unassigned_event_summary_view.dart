@@ -20,36 +20,6 @@ class UnassignedEventSummaryView extends StatelessWidget {
   final String organizationName;
   final bool offline;
 
-  Widget _statePill() {
-    return switch (summary.state) {
-      'OPEN' => const DashStatusPill(
-        status: DashStatus.success,
-        icon: Icons.radio_button_checked_rounded,
-        label: 'Open',
-      ),
-      'SYNCING' => const DashStatusPill(
-        status: DashStatus.info,
-        icon: Icons.cloud_upload_outlined,
-        label: 'Ready to upload',
-      ),
-      'FINALIZED' => const DashStatusPill(
-        status: DashStatus.neutral,
-        icon: Icons.verified_outlined,
-        label: 'Finalized',
-      ),
-      'LOCKED' || 'CLOSED' => const DashStatusPill(
-        status: DashStatus.neutral,
-        icon: Icons.lock_outline_rounded,
-        label: 'Closed',
-      ),
-      _ => const DashStatusPill(
-        status: DashStatus.neutral,
-        icon: Icons.edit_calendar_outlined,
-        label: 'Draft',
-      ),
-    };
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -80,7 +50,7 @@ class UnassignedEventSummaryView extends StatelessWidget {
                           spacing: DashSpace.sm,
                           runSpacing: DashSpace.xs,
                           children: [
-                            _statePill(),
+                            dashEventStatePill(summary.state),
                             const DashStatusPill(
                               status: DashStatus.neutral,
                               icon: Icons.visibility_outlined,
@@ -92,11 +62,15 @@ class UnassignedEventSummaryView extends StatelessWidget {
                         Text(summary.title, style: theme.textTheme.titleLarge),
                         const SizedBox(height: DashSpace.sm),
                         Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Icon(
-                              Icons.apartment_rounded,
-                              size: 16,
-                              color: scheme.onSurfaceVariant,
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Icon(
+                                Icons.apartment_rounded,
+                                size: 16,
+                                color: scheme.onSurfaceVariant,
+                              ),
                             ),
                             const SizedBox(width: DashSpace.sm),
                             Expanded(
@@ -109,11 +83,15 @@ class UnassignedEventSummaryView extends StatelessWidget {
                         ),
                         const SizedBox(height: DashSpace.xs),
                         Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Icon(
-                              Icons.schedule_rounded,
-                              size: 16,
-                              color: scheme.onSurfaceVariant,
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Icon(
+                                Icons.schedule_rounded,
+                                size: 16,
+                                color: scheme.onSurfaceVariant,
+                              ),
                             ),
                             const SizedBox(width: DashSpace.sm),
                             Expanded(

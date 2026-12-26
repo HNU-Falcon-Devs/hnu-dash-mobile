@@ -84,50 +84,9 @@ class DashEventsTab extends StatelessWidget {
     return null;
   }
 
-  Widget _v2StatePill(String state) {
-    return switch (state) {
-      'OPEN' => const DashStatusPill(
-        status: DashStatus.success,
-        icon: Icons.radio_button_checked_rounded,
-        label: 'Open',
-      ),
-      'SYNCING' => const DashStatusPill(
-        status: DashStatus.info,
-        icon: Icons.cloud_upload_outlined,
-        label: 'Ready to upload',
-      ),
-      'FINALIZED' => const DashStatusPill(
-        status: DashStatus.neutral,
-        icon: Icons.verified_outlined,
-        label: 'Finalized',
-      ),
-      _ => const DashStatusPill(
-        status: DashStatus.neutral,
-        icon: Icons.edit_calendar_outlined,
-        label: 'Draft',
-      ),
-    };
-  }
+  Widget _v2StatePill(String state) => dashEventStatePill(state);
 
-  Widget _legacyStatePill(String state) {
-    return switch (state) {
-      'OPEN' => const DashStatusPill(
-        status: DashStatus.success,
-        icon: Icons.radio_button_checked_rounded,
-        label: 'Open',
-      ),
-      'CLOSED' => const DashStatusPill(
-        status: DashStatus.neutral,
-        icon: Icons.lock_outline_rounded,
-        label: 'Closed',
-      ),
-      _ => DashStatusPill(
-        status: DashStatus.neutral,
-        icon: Icons.event_outlined,
-        label: state,
-      ),
-    };
-  }
+  Widget _legacyStatePill(String state) => dashEventStatePill(state);
 
   @override
   Widget build(BuildContext context) {
@@ -218,7 +177,7 @@ class DashEventsTab extends StatelessWidget {
               icon: Icons.lock_outline_rounded,
               title: 'Secure storage unavailable',
               message: scanStoreError!,
-              action: SizedBox.shrink(key: const Key('scan-store-error')),
+              messageKey: const Key('scan-store-error'),
             ),
             const SizedBox(height: DashSpace.md),
           ],
@@ -246,7 +205,7 @@ class DashEventsTab extends StatelessWidget {
                 icon: Icons.info_outline_rounded,
                 title: 'Status',
                 message: scanMessage!,
-                action: SizedBox.shrink(key: const Key('scan-result-message')),
+                messageKey: const Key('scan-result-message'),
               ),
             ),
             const SizedBox(height: DashSpace.md),
@@ -262,7 +221,7 @@ class DashEventsTab extends StatelessWidget {
                     padding: const EdgeInsets.only(right: DashSpace.sm),
                     child: ChoiceChip(
                       label: Text(
-                        'All (${v2Events.length + legacyEvents.length})',
+                        'All (${v2Events.length + legacyEvents.length + standaloneLocalPreps.length + filteredUnassigned.length})',
                       ),
                       selected: selectedOrganizationId == null,
                       onSelected: (_) => onSelectOrganization(null),
@@ -551,6 +510,7 @@ class DashEventsTab extends StatelessWidget {
     return DashEventCard(
       title: title,
       organization: orgName,
+      scheduleIcon: Icons.offline_pin_outlined,
       schedule: canScan
           ? 'Saved on this device · Ready for offline scanning'
           : 'Scanning closed · Saved scans kept on this device',
@@ -687,10 +647,6 @@ class DashEventsTab extends StatelessWidget {
         onPressed: enabled ? () => onOpenV2Event(event) : null,
         icon: const Icon(Icons.download_for_offline_outlined, size: 18),
         label: const Text('Save for offline'),
-      );
-      secondaryAction = OutlinedButton(
-        onPressed: enabled ? () => onOpenV2Event(event) : null,
-        child: const Text('Details'),
       );
     } else {
       primaryPill = _v2StatePill(event.state);

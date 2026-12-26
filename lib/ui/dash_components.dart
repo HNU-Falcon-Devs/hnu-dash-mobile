@@ -226,49 +226,54 @@ class DashAlphaStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = dashStatusColors(theme.colorScheme, DashStatus.warning);
-    return Material(
-      color: colors.background,
-      child: InkWell(
-        onTap: () => _showDetails(context),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 48),
-          child: Container(
-            width: double.infinity,
-            decoration: BoxDecoration(
-              border: Border(
-                bottom: BorderSide(
-                  color: colors.foreground.withValues(alpha: 0.16),
+    return Semantics(
+      button: true,
+      label: 'About $evaluationTitle. ${detailText ?? compactDisclosureText}',
+      child: Material(
+        color: colors.background,
+        child: InkWell(
+          onTap: () => _showDetails(context),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Container(
+              width: double.infinity,
+              decoration: BoxDecoration(
+                border: Border(
+                  bottom: BorderSide(
+                    color: colors.foreground.withValues(alpha: 0.16),
+                  ),
                 ),
               ),
-            ),
-            padding: const EdgeInsets.symmetric(
-              horizontal: DashSpace.lg,
-              vertical: DashSpace.sm,
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.science_outlined,
-                  size: 16,
-                  color: colors.foreground,
-                ),
-                const SizedBox(width: DashSpace.sm),
-                Expanded(
-                  child: Text(
-                    detailText ?? compactDisclosureText,
-                    style: theme.textTheme.labelMedium?.copyWith(
+              padding: const EdgeInsets.symmetric(
+                horizontal: DashSpace.lg,
+                vertical: DashSpace.sm,
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.science_outlined,
+                    size: 16,
+                    color: colors.foreground,
+                  ),
+                  const SizedBox(width: DashSpace.sm),
+                  Expanded(
+                    child: Text(
+                      detailText ?? compactDisclosureText,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: colors.foreground,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: DashSpace.sm),
+                  ExcludeSemantics(
+                    child: Icon(
+                      Icons.info_outline_rounded,
+                      size: 18,
                       color: colors.foreground,
                     ),
                   ),
-                ),
-                const SizedBox(width: DashSpace.sm),
-                Icon(
-                  Icons.info_outline_rounded,
-                  size: 18,
-                  color: colors.foreground,
-                  semanticLabel: 'About $evaluationTitle',
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -313,6 +318,54 @@ class DashSectionHeader extends StatelessWidget {
   }
 }
 
+/// Human-readable event lifecycle label shared across all DASH Mobile screens.
+String dashEventStateLabel(String state) {
+  return switch (state.toUpperCase()) {
+    'OPEN' => 'Open',
+    'SYNCING' => 'Ready to upload',
+    'FINALIZED' => 'Finalized',
+    'LOCKED' || 'CLOSED' => 'Closed',
+    'DRAFT' => 'Draft',
+    _ => state,
+  };
+}
+
+/// Consistent status pill for backend event lifecycle states.
+Widget dashEventStatePill(String state) {
+  return switch (state.toUpperCase()) {
+    'OPEN' => const DashStatusPill(
+      status: DashStatus.success,
+      icon: Icons.radio_button_checked_rounded,
+      label: 'Open',
+    ),
+    'SYNCING' => const DashStatusPill(
+      status: DashStatus.info,
+      icon: Icons.cloud_upload_outlined,
+      label: 'Ready to upload',
+    ),
+    'FINALIZED' => const DashStatusPill(
+      status: DashStatus.neutral,
+      icon: Icons.verified_outlined,
+      label: 'Finalized',
+    ),
+    'LOCKED' || 'CLOSED' => const DashStatusPill(
+      status: DashStatus.neutral,
+      icon: Icons.lock_outline_rounded,
+      label: 'Closed',
+    ),
+    'DRAFT' => const DashStatusPill(
+      status: DashStatus.neutral,
+      icon: Icons.edit_calendar_outlined,
+      label: 'Draft',
+    ),
+    _ => DashStatusPill(
+      status: DashStatus.neutral,
+      icon: Icons.event_outlined,
+      label: state,
+    ),
+  };
+}
+
 /// Structured event card supporting long names, clear hierarchy and actions.
 class DashEventCard extends StatelessWidget {
   const DashEventCard({
@@ -321,6 +374,7 @@ class DashEventCard extends StatelessWidget {
     required this.organization,
     required this.schedule,
     required this.primaryPill,
+    this.scheduleIcon = Icons.schedule_rounded,
     this.secondaryPill,
     this.highlighted = false,
     this.onTap,
@@ -332,6 +386,7 @@ class DashEventCard extends StatelessWidget {
   final String title;
   final String organization;
   final String schedule;
+  final IconData scheduleIcon;
   final Widget primaryPill;
   final Widget? secondaryPill;
   final bool highlighted;
@@ -353,12 +408,15 @@ class DashEventCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Wrap(
-            spacing: DashSpace.sm,
-            runSpacing: DashSpace.xs,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [primaryPill, ?secondaryPill],
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              spacing: DashSpace.sm,
+              runSpacing: DashSpace.xs,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [primaryPill, ?secondaryPill],
+            ),
           ),
           const SizedBox(height: DashSpace.md - 2),
           Text(
@@ -371,7 +429,7 @@ class DashEventCard extends StatelessWidget {
           const SizedBox(height: DashSpace.sm),
           _MetaRow(icon: Icons.apartment_rounded, text: organization),
           const SizedBox(height: DashSpace.xs),
-          _MetaRow(icon: Icons.schedule_rounded, text: schedule, tabular: true),
+          _MetaRow(icon: scheduleIcon, text: schedule, tabular: true),
           if (footerNote != null) ...[
             const SizedBox(height: DashSpace.sm),
             Text(footerNote!, style: theme.textTheme.bodySmall),
@@ -924,50 +982,63 @@ class DashKeyValueRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final valueWidget = highlight
+        ? DecoratedBox(
+            decoration: BoxDecoration(
+              color: scheme.primaryContainer,
+              borderRadius: BorderRadius.circular(DashRadius.sm),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              child: Text(
+                value,
+                textAlign: TextAlign.right,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  color: scheme.onPrimaryContainer,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.0,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          )
+        : Text(
+            value,
+            textAlign: TextAlign.right,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          );
+
+    final stack = MediaQuery.textScalerOf(context).scale(14) >= 22;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: theme.textTheme.bodySmall),
-          const SizedBox(width: DashSpace.md),
-          Expanded(
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: highlight
-                  ? DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: scheme.primaryContainer,
-                        borderRadius: BorderRadius.circular(DashRadius.sm),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        child: Text(
-                          value,
-                          textAlign: TextAlign.right,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: scheme.onPrimaryContainer,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 1.0,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                    )
-                  : Text(
-                      value,
-                      textAlign: TextAlign.right,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+      child: stack
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: theme.textTheme.bodySmall),
+                const SizedBox(height: 2),
+                valueWidget,
+              ],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Flexible(
+                  flex: 2,
+                  child: Text(label, style: theme.textTheme.bodySmall),
+                ),
+                const SizedBox(width: DashSpace.md),
+                Expanded(
+                  flex: 3,
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: valueWidget,
+                  ),
+                ),
+              ],
             ),
-          ),
-        ],
-      ),
     );
   }
 }
@@ -1213,11 +1284,15 @@ class DashOrgBanner extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Text(
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.start,
+                    spacing: DashSpace.sm,
+                    runSpacing: DashSpace.xs,
+                    children: [
+                      Text(
                         title,
                         style:
                             (minHeight >= 118
@@ -1230,37 +1305,37 @@ class DashOrgBanner extends StatelessWidget {
                                 ),
                         softWrap: true,
                       ),
-                    ),
-                    if (roleLabel != null) ...[
-                      const SizedBox(width: DashSpace.sm),
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: isHead
-                              ? const Color(0x47A78BFA)
-                              : const Color(0x29FFFFFF),
-                          borderRadius: BorderRadius.circular(DashRadius.pill),
-                          border: Border.all(
+                      if (roleLabel != null)
+                        DecoratedBox(
+                          decoration: BoxDecoration(
                             color: isHead
-                                ? const Color(0x61DDD6FE)
-                                : const Color(0x38FFFFFF),
+                                ? const Color(0x47A78BFA)
+                                : const Color(0x29FFFFFF),
+                            borderRadius: BorderRadius.circular(
+                              DashRadius.pill,
+                            ),
+                            border: Border.all(
+                              color: isHead
+                                  ? const Color(0x61DDD6FE)
+                                  : const Color(0x38FFFFFF),
+                            ),
                           ),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 3,
-                          ),
-                          child: Text(
-                            roleLabel!,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w700,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 3,
+                            ),
+                            child: Text(
+                              roleLabel!,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
                         ),
-                      ),
                     ],
-                  ],
+                  ),
                 ),
                 if (leadingMeta != null || trailingMeta != null) ...[
                   const SizedBox(height: DashSpace.md),

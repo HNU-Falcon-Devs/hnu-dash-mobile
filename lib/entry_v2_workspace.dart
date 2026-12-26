@@ -1439,6 +1439,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
         DashTechnicalDisclosure(
           initiallyExpanded: counts.blocked > 0,
           rows: [
+            (label: 'Event ID', value: saved.scope.eventId, copyable: true),
             (
               label: 'Preparation ID',
               value: saved.preparation.id,
@@ -1446,7 +1447,9 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
             ),
             (
               label: 'State at issuance (historical)',
-              value: '${saved.preparation.receipt['prepared_event_state']}',
+              value: dashEventStateLabel(
+                '${saved.preparation.receipt['prepared_event_state']}',
+              ),
               copyable: false,
             ),
             (

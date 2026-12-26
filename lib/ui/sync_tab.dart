@@ -466,495 +466,506 @@ class DashSyncTab extends StatelessWidget {
         !hasLegacyOfflineActivity &&
         scanRecords.isEmpty;
 
-    return ListView(
-      padding: EdgeInsets.fromLTRB(
-        DashSpace.lg,
-        DashSpace.lg,
-        DashSpace.lg,
-        DashSpace.xxl + MediaQuery.paddingOf(context).bottom,
-      ),
-      children: [
-        if (!scanGatewayAvailable) ...[
-          const DashStateCard(
-            icon: Icons.lock_outline_rounded,
-            title: 'Uploads unavailable',
-            message: 'Offline storage isn\'t available in this app setup.',
-          ),
-        ] else ...[
-          if (scanStoreError != null) ...[
-            DashNotice(
-              status: DashStatus.error,
-              icon: Icons.error_outline_rounded,
-              title: 'Device storage unavailable',
-              message: scanStoreError!,
-              action: SizedBox.shrink(key: const Key('scan-store-error')),
+    return RefreshIndicator(
+      onRefresh: () async {
+        if (!scanBusy) {
+          onReloadLocalEvidence();
+        }
+      },
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(
+          DashSpace.lg,
+          DashSpace.md,
+          DashSpace.lg,
+          DashSpace.xxl + MediaQuery.paddingOf(context).bottom,
+        ),
+        children: [
+          if (!scanGatewayAvailable) ...[
+            const DashStateCard(
+              icon: Icons.lock_outline_rounded,
+              title: 'Uploads unavailable',
+              message: 'Offline storage isn\'t available in this app setup.',
             ),
-            const SizedBox(height: DashSpace.md),
-          ],
-          if (!scanStoreReady && scanStoreError == null) ...[
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(DashSpace.lg),
-                child: Row(
-                  children: [
-                    const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2.2),
-                    ),
-                    const SizedBox(width: DashSpace.md),
-                    Expanded(
-                      child: Text(
-                        'Loading your saved scans…',
-                        style: theme.textTheme.bodyMedium,
-                      ),
-                    ),
-                  ],
+          ] else ...[
+            if (scanStoreError != null) ...[
+              DashNotice(
+                status: DashStatus.error,
+                icon: Icons.error_outline_rounded,
+                title: 'Device storage unavailable',
+                message: scanStoreError!,
+                messageKey: const Key('scan-store-error'),
+              ),
+              const SizedBox(height: DashSpace.md),
+            ],
+            if (!scanStoreReady && scanStoreError == null) ...[
+              const DashSkeletonCard(),
+              const SizedBox(height: DashSpace.md),
+            ],
+            if (scanMessage != null) ...[
+              Semantics(
+                liveRegion: true,
+                child: DashNotice(
+                  status: DashStatus.info,
+                  icon: Icons.info_outline_rounded,
+                  title: 'Upload status',
+                  message: scanMessage!,
+                  messageKey: const Key('scan-result-message'),
                 ),
               ),
-            ),
-            const SizedBox(height: DashSpace.md),
-          ],
-          if (scanMessage != null) ...[
-            Semantics(
-              liveRegion: true,
-              child: DashNotice(
-                status: DashStatus.info,
-                icon: Icons.info_outline_rounded,
-                title: 'Upload status',
-                message: scanMessage!,
-                action: SizedBox.shrink(key: const Key('scan-result-message')),
-              ),
-            ),
-            const SizedBox(height: DashSpace.md),
-          ],
-
-          // Unresolved legacy online pending warning (always surfaced first!).
-          if (hasUnresolvedScans) ...[
-            DashNotice(
-              status: DashStatus.warning,
-              icon: Icons.pending_actions_rounded,
-              title: 'Pending scan needs attention',
-              message: offlineMode
-                  ? 'Exit offline scanning and connect to the internet to '
-                        'retry your pending scan.'
-                  : scanRecords.any((r) => r.status == ScanStatus.pending)
-                  ? 'Retry your pending scan below before scanning another '
-                        'student.'
-                  : 'A saved scan needs attention before scanning another '
-                        'student. Refresh saved scans or contact your '
-                        'organization Head.',
-            ),
-            const SizedBox(height: DashSpace.md),
-          ],
-
-          // Policy-2 saved preparations (primary sync workflow).
-          if (supportsV2 && v2Preparations.isNotEmpty) ...[
-            const DashSectionHeader(
-              title: 'Saved for offline',
-              trailing: 'On this device',
-            ),
-            const SizedBox(height: DashSpace.sm),
-            for (final item in v2Preparations)
-              Padding(
-                padding: const EdgeInsets.only(bottom: DashSpace.md),
-                child: _v2PrepCard(context, item),
-              ),
-          ],
-
-          // Legacy Policy-1 offline queue & accounting (always visible when
-          // active or unresolved so no legacy evidence is ever hidden!).
-          if (showLegacyOfflineSection) ...[
-            if (supportsV2 && v2Preparations.isNotEmpty)
               const SizedBox(height: DashSpace.md),
-            const DashSectionHeader(title: 'Older offline scans'),
-            const SizedBox(height: DashSpace.sm),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(DashSpace.lg),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Semantics(
-                      liveRegion: true,
-                      label:
-                          'Waiting to upload: ${offlineCounts.queued}, '
-                          'Uploaded: ${offlineCounts.submitted}, '
-                          'Needs help: ${offlineCounts.blocked}',
-                      child: DashMetricStrip(
-                        key: const Key('offline-queue-counts'),
-                        items: [
-                          DashMetricItem(
-                            label: 'Waiting',
-                            count: offlineCounts.queued,
-                            status: DashStatus.warning,
-                          ),
-                          DashMetricItem(
-                            label: 'Uploaded',
-                            count: offlineCounts.submitted,
-                            status: DashStatus.success,
-                          ),
-                          DashMetricItem(
-                            label: 'Needs help',
-                            count: offlineCounts.blocked,
-                            status: DashStatus.error,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: DashSpace.sm),
-                    Text(
-                      'Waiting scans stay on this device until you upload '
-                      'them. Your organization Head will review and finalize '
-                      'attendance.',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    if (offlinePreparation != null && !offlineMode) ...[
-                      const SizedBox(height: DashSpace.md),
-                      const Divider(),
-                      const SizedBox(height: DashSpace.md),
-                      Text(
-                        'Saved for offline: ${offlinePreparation!.title}',
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: DashSpace.xs),
-                      Text(
-                        'Connect to the internet to check event status before '
-                        'starting offline scanning.',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                      const SizedBox(height: DashSpace.md),
-                      FilledButton.tonalIcon(
-                        style: dashTonalButtonStyle(theme.colorScheme),
-                        onPressed: scanBusy || busy || hasUnresolvedScans
-                            ? null
-                            : onEnterOffline,
-                        icon: const Icon(Icons.offline_pin_outlined, size: 18),
-                        label: const Text('Start offline scanning'),
-                      ),
-                    ],
-                    if (offlineMode && offlinePreparation != null) ...[
-                      const SizedBox(height: DashSpace.md),
-                      DashNotice(
-                        status: DashStatus.warning,
-                        icon: Icons.wifi_off_rounded,
-                        title:
-                            'Offline scanning — ${offlinePreparation!.title}',
-                        message:
-                            'Available until '
-                            '${manilaTime(offlinePreparation!.expires)}. '
-                            'Scans save on this device until you upload them.',
-                      ),
-                      const SizedBox(height: DashSpace.md),
-                      for (final cp in offlinePreparation!.checkpoints)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: DashSpace.sm),
-                          child: DashCheckpointCard(
-                            label: cp.label,
-                            direction: cp.direction,
-                            windowLabel: manilaWindow(cp.opens, cp.closes),
-                            selected: offlineCheckpoint?.id == cp.id,
-                            onTap: scanBusy
-                                ? null
-                                : () => onSelectOfflineCheckpoint(cp),
-                          ),
-                        ),
-                      if (offlineCheckpoint != null && !canCaptureOffline) ...[
-                        const SizedBox(height: DashSpace.xs),
-                        Text(
-                          'Scanning isn\'t available for this checkpoint right '
-                          'now.',
-                          style: theme.textTheme.bodySmall,
-                        ),
-                      ],
-                      const SizedBox(height: DashSpace.md),
-                      FilledButton.icon(
-                        onPressed: canCaptureOffline
-                            ? onStartOfflineCapture
-                            : null,
-                        icon: const Icon(Icons.qr_code_scanner_rounded),
-                        label: const Text(
-                          closedAlpha
-                              ? 'Scan HNU ID offline'
-                              : 'Scan test ID offline',
-                        ),
-                      ),
-                      const SizedBox(height: DashSpace.sm),
-                      OutlinedButton(
-                        onPressed: onExitOffline,
-                        child: const Text('Exit offline scanning'),
-                      ),
-                    ],
-                    if (offlineSyncGroups.isNotEmpty) ...[
-                      const SizedBox(height: DashSpace.md),
-                      const Divider(),
-                      const SizedBox(height: DashSpace.md),
-                      Text(
-                        'Choose an event to upload its saved scans.',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                      const SizedBox(height: DashSpace.sm),
-                      DropdownButton<String>(
-                        key: const Key('offline-sync-preparation'),
-                        isExpanded: true,
-                        dropdownColor: theme.colorScheme.surface,
-                        iconEnabledColor: theme.colorScheme.onSurfaceVariant,
-                        value: syncPreparationId,
-                        hint: const Text('Choose an event to upload'),
-                        items: [
-                          for (final group in offlineSyncGroups)
-                            DropdownMenuItem(
-                              value: group.id,
-                              child: Text(
-                                '${group.title} · ${group.queued} waiting',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
+            ],
+
+            // Unresolved legacy online pending warning (always surfaced first!).
+            if (hasUnresolvedScans) ...[
+              DashNotice(
+                status: DashStatus.warning,
+                icon: Icons.pending_actions_rounded,
+                title: 'Pending scan needs attention',
+                message: offlineMode
+                    ? 'Exit offline scanning and connect to the internet to '
+                          'retry your pending scan.'
+                    : scanRecords.any((r) => r.status == ScanStatus.pending)
+                    ? 'Retry your pending scan below before scanning another '
+                          'student.'
+                    : 'A saved scan needs attention before scanning another '
+                          'student. Refresh saved scans or contact your '
+                          'organization Head.',
+              ),
+              const SizedBox(height: DashSpace.md),
+            ],
+
+            // Policy-2 saved preparations (primary sync workflow).
+            if (supportsV2 && v2Preparations.isNotEmpty) ...[
+              const DashSectionHeader(
+                title: 'Saved for offline',
+                trailing: 'On this device',
+              ),
+              const SizedBox(height: DashSpace.sm),
+              for (final item in v2Preparations)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: DashSpace.md),
+                  child: _v2PrepCard(context, item),
+                ),
+            ],
+
+            // Legacy Policy-1 offline queue & accounting (always visible when
+            // active or unresolved so no legacy evidence is ever hidden!).
+            if (showLegacyOfflineSection) ...[
+              if (supportsV2 && v2Preparations.isNotEmpty)
+                const SizedBox(height: DashSpace.md),
+              const DashSectionHeader(title: 'Older offline scans'),
+              const SizedBox(height: DashSpace.sm),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(DashSpace.lg),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Semantics(
+                        liveRegion: true,
+                        label:
+                            'Waiting to upload: ${offlineCounts.queued}, '
+                            'Uploaded: ${offlineCounts.submitted}, '
+                            'Needs help: ${offlineCounts.blocked}',
+                        child: DashMetricStrip(
+                          key: const Key('offline-queue-counts'),
+                          items: [
+                            DashMetricItem(
+                              label: 'Waiting',
+                              count: offlineCounts.queued,
+                              status: DashStatus.warning,
                             ),
-                        ],
-                        onChanged: scanBusy ? null : onSelectSyncPreparation,
-                      ),
-                      const SizedBox(height: DashSpace.sm),
-                    ],
-                    if (!offlineMode) ...[
-                      const SizedBox(height: DashSpace.sm),
-                      OutlinedButton.icon(
-                        onPressed: scanBusy || syncPreparationId == null
-                            ? null
-                            : onSyncOffline,
-                        icon: const Icon(Icons.cloud_upload_outlined, size: 18),
-                        label: const Text('Upload saved scans'),
-                      ),
-                      const SizedBox(height: DashSpace.xs),
-                      TextButton.icon(
-                        onPressed: scanBusy ? null : onReloadLocalEvidence,
-                        icon: const Icon(Icons.refresh_rounded, size: 18),
-                        label: const Text('Refresh saved scans'),
-                      ),
-                    ],
-                    if (preparations.isNotEmpty) ...[
-                      const SizedBox(height: DashSpace.md),
-                      const Divider(),
-                      const SizedBox(height: DashSpace.md),
-                      Text(
-                        'Finish an older offline event',
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: DashSpace.sm),
-                      DropdownButton<String>(
-                        key: const Key('offline-status-preparation'),
-                        isExpanded: true,
-                        dropdownColor: theme.colorScheme.surface,
-                        iconEnabledColor: theme.colorScheme.onSurfaceVariant,
-                        value: statusPreparationId,
-                        hint: const Text('Choose an event'),
-                        items: [
-                          for (final item in preparations)
-                            DropdownMenuItem(
-                              value: item.preparation.id,
-                              child: Text(
-                                item.preparation.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
+                            DashMetricItem(
+                              label: 'Uploaded',
+                              count: offlineCounts.submitted,
+                              status: DashStatus.success,
                             ),
-                        ],
-                        onChanged: scanBusy ? null : onSelectStatusPreparation,
-                      ),
-                      Wrap(
-                        spacing: DashSpace.sm,
-                        children: [
-                          TextButton(
-                            onPressed: scanBusy || preparationOffset == 0
-                                ? null
-                                : () => onPagePreparations(
-                                    preparationOffset - 10,
-                                  ),
-                            child: const Text('Previous'),
-                          ),
-                          TextButton(
-                            onPressed: scanBusy || preparations.length < 10
-                                ? null
-                                : () => onPagePreparations(
-                                    preparationOffset + 10,
-                                  ),
-                            child: const Text('Next'),
-                          ),
-                        ],
-                      ),
-                      if (selectedPreparation case final item?) ...[
-                        const SizedBox(height: DashSpace.sm),
-                        DashSummaryBox(
-                          children: [
-                            DashKeyValueRow(
-                              label: 'Event',
-                              value: item.preparation.title,
-                            ),
-                            DashKeyValueRow(
-                              label: 'Saved scans',
-                              value:
-                                  '${item.counts.queued} waiting, '
-                                  '${item.counts.blocked} needs help, '
-                                  '${item.counts.submitted} uploaded',
-                            ),
-                            if (item.intent != null)
-                              DashKeyValueRow(
-                                label: 'Submitted count',
-                                value: '${item.intent} uploaded',
-                              ),
-                            if (item.accounting != null)
-                              DashKeyValueRow(
-                                label: 'Recorded status',
-                                value:
-                                    '${item.accounting!.disposition} '
-                                    '(${item.accounting!.uploaded} uploaded)',
-                              ),
-                            DashKeyValueRow(
-                              label: 'Event status',
-                              value: preparationStatus == null
-                                  ? 'Not checked yet'
-                                  : '${preparationStatus!.eventState} · '
-                                        '${preparationStatus!.uploaded} uploaded'
-                                        '${preparationStatus!.sealedAt != null ? " (uploads closed)" : ""}',
+                            DashMetricItem(
+                              label: 'Needs help',
+                              count: offlineCounts.blocked,
+                              status: DashStatus.error,
                             ),
                           ],
                         ),
-                        if (item.intent != null && item.accounting == null) ...[
-                          const SizedBox(height: DashSpace.sm),
-                          const Text(
-                            'Final count wasn\'t confirmed yet — scanning is closed.',
+                      ),
+                      const SizedBox(height: DashSpace.sm),
+                      Text(
+                        'Waiting scans stay on this device until you upload '
+                        'them. Your organization Head will review and finalize '
+                        'attendance.',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      if (offlinePreparation != null && !offlineMode) ...[
+                        const SizedBox(height: DashSpace.md),
+                        const Divider(),
+                        const SizedBox(height: DashSpace.md),
+                        Text(
+                          'Saved for offline: ${offlinePreparation!.title}',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
                           ),
-                        ],
-                        if (item.accounting != null &&
-                            item.accounting!.declared !=
-                                item.counts.submitted) ...[
-                          const SizedBox(height: DashSpace.sm),
-                          const Text(
-                            'Scan counts don\'t match yet. Contact your organization Head or support.',
+                        ),
+                        const SizedBox(height: DashSpace.xs),
+                        Text(
+                          'Connect to the internet to check event status before '
+                          'starting offline scanning.',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: DashSpace.md),
+                        FilledButton.tonalIcon(
+                          style: dashTonalButtonStyle(theme.colorScheme),
+                          onPressed: scanBusy || busy || hasUnresolvedScans
+                              ? null
+                              : onEnterOffline,
+                          icon: const Icon(
+                            Icons.offline_pin_outlined,
+                            size: 18,
+                          ),
+                          label: const Text('Start offline scanning'),
+                        ),
+                      ],
+                      if (offlineMode && offlinePreparation != null) ...[
+                        const SizedBox(height: DashSpace.md),
+                        DashNotice(
+                          status: DashStatus.warning,
+                          icon: Icons.wifi_off_rounded,
+                          title:
+                              'Offline scanning — ${offlinePreparation!.title}',
+                          message:
+                              'Available until '
+                              '${manilaTime(offlinePreparation!.expires)}. '
+                              'Scans save on this device until you upload them.',
+                        ),
+                        const SizedBox(height: DashSpace.md),
+                        for (final cp in offlinePreparation!.checkpoints)
+                          Padding(
+                            padding: const EdgeInsets.only(
+                              bottom: DashSpace.sm,
+                            ),
+                            child: DashCheckpointCard(
+                              label: cp.label,
+                              direction: cp.direction,
+                              windowLabel: manilaWindow(cp.opens, cp.closes),
+                              selected: offlineCheckpoint?.id == cp.id,
+                              onTap: scanBusy
+                                  ? null
+                                  : () => onSelectOfflineCheckpoint(cp),
+                            ),
+                          ),
+                        if (offlineCheckpoint != null &&
+                            !canCaptureOffline) ...[
+                          const SizedBox(height: DashSpace.xs),
+                          Text(
+                            'Scanning isn\'t available for this checkpoint right '
+                            'now.',
+                            style: theme.textTheme.bodySmall,
                           ),
                         ],
                         const SizedBox(height: DashSpace.md),
-                        OutlinedButton(
-                          onPressed: scanBusy ? null : onCheckPreparationStatus,
-                          child: const Text('Check event status'),
-                        ),
-                        const SizedBox(height: DashSpace.sm),
-                        OutlinedButton(
-                          onPressed: scanBusy || !mayComplete
-                              ? null
-                              : onCompleteSelectedPreparation,
-                          child: Text(
-                            item.intent == null
-                                ? 'Finish & submit count'
-                                : 'Retry final count',
+                        FilledButton.icon(
+                          onPressed: canCaptureOffline
+                              ? onStartOfflineCapture
+                              : null,
+                          icon: const Icon(Icons.qr_code_scanner_rounded),
+                          label: const Text(
+                            closedAlpha
+                                ? 'Scan HNU ID offline'
+                                : 'Scan test ID offline',
                           ),
                         ),
                         const SizedBox(height: DashSpace.sm),
-                        DashTechnicalDisclosure(
-                          rows: [
-                            (
-                              label: 'Preparation ID',
-                              value: item.preparation.id,
-                              copyable: true,
+                        OutlinedButton(
+                          onPressed: onExitOffline,
+                          child: const Text('Exit offline scanning'),
+                        ),
+                      ],
+                      if (offlineSyncGroups.isNotEmpty) ...[
+                        const SizedBox(height: DashSpace.md),
+                        const Divider(),
+                        const SizedBox(height: DashSpace.md),
+                        Text(
+                          'Choose an event to upload its saved scans.',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: DashSpace.sm),
+                        DropdownButton<String>(
+                          key: const Key('offline-sync-preparation'),
+                          isExpanded: true,
+                          dropdownColor: theme.colorScheme.surface,
+                          iconEnabledColor: theme.colorScheme.onSurfaceVariant,
+                          value: syncPreparationId,
+                          hint: const Text('Choose an event to upload'),
+                          items: [
+                            for (final group in offlineSyncGroups)
+                              DropdownMenuItem(
+                                value: group.id,
+                                child: Text(
+                                  '${group.title} · ${group.queued} waiting',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                          onChanged: scanBusy ? null : onSelectSyncPreparation,
+                        ),
+                        const SizedBox(height: DashSpace.sm),
+                      ],
+                      if (!offlineMode) ...[
+                        const SizedBox(height: DashSpace.sm),
+                        OutlinedButton.icon(
+                          onPressed: scanBusy || syncPreparationId == null
+                              ? null
+                              : onSyncOffline,
+                          icon: const Icon(
+                            Icons.cloud_upload_outlined,
+                            size: 18,
+                          ),
+                          label: const Text('Upload saved scans'),
+                        ),
+                        const SizedBox(height: DashSpace.xs),
+                        TextButton.icon(
+                          onPressed: scanBusy ? null : onReloadLocalEvidence,
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                          label: const Text('Refresh saved scans'),
+                        ),
+                      ],
+                      if (preparations.isNotEmpty) ...[
+                        const SizedBox(height: DashSpace.md),
+                        const Divider(),
+                        const SizedBox(height: DashSpace.md),
+                        Text(
+                          'Finish an older offline event',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: DashSpace.sm),
+                        DropdownButton<String>(
+                          key: const Key('offline-status-preparation'),
+                          isExpanded: true,
+                          dropdownColor: theme.colorScheme.surface,
+                          iconEnabledColor: theme.colorScheme.onSurfaceVariant,
+                          value: statusPreparationId,
+                          hint: const Text('Choose an event'),
+                          items: [
+                            for (final item in preparations)
+                              DropdownMenuItem(
+                                value: item.preparation.id,
+                                child: Text(
+                                  item.preparation.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                          onChanged: scanBusy
+                              ? null
+                              : onSelectStatusPreparation,
+                        ),
+                        Wrap(
+                          spacing: DashSpace.sm,
+                          children: [
+                            Semantics(
+                              button: true,
+                              label: 'Previous older offline events',
+                              child: TextButton(
+                                onPressed: scanBusy || preparationOffset == 0
+                                    ? null
+                                    : () => onPagePreparations(
+                                        preparationOffset - 10,
+                                      ),
+                                child: const Text('Previous'),
+                              ),
+                            ),
+                            Semantics(
+                              button: true,
+                              label: 'Next older offline events',
+                              child: TextButton(
+                                onPressed: scanBusy || preparations.length < 10
+                                    ? null
+                                    : () => onPagePreparations(
+                                        preparationOffset + 10,
+                                      ),
+                                child: const Text('Next'),
+                              ),
                             ),
                           ],
                         ),
+                        if (selectedPreparation case final item?) ...[
+                          const SizedBox(height: DashSpace.sm),
+                          DashSummaryBox(
+                            children: [
+                              DashKeyValueRow(
+                                label: 'Event',
+                                value: item.preparation.title,
+                              ),
+                              DashKeyValueRow(
+                                label: 'Saved scans',
+                                value:
+                                    '${item.counts.queued} waiting, '
+                                    '${item.counts.blocked} needs help, '
+                                    '${item.counts.submitted} uploaded',
+                              ),
+                              if (item.intent != null)
+                                DashKeyValueRow(
+                                  label: 'Submitted count',
+                                  value: '${item.intent} uploaded',
+                                ),
+                              if (item.accounting != null)
+                                DashKeyValueRow(
+                                  label: 'Recorded status',
+                                  value:
+                                      '${item.accounting!.disposition} '
+                                      '(${item.accounting!.uploaded} uploaded)',
+                                ),
+                              DashKeyValueRow(
+                                label: 'Event status',
+                                value: preparationStatus == null
+                                    ? 'Not checked yet'
+                                    : '${dashEventStateLabel(preparationStatus!.eventState)} · '
+                                          '${preparationStatus!.uploaded} uploaded'
+                                          '${preparationStatus!.sealedAt != null ? " (uploads closed)" : ""}',
+                              ),
+                            ],
+                          ),
+                          if (item.intent != null &&
+                              item.accounting == null) ...[
+                            const SizedBox(height: DashSpace.sm),
+                            const Text(
+                              'Final count wasn\'t confirmed yet — scanning is closed.',
+                            ),
+                          ],
+                          if (item.accounting != null &&
+                              item.accounting!.declared !=
+                                  item.counts.submitted) ...[
+                            const SizedBox(height: DashSpace.sm),
+                            const Text(
+                              'Scan counts don\'t match yet. Contact your organization Head or support.',
+                            ),
+                          ],
+                          const SizedBox(height: DashSpace.md),
+                          OutlinedButton(
+                            onPressed: scanBusy
+                                ? null
+                                : onCheckPreparationStatus,
+                            child: const Text('Check event status'),
+                          ),
+                          const SizedBox(height: DashSpace.sm),
+                          OutlinedButton(
+                            onPressed: scanBusy || !mayComplete
+                                ? null
+                                : onCompleteSelectedPreparation,
+                            child: Text(
+                              item.intent == null
+                                  ? 'Finish & submit count'
+                                  : 'Retry final count',
+                            ),
+                          ),
+                          const SizedBox(height: DashSpace.sm),
+                          DashTechnicalDisclosure(
+                            rows: [
+                              (
+                                label: 'Preparation ID',
+                                value: item.preparation.id,
+                                copyable: true,
+                              ),
+                            ],
+                          ),
+                        ],
                       ],
                     ],
+                  ),
+                ),
+              ),
+              if (offlineRecords.isNotEmpty) ...[
+                const SizedBox(height: DashSpace.md),
+                DashSectionHeader(
+                  title: 'Saved offline scans',
+                  trailing:
+                      '${offlineOffset + 1}–${offlineOffset + offlineRecords.length} of $offlineTotal',
+                ),
+                const SizedBox(height: DashSpace.sm),
+                for (final claim in offlineRecords)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: DashSpace.sm),
+                    child: _legacyOfflineRecordCard(context, claim),
+                  ),
+                Wrap(
+                  spacing: DashSpace.sm,
+                  children: [
+                    TextButton(
+                      onPressed: scanBusy || offlineOffset == 0
+                          ? null
+                          : () => onPageOfflineRecords(offlineOffset - 10),
+                      child: const Text('Previous'),
+                    ),
+                    TextButton(
+                      onPressed: scanBusy || offlineOffset + 10 >= offlineTotal
+                          ? null
+                          : () => onPageOfflineRecords(offlineOffset + 10),
+                      child: const Text('Next'),
+                    ),
                   ],
                 ),
-              ),
-            ),
-            if (offlineRecords.isNotEmpty) ...[
-              const SizedBox(height: DashSpace.md),
-              DashSectionHeader(
-                title: 'Saved offline scans',
-                trailing:
-                    '${offlineOffset + 1}–${offlineOffset + offlineRecords.length} of $offlineTotal',
-              ),
+              ],
+            ],
+
+            // Legacy online scan attempts (always visible when present).
+            if (scanStoreReady && scanRecords.isNotEmpty) ...[
+              const SizedBox(height: DashSpace.lg),
+              const DashSectionHeader(title: 'Recent online scan attempts'),
               const SizedBox(height: DashSpace.sm),
-              for (final claim in offlineRecords)
+              for (final record in scanRecords)
                 Padding(
                   padding: const EdgeInsets.only(bottom: DashSpace.sm),
-                  child: _legacyOfflineRecordCard(context, claim),
+                  child: _onlineScanCard(context, record),
                 ),
-              Wrap(
-                spacing: DashSpace.sm,
-                children: [
-                  TextButton(
-                    onPressed: scanBusy || offlineOffset == 0
-                        ? null
-                        : () => onPageOfflineRecords(offlineOffset - 10),
-                    child: const Text('Previous'),
+            ],
+
+            // Clean empty state when zero evidence exists across all policies.
+            if (isCompletelyEmpty) ...[
+              DashStateCard(
+                icon: Icons.cloud_done_outlined,
+                useBrandIcon: true,
+                title: 'All caught up',
+                message:
+                    'Saved offline events and attendance scans waiting to be '
+                    'uploaded will appear here.',
+                action: supportsV2
+                    ? OutlinedButton.icon(
+                        onPressed: scanBusy ? null : onOpenV2Workspace,
+                        icon: const Icon(Icons.event_note_rounded, size: 18),
+                        label: const Text('View offline events'),
+                      )
+                    : null,
+              ),
+            ],
+
+            // Technical support disclosure at bottom of Sync when Policy-2 active.
+            if (supportsV2 && scanStoreReady) ...[
+              const SizedBox(height: DashSpace.lg),
+              DashTechnicalDisclosure(
+                rows: [
+                  (
+                    label: 'Device unresolved claims',
+                    value:
+                        '$installationUnresolved / 2,400 (development limit)',
+                    copyable: false,
                   ),
-                  TextButton(
-                    onPressed: scanBusy || offlineOffset + 10 >= offlineTotal
-                        ? null
-                        : () => onPageOfflineRecords(offlineOffset + 10),
-                    child: const Text('Next'),
-                  ),
+                  for (final prep in v2Preparations)
+                    (
+                      label:
+                          'Preparation (${prep.saved.preparation.receipt['event_title']})',
+                      value: prep.saved.preparation.id,
+                      copyable: true,
+                    ),
                 ],
               ),
             ],
           ],
-
-          // Legacy online scan attempts (always visible when present).
-          if (scanStoreReady && scanRecords.isNotEmpty) ...[
-            const SizedBox(height: DashSpace.lg),
-            const DashSectionHeader(title: 'Recent online scan attempts'),
-            const SizedBox(height: DashSpace.sm),
-            for (final record in scanRecords)
-              Padding(
-                padding: const EdgeInsets.only(bottom: DashSpace.sm),
-                child: _onlineScanCard(context, record),
-              ),
-          ],
-
-          // Clean empty state when zero evidence exists across all policies.
-          if (isCompletelyEmpty) ...[
-            DashStateCard(
-              icon: Icons.cloud_done_outlined,
-              useBrandIcon: true,
-              title: 'All caught up',
-              message:
-                  'Saved offline events and attendance scans waiting to be '
-                  'uploaded will appear here.',
-              action: supportsV2
-                  ? OutlinedButton.icon(
-                      onPressed: scanBusy ? null : onOpenV2Workspace,
-                      icon: const Icon(Icons.event_note_rounded, size: 18),
-                      label: const Text('View offline events'),
-                    )
-                  : null,
-            ),
-          ],
-
-          // Technical support disclosure at bottom of Sync when Policy-2 active.
-          if (supportsV2 && scanStoreReady) ...[
-            const SizedBox(height: DashSpace.lg),
-            DashTechnicalDisclosure(
-              rows: [
-                (
-                  label: 'Device unresolved claims',
-                  value: '$installationUnresolved / 2,400 (development limit)',
-                  copyable: false,
-                ),
-                for (final prep in v2Preparations)
-                  (
-                    label:
-                        'Preparation (${prep.saved.preparation.receipt['event_title']})',
-                    value: prep.saved.preparation.id,
-                    copyable: true,
-                  ),
-              ],
-            ),
-          ],
         ],
-      ],
+      ),
     );
   }
 }
