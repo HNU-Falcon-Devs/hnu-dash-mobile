@@ -626,13 +626,18 @@ class OfflineV2Controller {
             if (_selected == id) stop();
           }
         } catch (error) {
-          // R9-B01 / R10-F01: Failed discovery persistence retains durable
-          // recoverable uncertainty so rollback cannot reopen capture. Only
-          // add a permanent preparation fence for non-OPEN contradictions
-          // (e.g. DRAFT on a known-OPEN preparation), never for a temporary
-          // OPEN server_state write failure.
+          // R9-B01 / R10-F01 / R11-B01: Failed discovery persistence retains
+          // durable recoverable uncertainty so rollback cannot reopen capture.
+          // Only add a permanent preparation fence when authoritative
+          // lifecycle evidence establishes a genuine regression/contradiction
+          // (event already progressed beyond DRAFT), never for a temporary
+          // SQLCipher failure on legitimate DRAFT or OPEN discovery.
           allNonTerminalHealthy = false;
-          if (event.state != 'OPEN') {
+          final isLifecycleContradiction =
+              event.state == 'DRAFT' &&
+              (saved.hasProgressedBeyondDraft ||
+                  _fenceState.confirmedTerminalEvents.contains(event.eventId));
+          if (isLifecycleContradiction) {
             _fenceState.fencedPreparations.add(id);
           }
           _fenceState.preExistingUncertainEvents.add(event.eventId);

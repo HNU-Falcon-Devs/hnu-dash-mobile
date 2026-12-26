@@ -79,6 +79,7 @@ class V2SavedPreparation {
     required this.disposition,
     required this.intent,
     required this.completionReceipt,
+    this.serverState,
   });
 
   final V2Preparation preparation;
@@ -88,9 +89,19 @@ class V2SavedPreparation {
   final String? disposition;
   final int? intent;
   final Map<String, dynamic>? completionReceipt;
+  final String? serverState;
 
   bool get canCapture =>
       !captureClosed && disposition == null && intent == null;
+
+  /// True when retained authoritative lifecycle evidence establishes that this
+  /// preparation's event has already progressed beyond `DRAFT` (to `OPEN`,
+  /// `SYNCING`, or `FINALIZED`).
+  bool get hasProgressedBeyondDraft =>
+      preparation.receipt['prepared_event_state'] == 'OPEN' ||
+      serverState == 'OPEN' ||
+      serverState == 'SYNCING' ||
+      serverState == 'FINALIZED';
 }
 
 /// A structurally valid status conflicts with retained authoritative evidence.
@@ -410,6 +421,7 @@ extension OfflineV2Store on SecureAttendanceStore {
       completionReceipt: raw == null
           ? null
           : v2Completion(jsonDecode(raw), id, staffUserId, intent!),
+      serverState: row['server_state'] as String?,
     );
   }
 
@@ -920,16 +932,8 @@ extension OfflineV2Store on SecureAttendanceStore {
   bool recordV2DiscoveryState(String id, String state) {
     return _v2Transaction(() {
       final saved = readV2Preparation(id);
-      final previous = _database.select(
-        'SELECT server_state FROM offline_v2_preparations '
-        'WHERE preparation_id = ? AND staff_user_id = ?;',
-        [id, staffUserId],
-      ).single['server_state'];
-      final knownOpen =
-          saved.preparation.receipt['prepared_event_state'] == 'OPEN' ||
-          previous == 'OPEN' ||
-          previous == 'SYNCING' ||
-          previous == 'FINALIZED';
+      final previous = saved.serverState;
+      final knownOpen = saved.hasProgressedBeyondDraft;
       if (state == 'DRAFT' && knownOpen) {
         _database.execute(
           'UPDATE offline_v2_preparations SET capture_closed = 1 '
