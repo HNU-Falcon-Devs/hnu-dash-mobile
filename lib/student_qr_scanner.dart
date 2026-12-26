@@ -624,7 +624,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
         _terminateSafely(popRoute: true);
         return;
       }
-      if (!_foreground) {
+      if (!_foreground || _pending == null) {
         _suppressedDuplicateStudentId = null;
         setState(() {
           _pending = null;
@@ -633,6 +633,9 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
           _errorMessage = null;
           _phase = _ScanPhase.scanning;
         });
+        if (_foreground && !_checkpointPickerOpen) {
+          _setDetectionActive(true);
+        }
         return;
       }
       _suppressedDuplicateStudentId = confirmingStudentId;
@@ -1153,23 +1156,20 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
         ? (dark ? const Color(0xFF34D399) : const Color(0xFF16A34A))
         : (dark ? const Color(0xFFA78BFA) : const Color(0xFF7C3AED));
 
-    return IgnorePointer(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final availH = (constraints.maxHeight - DashSpace.lg).clamp(
-            0.0,
-            224.0,
-          );
-          final availW = (constraints.maxWidth - DashSpace.xxl * 2).clamp(
-            0.0,
-            224.0,
-          );
-          final reticleSize = availH < availW ? availH : availW;
-          return Stack(
-            alignment: Alignment.center,
-            children: [
-              if (reticleSize >= 64)
-                SizedBox(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availH = (constraints.maxHeight - DashSpace.lg).clamp(0.0, 224.0);
+        final availW = (constraints.maxWidth - DashSpace.xxl * 2).clamp(
+          0.0,
+          224.0,
+        );
+        final reticleSize = availH < availW ? availH : availW;
+        return Stack(
+          alignment: Alignment.center,
+          children: [
+            if (reticleSize >= 64)
+              IgnorePointer(
+                child: SizedBox(
                   width: reticleSize,
                   height: reticleSize,
                   child: CustomPaint(
@@ -1223,70 +1223,68 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                         : null,
                   ),
                 ),
-              if (_toastMessage != null && _phase == _ScanPhase.scanning)
-                Align(
-                  alignment: Alignment.topCenter,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: DashSpace.md,
-                      vertical: DashSpace.sm,
-                    ),
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxHeight: (constraints.maxHeight - DashSpace.md).clamp(
-                          0.0,
-                          double.infinity,
-                        ),
+              ),
+            if (_toastMessage != null && _phase == _ScanPhase.scanning)
+              Align(
+                alignment: Alignment.topCenter,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: DashSpace.md,
+                    vertical: DashSpace.sm,
+                  ),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: (constraints.maxHeight - DashSpace.md).clamp(
+                        0.0,
+                        double.infinity,
                       ),
-                      child: SingleChildScrollView(
-                        child: Semantics(
-                          liveRegion: true,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: toastColors.background,
-                              borderRadius: BorderRadius.circular(
-                                DashRadius.lg,
+                    ),
+                    child: SingleChildScrollView(
+                      key: const Key('scanner-toast-scroll'),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: toastColors.background,
+                            borderRadius: BorderRadius.circular(DashRadius.lg),
+                            border: Border.all(
+                              color: toastColors.foreground.withValues(
+                                alpha: 0.35,
                               ),
-                              border: Border.all(
-                                color: toastColors.foreground.withValues(
-                                  alpha: 0.35,
-                                ),
-                              ),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.18),
-                                  blurRadius: 10,
-                                  offset: const Offset(0, 3),
-                                ),
-                              ],
                             ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: DashSpace.lg,
-                                vertical: DashSpace.sm + 2,
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.18),
+                                blurRadius: 10,
+                                offset: const Offset(0, 3),
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    _toastWarning
-                                        ? Icons.warning_amber_rounded
-                                        : Icons.check_circle_rounded,
-                                    size: 16,
-                                    color: toastColors.foreground,
-                                  ),
-                                  const SizedBox(width: DashSpace.sm),
-                                  Flexible(
-                                    child: Text(
-                                      _toastMessage!,
-                                      style: theme.textTheme.labelLarge
-                                          ?.copyWith(
-                                            color: toastColors.foreground,
-                                          ),
+                            ],
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: DashSpace.lg,
+                              vertical: DashSpace.sm + 2,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _toastWarning
+                                      ? Icons.warning_amber_rounded
+                                      : Icons.check_circle_rounded,
+                                  size: 16,
+                                  color: toastColors.foreground,
+                                ),
+                                const SizedBox(width: DashSpace.sm),
+                                Flexible(
+                                  child: Text(
+                                    _toastMessage!,
+                                    style: theme.textTheme.labelLarge?.copyWith(
+                                      color: toastColors.foreground,
                                     ),
                                   ),
-                                ],
-                              ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
@@ -1294,10 +1292,10 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                     ),
                   ),
                 ),
-            ],
-          );
-        },
-      ),
+              ),
+          ],
+        );
+      },
     );
   }
 

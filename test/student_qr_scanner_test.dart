@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hnu_dash_mobile/dash_theme.dart';
 import 'package:hnu_dash_mobile/development_scan_policy.dart';
 import 'package:hnu_dash_mobile/student_qr_scanner.dart';
 
@@ -906,6 +907,221 @@ void main() {
       } finally {
         semanticsHandle.dispose();
       }
+    },
+  );
+
+  testWidgets(
+    'WP02-FE03: interrupted confirmation completing with duplicate after inactive->resumed does not restore stale suppression',
+    (tester) async {
+      void Function(String?)? emitQr;
+      var observeCalls = 0;
+      final confirmCompleter = Completer<ScannerCommitResult>();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StudentQrScannerPage(
+            scannerBuilder: (_, onValue, _) {
+              emitQr = onValue;
+              return const SizedBox.expand();
+            },
+            session: ScannerSessionConfig(
+              eventTitle: 'QA Event',
+              organizationLabel: 'DASH QA Organization',
+              checkpoints: const [
+                ScannerCheckpointOption(
+                  id: 'cp-1',
+                  label: 'Gate In',
+                  direction: 'IN',
+                  windowLabel: '08:00 – 12:00 PHT',
+                ),
+              ],
+              initialCheckpointId: 'cp-1',
+              initialSavedCount: 1,
+              isLocalOnly: true,
+              confirmTitle: 'Confirm local capture',
+              confirmActionLabel: 'Save & next',
+              confirmNotice: 'Encrypted local storage.',
+              onObserve: (id) async {
+                observeCalls++;
+                if (observeCalls == 1) {
+                  return ScannerObservation(
+                    studentId: id,
+                    maskedStudentId: maskStudentId(id),
+                    checkpointLabel: 'Gate In',
+                    checkpointDirection: 'IN',
+                  );
+                }
+                throw const ScannerDuplicateException(
+                  '••••3456 was already scanned on this device for this checkpoint. '
+                  'No duplicate was saved.',
+                );
+              },
+              onConfirm: () => confirmCompleter.future,
+              onCancel: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Scan student and start confirmation.
+      emitQr!('00000123456');
+      await tester.pumpAndSettle();
+      expect(observeCalls, 1);
+
+      // 2. Tap confirm (persisting delayed via Completer).
+      await tester.tap(find.text('Save & next'));
+      await tester.pump();
+
+      // 3. Transition inactive (hides pending observation).
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+
+      // 4. Resume foreground while confirm is still in flight.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+
+      // 5. Delayed confirmation fails with ScannerDuplicateException.
+      confirmCompleter.completeError(
+        const ScannerDuplicateException('Stale duplicate confirmation'),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      // 6-7. Scan the same student again: must reach authoritative duplicate
+      // classification rather than being suppressed by the interrupted confirm.
+      emitQr!('00000123456');
+      await tester.pump();
+      await tester.pump();
+      expect(observeCalls, 2);
+      expect(
+        find.textContaining('••••3456 was already scanned on this device'),
+        findsOneWidget,
+      );
+
+      await tester.pump(const Duration(seconds: 4));
+    },
+  );
+
+  testWidgets(
+    'WP04-FE04: compact 320x640 2.0x warning toast with production DASH theme is reachable/scrollable without overflow or blocking camera interaction',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      void Function(String?)? emitQr;
+      var cameraTapped = 0;
+      const longCpA = 'Main Auditorium North Entrance — Upper Mezzanine Gate A';
+      const longCpB = 'Main Auditorium North Entrance — Upper Mezzanine Gate B';
+      const duplicateWarning =
+          '••••3456 was already scanned on this device for this checkpoint. '
+          'No duplicate was saved.';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: dashTheme(Brightness.light),
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(320, 640),
+              padding: EdgeInsets.only(top: 24, bottom: 16),
+              textScaler: TextScaler.linear(2.0),
+            ),
+            child: StudentQrScannerPage(
+              scannerBuilder: (_, onValue, _) {
+                emitQr = onValue;
+                return GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => cameraTapped++,
+                  child: const ColoredBox(color: Colors.black),
+                );
+              },
+              session: ScannerSessionConfig(
+                eventTitle: 'Annual Campus Orientation Assembly',
+                organizationLabel: 'College of Computer Studies',
+                checkpoints: const [
+                  ScannerCheckpointOption(
+                    id: 'cp-a',
+                    label: longCpA,
+                    direction: 'IN',
+                    windowLabel: '08:00 – 12:00 PHT',
+                  ),
+                  ScannerCheckpointOption(
+                    id: 'cp-b',
+                    label: longCpB,
+                    direction: 'OUT',
+                    windowLabel: '12:00 – 14:00 PHT',
+                  ),
+                ],
+                initialCheckpointId: 'cp-a',
+                initialSavedCount: 4,
+                isLocalOnly: true,
+                confirmTitle: 'Confirm local capture',
+                confirmActionLabel: 'Save & next',
+                confirmNotice: 'Encrypted local storage.',
+                onSelectCheckpoint: (_) {},
+                onObserve: (id) async {
+                  if (id == '00000123456') {
+                    throw const ScannerDuplicateException(duplicateWarning);
+                  }
+                  return ScannerObservation(
+                    studentId: id,
+                    maskedStudentId: maskStudentId(id),
+                    checkpointLabel: longCpA,
+                    checkpointDirection: 'IN',
+                  );
+                },
+                onConfirm: () async =>
+                    const ScannerCommitResult(feedbackMessage: 'Saved'),
+                onCancel: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      emitQr!('00000123456');
+      await tester.pump();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text(duplicateWarning), findsOneWidget);
+
+      // The warning scroll container is NOT trapped inside IgnorePointer, so
+      // if content overflows vertically the user can scroll to read all of it.
+      final toastScrollFinder = find.byKey(const Key('scanner-toast-scroll'));
+      expect(toastScrollFinder, findsOneWidget);
+      final scrollable = tester.state<ScrollableState>(
+        find.descendant(
+          of: toastScrollFinder,
+          matching: find.byType(Scrollable),
+        ),
+      );
+      if (scrollable.position.maxScrollExtent > 0) {
+        await tester.drag(toastScrollFinder, const Offset(0, -120));
+        await tester.pump();
+        expect(scrollable.position.pixels, greaterThan(0));
+      }
+
+      // Camera interaction remains unblocked outside the warning toast and
+      // scanning a different student immediately proceeds.
+      final toastBottom = tester.getBottomLeft(toastScrollFinder).dy;
+      final cameraBottom = tester
+          .getBottomLeft(find.byType(GestureDetector).first)
+          .dy;
+      if (cameraBottom - toastBottom > 12) {
+        await tester.tapAt(Offset(160, (toastBottom + cameraBottom) / 2));
+        await tester.pump();
+        expect(cameraTapped, 1);
+      }
+
+      emitQr!('SYNTHETIC-002');
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Confirm local capture'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 4));
     },
   );
 }

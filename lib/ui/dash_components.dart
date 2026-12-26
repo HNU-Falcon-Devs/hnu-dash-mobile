@@ -334,7 +334,7 @@ String dashEventStateLabel(String state) {
 /// dispositions. Unknown or empty values never imply completion and never
 /// expose unrestricted raw strings in primary UI.
 String dashDispositionLabel(String disposition) {
-  return switch (disposition.trim().toLowerCase()) {
+  return switch (disposition) {
     'completed' => 'Completed',
     'missing' => 'Missing',
     'lost' => 'Lost',

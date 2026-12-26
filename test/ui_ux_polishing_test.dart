@@ -749,12 +749,22 @@ void main() {
     },
   );
 
-  test('WP05: dashDispositionLabel maps all 5 known dispositions and safe fallback for unknown or empty values', () {
+  test('WP05: dashDispositionLabel matches only the 5 exact stored values and falls back for uppercase, whitespace-padded, empty, or unknown values', () {
     expect(dashDispositionLabel('completed'), 'Completed');
     expect(dashDispositionLabel('missing'), 'Missing');
     expect(dashDispositionLabel('lost'), 'Lost');
     expect(dashDispositionLabel('revoked'), 'Access revoked');
     expect(dashDispositionLabel('undrained'), 'Uploads incomplete');
+    expect(dashDispositionLabel('COMPLETED'), 'Unrecognized accounting status');
+    expect(dashDispositionLabel('Undrained'), 'Unrecognized accounting status');
+    expect(
+      dashDispositionLabel(' completed '),
+      'Unrecognized accounting status',
+    );
+    expect(
+      dashDispositionLabel('\trevoked\n'),
+      'Unrecognized accounting status',
+    );
     expect(dashDispositionLabel(''), 'Unrecognized accounting status');
     expect(dashDispositionLabel('   '), 'Unrecognized accounting status');
     expect(
