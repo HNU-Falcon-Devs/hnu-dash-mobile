@@ -9,6 +9,13 @@ import 'secure_supabase_storage.dart';
 import 'secure_value_store.dart';
 import 'staff_workspace.dart';
 
+@visibleForTesting
+String startupConfigurationErrorMessage(Object error) =>
+    'Could not initialize sign-in and secure device storage. Sign-in and '
+    'scanning are unavailable, and existing attendance records were '
+    'preserved. Do not clear app storage or uninstall; try restarting the '
+    'device once, and contact your coordinator if this continues.';
+
 const _url = String.fromEnvironment('SUPABASE_URL');
 const _key = String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY');
 const _missingConfigurationMessage = closedAlpha
@@ -46,10 +53,8 @@ Future<void> main() async {
         client,
         secureValues: secureValues,
       );
-    } catch (_) {
-      configurationError =
-          'Could not open secure storage. Sign-in and scanning are '
-          'unavailable. Contact your coordinator before changing app storage.';
+    } catch (error) {
+      configurationError = startupConfigurationErrorMessage(error);
     }
   }
 
