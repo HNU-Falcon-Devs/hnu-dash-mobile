@@ -808,10 +808,11 @@ void main() {
         await tester.pumpWidget(buildApp(gateway, scanGateway: scans));
         await tester.pumpAndSettle();
 
-        final strip = find.byType(DashAlphaStrip);
-        expect(strip, findsOneWidget);
-        expect(tester.getSize(strip).height, greaterThanOrEqualTo(48));
+        expect(find.byType(DashAlphaStrip), findsNothing);
         expect(find.text(longEvent.title), findsOneWidget);
+        final openButton = find.widgetWithText(OutlinedButton, 'Open event');
+        expect(openButton, findsOneWidget);
+        expect(tester.getSize(openButton).height, greaterThanOrEqualTo(48));
         expect(tester.takeException(), isNull);
       },
     );

@@ -264,10 +264,10 @@ class DashAccountDialog extends StatelessWidget {
                       const SizedBox(height: DashSpace.lg),
                     ],
                     Text(
-                      'ORGANIZATIONS (${organizations.length})',
-                      style: theme.textTheme.labelSmall?.copyWith(
+                      'Organizations (${organizations.length})',
+                      style: theme.textTheme.titleSmall?.copyWith(
                         color: scheme.onSurfaceVariant,
-                        letterSpacing: 0.5,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                     const SizedBox(height: DashSpace.sm),

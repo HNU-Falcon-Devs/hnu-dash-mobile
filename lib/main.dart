@@ -224,13 +224,6 @@ class ConfigurationScreen extends StatelessWidget {
                   title: 'Sign-in and scanning unavailable',
                   message: error ?? _missingConfigurationMessage,
                 ),
-                const SizedBox(height: DashSpace.lg),
-                const DashNotice(
-                  status: DashStatus.warning,
-                  icon: Icons.science_outlined,
-                  title: evaluationTitle,
-                  message: developmentOnlyMessage,
-                ),
               ],
             ),
           ),

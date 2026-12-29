@@ -236,10 +236,10 @@ class DashNavigationDrawer extends StatelessWidget {
                         DashSpace.sm,
                       ),
                       child: Text(
-                        'ORGANIZATIONS',
-                        style: theme.textTheme.labelSmall?.copyWith(
+                        'Organizations',
+                        style: theme.textTheme.titleSmall?.copyWith(
                           color: scheme.onSurfaceVariant,
-                          letterSpacing: 0.6,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
                     ),

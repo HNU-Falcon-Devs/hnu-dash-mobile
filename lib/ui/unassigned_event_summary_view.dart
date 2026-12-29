@@ -29,7 +29,6 @@ class UnassignedEventSummaryView extends StatelessWidget {
       appBar: AppBar(title: const Text('Event summary')),
       body: Column(
         children: [
-          const DashAlphaStrip(),
           if (offline) const DashOfflineStrip(),
           Expanded(
             child: ListView(

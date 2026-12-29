@@ -596,7 +596,7 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
                     if (heads.isNotEmpty) ...[
                       _RoleGroupHeader(
                         icon: Icons.shield_outlined,
-                        label: 'HEAD',
+                        label: 'Head',
                         count: heads.length,
                         accent: true,
                       ),
@@ -609,7 +609,7 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
                     if (staff.isNotEmpty) ...[
                       _RoleGroupHeader(
                         icon: Icons.people_outline_rounded,
-                        label: 'STAFF',
+                        label: 'Staff',
                         count: staff.length,
                         accent: false,
                       ),

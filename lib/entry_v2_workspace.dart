@@ -1468,7 +1468,7 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
             (
               label: 'Device unresolved claims',
               value:
-                  '${controller.installationUnresolved} / 2,400 (development limit)',
+                  '${controller.installationUnresolved} / 2,400 device limit',
               copyable: false,
             ),
           ],
@@ -1589,7 +1589,6 @@ class _EntryV2WorkspaceState extends State<EntryV2Workspace>
           ),
           body: Column(
             children: [
-              const DashAlphaStrip(),
               if (_busy || _loading) const LinearProgressIndicator(),
               if (_busyStatus != null)
                 Semantics(

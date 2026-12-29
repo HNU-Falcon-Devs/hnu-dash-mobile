@@ -1072,68 +1072,24 @@ String dashInitials(String? name, {String fallback = 'H'}) {
   return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
 }
 
-/// Seamless transparent-background DASH mark for launch splash and minimalist
-/// sign-in (eliminates any white squircle/box around the dark logo).
+/// Official verified DASH brand mark for launch splash and sign-in, backed
+/// by canonical theme-matched PNG assets (no custom-painted substitute).
 class DashSplashMark extends StatelessWidget {
-  const DashSplashMark({super.key, this.size = 104});
+  const DashSplashMark({super.key, this.size = 96});
 
   final double size;
 
   @override
   Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
     return Semantics(
       label: 'HNU DASH',
-      child: CustomPaint(
-        size: Size.square(size),
-        painter: _DashSplashMarkPainter(dark: dark),
+      child: DashLogoMark(
+        size: size,
+        borderRadius: DashRadius.lg,
+        showBorder: false,
       ),
     );
   }
-}
-
-class _DashSplashMarkPainter extends CustomPainter {
-  const _DashSplashMarkPainter({required this.dark});
-
-  final bool dark;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final scale = math.min(size.width, size.height) / 120.0;
-    canvas.save();
-    canvas.scale(scale, scale);
-
-    final primary = Paint()
-      ..color = dark ? const Color(0xFFA87AFB) : const Color(0xFF6D28D9)
-      ..style = PaintingStyle.fill;
-    final accent = Paint()
-      ..color = dark ? const Color(0xFFF5E7FF) : const Color(0xFFA78BFA)
-      ..style = PaintingStyle.fill;
-
-    // Outer pixelated D stem with rounded right corners.
-    final dPath = Path()
-      ..moveTo(38, 14)
-      ..lineTo(88, 14)
-      ..arcToPoint(const Offset(106, 32), radius: const Radius.circular(18))
-      ..lineTo(106, 88)
-      ..arcToPoint(const Offset(88, 106), radius: const Radius.circular(18))
-      ..lineTo(60, 106)
-      ..lineTo(60, 84)
-      ..lineTo(84, 84)
-      ..lineTo(84, 36)
-      ..lineTo(38, 36)
-      ..close();
-
-    canvas.drawPath(dPath, primary);
-    canvas.drawRect(const Rect.fromLTWH(14, 36, 24, 24), primary);
-    canvas.drawRect(const Rect.fromLTWH(38, 60, 24, 24), primary);
-    canvas.drawRect(const Rect.fromLTWH(14, 84, 24, 24), accent);
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant _DashSplashMarkPainter oldDelegate) =>
-      oldDelegate.dark != dark;
 }
 
 /// Compact non-blocking offline indicator strip visually distinct from

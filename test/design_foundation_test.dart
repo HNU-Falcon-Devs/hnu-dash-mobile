@@ -374,12 +374,10 @@ void main() {
     expect(find.text('Sign-in and scanning unavailable'), findsOneWidget);
     expect(find.textContaining('Existing local records'), findsOneWidget);
     expect(find.text('Continue with Google'), findsNothing);
-    final warning = find.text(
-      closedAlpha ? 'Closed alpha' : 'DEVELOPMENT ONLY',
+    expect(
+      find.text(closedAlpha ? 'Closed alpha' : 'DEVELOPMENT ONLY'),
+      findsNothing,
     );
-    await tester.scrollUntilVisible(warning, 100);
-    await tester.pumpAndSettle();
-    expect(warning.hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
