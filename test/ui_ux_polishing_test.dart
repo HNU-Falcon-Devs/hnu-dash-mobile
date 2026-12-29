@@ -636,11 +636,8 @@ void main() {
       ValueChanged<String?>? triggerScan;
       final validity = ValueNotifier<bool>(true);
       addTearDown(validity.dispose);
-      final lease = RosterDisplayLease(
-        Stopwatch()..start(),
-        const Duration(milliseconds: 60),
-        validity,
-      );
+      // Start the display lease inside onObserve so widget setup / load cannot
+      // expire it before scan.
 
       await tester.pumpWidget(
         _wrap(
@@ -673,7 +670,11 @@ void main() {
                 checkpointDirection: 'IN',
                 studentFullName: 'Ana Reyes',
                 studentYearLevel: '2nd Year',
-                rosterDisplayLease: lease,
+                rosterDisplayLease: RosterDisplayLease(
+                  Stopwatch()..start(),
+                  const Duration(milliseconds: 500),
+                  validity,
+                ),
                 requiresWarningAck: true,
                 warningTitle: 'Outside schedule',
                 warningMessage: 'Scanned outside planned window.',
@@ -693,8 +694,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 10));
       expect(find.text('Ana Reyes'), findsOneWidget);
 
-      // Wait past the 60ms lease expiry timer.
-      await tester.pump(const Duration(milliseconds: 100));
+      // Wait past the 500ms lease expiry timer.
+      await tester.pump(const Duration(milliseconds: 600));
       expect(find.text('Ana Reyes'), findsNothing);
       expect(find.text('2nd Year'), findsNothing);
       expect(find.text('Student details unavailable'), findsOneWidget);
