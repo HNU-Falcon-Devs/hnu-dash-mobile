@@ -877,7 +877,6 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const DashAlphaStrip(),
           Expanded(
             child: Center(
               child: SingleChildScrollView(
@@ -891,9 +890,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                       ? 'Camera access needed'
                       : 'Camera couldn\'t start',
                   message: denied
-                      ? (closedAlpha
-                            ? 'HNU DASH needs camera access to scan student HNU IDs.'
-                            : 'HNU DASH needs camera access to scan approved test QR codes.')
+                      ? 'HNU DASH needs camera access to scan student HNU IDs.'
                       : 'Close any other app using the camera, then try again.',
                   action: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -916,7 +913,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                                 const SizedBox(height: DashSpace.xs + 2),
                                 Text(
                                   '1. Tap Open settings below.\n'
-                                  '2. Open Permissions → Camera and choose Allow while using the app.\n'
+                                  '2. Open Permissions > Camera and choose Allow while using the app.\n'
                                   '3. Return here and the camera will restart automatically.',
                                   style: theme.textTheme.bodySmall,
                                 ),
@@ -968,7 +965,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
     final title =
         session?.eventTitle ??
         widget.contextTitle ??
-        (closedAlpha ? 'Scan HNU ID' : 'Scan synthetic Student ID');
+        (closedAlpha ? 'Scan HNU ID' : 'Scan Student ID');
     final subtitle = session?.organizationLabel ?? widget.contextSubtitle;
     final canSwitchCheckpoint =
         session != null &&
@@ -1304,7 +1301,6 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
     final scheme = theme.colorScheme;
     final session = _session;
     final errorColors = dashStatusColors(scheme, DashStatus.error);
-    final warningColors = dashStatusColors(scheme, DashStatus.warning);
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -1400,29 +1396,6 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                         ],
                       ),
                     ],
-                  ),
-                ),
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: warningColors.background,
-                    border: Border(
-                      top: BorderSide(
-                        color: warningColors.foreground.withValues(alpha: 0.18),
-                      ),
-                    ),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: DashSpace.lg,
-                      vertical: DashSpace.sm,
-                    ),
-                    child: Text(
-                      compactDisclosureText,
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: warningColors.foreground,
-                      ),
-                    ),
                   ),
                 ),
               ],
@@ -1738,9 +1711,7 @@ class _StudentQrScannerPageState extends State<StudentQrScannerPage>
                       Text(
                         _session?.eventTitle ??
                             widget.contextTitle ??
-                            (closedAlpha
-                                ? 'Scan HNU ID'
-                                : 'Scan synthetic Student ID'),
+                            (closedAlpha ? 'Scan HNU ID' : 'Scan Student ID'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),

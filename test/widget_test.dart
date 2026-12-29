@@ -233,7 +233,7 @@ void main() {
     expect(find.text('BSIT Assembly'), findsOneWidget);
     expect(
       find.textContaining(closedAlpha ? 'Closed alpha' : 'Development build'),
-      findsOneWidget,
+      findsNothing,
     );
     expect(
       find.textContaining('Nov 8, 2026 · 09:00 – 11:00 PHT'),

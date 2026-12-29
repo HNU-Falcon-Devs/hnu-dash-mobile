@@ -311,8 +311,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Compact closed-alpha disclosure strip is restored on Home.
-        expect(find.byType(DashAlphaStrip), findsOneWidget);
+        // Ordinary Home screen omits developer-only disclosure strips.
+        expect(find.byType(DashAlphaStrip), findsNothing);
         expect(find.text('Upcoming assigned'), findsOneWidget);
         expect(find.byType(DashOrgBanner), findsNWidgets(2));
 
@@ -349,8 +349,8 @@ void main() {
         // Switch to People tab (D02, D03): Head and Staff groups, no sensitive PII.
         await tester.tap(find.byKey(const Key('org-tab-people')));
         await tester.pumpAndSettle();
-        expect(find.text('HEAD'), findsOneWidget);
-        expect(find.text('STAFF'), findsOneWidget);
+        expect(find.text('Head'), findsOneWidget);
+        expect(find.text('Staff'), findsOneWidget);
         expect(find.text('Camille D. Villanueva'), findsOneWidget);
         expect(find.text('Althea P. Navarro'), findsOneWidget);
         expect(find.text('Name unavailable'), findsOneWidget);

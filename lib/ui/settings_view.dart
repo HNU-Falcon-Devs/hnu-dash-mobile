@@ -200,15 +200,6 @@ class DashSettingsView extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: DashSpace.xl),
-        const DashSectionHeader(title: 'Build information'),
-        const SizedBox(height: DashSpace.sm),
-        const DashNotice(
-          status: DashStatus.warning,
-          icon: Icons.science_outlined,
-          title: evaluationTitle,
-          message: developmentOnlyMessage,
-        ),
       ],
     );
   }

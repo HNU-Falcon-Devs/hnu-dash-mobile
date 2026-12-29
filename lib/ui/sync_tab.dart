@@ -676,7 +676,7 @@ class DashSyncTab extends StatelessWidget {
                           label: const Text(
                             closedAlpha
                                 ? 'Scan HNU ID offline'
-                                : 'Scan test ID offline',
+                                : 'Scan Student ID offline',
                           ),
                         ),
                         const SizedBox(height: DashSpace.sm),
@@ -954,8 +954,7 @@ class DashSyncTab extends StatelessWidget {
                 rows: [
                   (
                     label: 'Device unresolved claims',
-                    value:
-                        '$installationUnresolved / 2,400 (development limit)',
+                    value: '$installationUnresolved / 2,400 device limit',
                     copyable: false,
                   ),
                   for (final prep in v2Preparations)

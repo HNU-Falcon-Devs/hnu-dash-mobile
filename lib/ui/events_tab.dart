@@ -382,7 +382,7 @@ class DashEventsTab extends StatelessWidget {
             if (filteredLegacy.isNotEmpty) ...[
               if (supportsV2 && filteredV2.isNotEmpty) ...[
                 const SizedBox(height: DashSpace.sm),
-                const DashSectionHeader(title: 'Legacy assigned events'),
+                const DashSectionHeader(title: 'Other assigned events'),
                 const SizedBox(height: DashSpace.sm),
               ],
               for (final event in filteredLegacy)

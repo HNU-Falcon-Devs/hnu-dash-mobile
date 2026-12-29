@@ -110,15 +110,15 @@ class _DashSignInViewState extends State<DashSignInView>
         child: SafeArea(
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final compactHeight = constraints.maxHeight < 520;
+              final compactHeight = constraints.maxHeight < 560;
               final topSpacer = compactHeight
-                  ? DashSpace.xl
-                  : (constraints.maxHeight * 0.24).clamp(48.0, 210.0);
-              final panDistance = compactHeight ? 32.0 : 84.0;
+                  ? DashSpace.lg
+                  : (constraints.maxHeight * 0.18).clamp(36.0, 150.0);
+              final panDistance = compactHeight ? 28.0 : 64.0;
 
               return SingleChildScrollView(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: DashSpace.xxl + 4,
+                  horizontal: DashSpace.xxl,
                   vertical: DashSpace.xl,
                 ),
                 child: Center(
@@ -144,14 +144,30 @@ class _DashSignInViewState extends State<DashSignInView>
                                 ),
                                 child: Transform.scale(
                                   scale: _logoScale.value,
-                                  child: const DashSplashMark(size: 96),
+                                  child: const DashSplashMark(size: 88),
                                 ),
+                              ),
+                            ),
+                            const SizedBox(height: DashSpace.lg),
+                            Text(
+                              'HNU DASH',
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.headlineMedium?.copyWith(
+                                color: scheme.primary,
+                              ),
+                            ),
+                            const SizedBox(height: DashSpace.xs + 2),
+                            Text(
+                              'Use your verified @hnu.edu.ph Google Workspace account.',
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: scheme.onSurfaceVariant,
                               ),
                             ),
                             SizedBox(
                               height: compactHeight
-                                  ? DashSpace.xxl
-                                  : DashSpace.xxxl + 16,
+                                  ? DashSpace.xl
+                                  : DashSpace.xxxl,
                             ),
                             Opacity(
                               opacity: _actionFade.value,

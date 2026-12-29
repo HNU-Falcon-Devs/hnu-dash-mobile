@@ -942,7 +942,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(
           find.text(
-            closedAlpha ? 'Scan HNU ID offline' : 'Scan test ID offline',
+            closedAlpha ? 'Scan HNU ID offline' : 'Scan Student ID offline',
           ),
         );
         await tester.pump();

@@ -2876,7 +2876,6 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         ),
         body: Column(
           children: [
-            const DashAlphaStrip(),
             if (_showOfflineStrip)
               DashOfflineStrip(
                 message: _hasOfflineReadyEvent

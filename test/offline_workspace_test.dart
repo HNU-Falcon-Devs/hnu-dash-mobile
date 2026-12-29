@@ -317,7 +317,7 @@ void main() {
     expect(find.text('Exit offline scanning before leaving.'), findsOneWidget);
     expect(scans.saved, 0);
     await tap('Entrance');
-    await tap(closedAlpha ? 'Scan HNU ID offline' : 'Scan test ID offline');
+    await tap(closedAlpha ? 'Scan HNU ID offline' : 'Scan Student ID offline');
     await tester.tap(find.text('Use synthetic QR'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
@@ -328,7 +328,7 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(scans.saved, 0);
-    await tap(closedAlpha ? 'Scan HNU ID offline' : 'Scan test ID offline');
+    await tap(closedAlpha ? 'Scan HNU ID offline' : 'Scan Student ID offline');
     await tester.tap(find.text('Use synthetic QR'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
@@ -424,7 +424,7 @@ void main() {
     await tap('Open Uploads');
     await tap('Start offline scanning');
     await tap('Entrance');
-    await tap(closedAlpha ? 'Scan HNU ID offline' : 'Scan test ID offline');
+    await tap(closedAlpha ? 'Scan HNU ID offline' : 'Scan Student ID offline');
     await tester.tap(find.text('Use synthetic QR'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
@@ -551,7 +551,9 @@ void main() {
       await tap('Open Uploads');
       await tap('Start offline scanning');
       await tap('Entrance');
-      await tap(closedAlpha ? 'Scan HNU ID offline' : 'Scan test ID offline');
+      await tap(
+        closedAlpha ? 'Scan HNU ID offline' : 'Scan Student ID offline',
+      );
       await tester.tap(find.text('Use synthetic QR'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
@@ -570,7 +572,9 @@ void main() {
 
       // Open confirmation again and verify AppLifecycleState.inactive hides
       // frozen student PII immediately while keeping offline mode active.
-      await tap(closedAlpha ? 'Scan HNU ID offline' : 'Scan test ID offline');
+      await tap(
+        closedAlpha ? 'Scan HNU ID offline' : 'Scan Student ID offline',
+      );
       await tester.tap(find.text('Use synthetic QR'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));

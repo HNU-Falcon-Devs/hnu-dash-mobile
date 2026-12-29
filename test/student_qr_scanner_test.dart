@@ -159,11 +159,7 @@ void main() {
     await tester.tap(find.text('Simulate permission denial'));
     await tester.pumpAndSettle();
     expect(
-      find.text(
-        closedAlpha
-            ? 'HNU DASH needs camera access to scan student HNU IDs.'
-            : 'HNU DASH needs camera access to scan approved test QR codes.',
-      ),
+      find.text('HNU DASH needs camera access to scan student HNU IDs.'),
       findsOneWidget,
     );
 
