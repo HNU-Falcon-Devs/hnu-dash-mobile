@@ -114,9 +114,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.text(
-        closedAlpha
-            ? 'This QR code is not a valid Student ID Number.'
-            : 'Development scanning accepts synthetic test IDs only.',
+        closedAlpha ? 'This QR code is not a valid Student ID Number.' : 'This build accepts approved QA QR codes only. General student IDs are not enabled yet.',
       ),
       findsOneWidget,
     );
@@ -159,7 +157,11 @@ void main() {
     await tester.tap(find.text('Simulate permission denial'));
     await tester.pumpAndSettle();
     expect(
-      find.text('HNU DASH needs camera access to scan student HNU IDs.'),
+      find.text(
+        closedAlpha
+            ? 'HNU DASH needs camera access to scan student HNU IDs during this closed alpha.'
+            : 'HNU DASH needs camera access to scan approved QA QR codes. General student ID scanning is not enabled in this build.',
+      ),
       findsOneWidget,
     );
 

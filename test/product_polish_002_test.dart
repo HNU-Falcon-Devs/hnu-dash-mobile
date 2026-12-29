@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hnu_dash_mobile/dash_theme.dart';
+import 'package:hnu_dash_mobile/development_scan_policy.dart';
 import 'package:hnu_dash_mobile/main.dart';
 import 'package:hnu_dash_mobile/organization_reads.dart';
 import 'package:hnu_dash_mobile/staff_workspace.dart';
@@ -171,15 +172,31 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Scan Student ID'), findsOneWidget);
+        expect(
+          find.text(closedAlpha ? 'Scan HNU ID' : 'QA QR Scanner'),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            closedAlpha
+                ? 'Point camera at a student HNU ID QR code · Closed-alpha scanning'
+                : 'Point camera at an approved QA QR code · Restricted QA scanning only',
+          ),
+          findsOneWidget,
+        );
         expect(find.textContaining('synthetic'), findsNothing);
         expect(find.textContaining('Development build'), findsNothing);
+        expect(find.textContaining('DEVELOPMENT ONLY'), findsNothing);
 
         await tester.tap(find.text('Trigger permission'));
         await tester.pumpAndSettle();
         expect(find.byType(DashAlphaStrip), findsNothing);
         expect(
-          find.text('HNU DASH needs camera access to scan student HNU IDs.'),
+          find.text(
+            closedAlpha
+                ? 'HNU DASH needs camera access to scan student HNU IDs during this closed alpha.'
+                : 'HNU DASH needs camera access to scan approved QA QR codes. General student ID scanning is not enabled in this build.',
+          ),
           findsOneWidget,
         );
       },
