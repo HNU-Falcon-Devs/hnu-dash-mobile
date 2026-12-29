@@ -111,31 +111,33 @@ class _DashSignInViewState extends State<DashSignInView>
           child: LayoutBuilder(
             builder: (context, constraints) {
               final compactHeight = constraints.maxHeight < 560;
-              final topSpacer = compactHeight
-                  ? DashSpace.lg
-                  : (constraints.maxHeight * 0.18).clamp(36.0, 150.0);
               final panDistance = compactHeight ? 28.0 : 64.0;
+              final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
 
               return SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: DashSpace.xxl,
-                  vertical: DashSpace.xl,
+                padding: EdgeInsets.fromLTRB(
+                  DashSpace.xxl,
+                  DashSpace.xl,
+                  DashSpace.xxl,
+                  DashSpace.xl + bottomInset,
                 ),
                 child: Center(
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
                       maxWidth: 400,
-                      minHeight: (constraints.maxHeight - (DashSpace.xl * 2))
-                          .clamp(0.0, double.infinity),
+                      minHeight:
+                          (constraints.maxHeight -
+                                  (DashSpace.xl * 2) -
+                                  bottomInset)
+                              .clamp(0.0, double.infinity),
                     ),
                     child: AnimatedBuilder(
                       animation: _controller,
                       builder: (context, _) {
                         return Column(
-                          mainAxisAlignment: MainAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            SizedBox(height: topSpacer),
                             Center(
                               child: Transform.translate(
                                 offset: Offset(
@@ -149,14 +151,6 @@ class _DashSignInViewState extends State<DashSignInView>
                               ),
                             ),
                             const SizedBox(height: DashSpace.lg),
-                            Text(
-                              'HNU DASH',
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.headlineMedium?.copyWith(
-                                color: scheme.primary,
-                              ),
-                            ),
-                            const SizedBox(height: DashSpace.xs + 2),
                             Text(
                               'Use your verified @hnu.edu.ph Google Workspace account.',
                               textAlign: TextAlign.center,

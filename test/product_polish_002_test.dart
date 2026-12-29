@@ -44,7 +44,7 @@ void main() {
     );
 
     testWidgets(
-      'DashSignInView shows HNU DASH identity and @hnu.edu.ph guidance cleanly on 360dp phone',
+      'DashSignInView shows official logo and @hnu.edu.ph guidance without duplicate HNU DASH title on 360dp phone',
       (tester) async {
         tester.view.physicalSize = const Size(360, 640);
         tester.view.devicePixelRatio = 1.0;
@@ -66,12 +66,64 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byType(DashSplashMark), findsOneWidget);
-        expect(find.text('HNU DASH'), findsOneWidget);
+        expect(find.text('HNU DASH'), findsNothing);
         expect(find.textContaining('@hnu.edu.ph'), findsOneWidget);
         expect(find.text('Continue with Google'), findsOneWidget);
         expect(find.byType(DashAlphaStrip), findsNothing);
         expect(find.textContaining('DEVELOPMENT'), findsNothing);
         expect(find.textContaining('Synthetic'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'DashSignInView centers login content vertically on 390x844 and stays scrollable on compact keyboard height',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.light),
+            home: DashSignInView(
+              busy: false,
+              onSignIn: () {},
+              animateEntrance: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final logoTop = tester.getTopLeft(find.byType(DashSplashMark)).dy;
+        final buttonBottom = tester
+            .getBottomLeft(find.byKey(const Key('google-sign-in-button')))
+            .dy;
+        final groupMidpoint = (logoTop + buttonBottom) / 2;
+        expect(groupMidpoint, closeTo(844 / 2, 12));
+        expect(tester.takeException(), isNull);
+
+        // Compact / keyboard-constrained height with error notice remains scrollable without overflow.
+        tester.view.physicalSize = const Size(390, 360);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: dashTheme(Brightness.light),
+            home: DashSignInView(
+              busy: false,
+              onSignIn: () {},
+              error: 'Sign-in was cancelled. Try again.',
+              animateEntrance: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(DashSplashMark), findsOneWidget);
+        expect(find.byKey(const Key('google-sign-in-button')), findsOneWidget);
+        expect(find.byKey(const Key('workspace-error')), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );
