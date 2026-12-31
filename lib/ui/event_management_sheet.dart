@@ -569,12 +569,16 @@ class DashEventManagementScreen extends StatefulWidget {
     required this.loadCandidates,
     required this.onAssignStaff,
     required this.onRevokeAssignment,
+    this.staffNames = const {},
+    this.loadStaffNames,
   });
 
   final String eventId;
   final String organizationId;
   final String organizationName;
   final List<OrgPopulationPair> population;
+  final Map<String, String> staffNames;
+  final Future<Map<String, String>> Function()? loadStaffNames;
   final Future<ManagedEventDetail> Function() loadEvent;
   final Future<void> Function({
     required String title,
@@ -621,13 +625,22 @@ class DashEventManagementScreen extends StatefulWidget {
 class _DashEventManagementScreenState extends State<DashEventManagementScreen> {
   ManagedEventDetail? _detail;
   List<EventStaffAssignment> _assignments = const [];
+  final Map<String, String> _staffNames = {};
   bool _loading = true;
   bool _actionBusy = false;
   String? _error;
 
+  void _mergeStaffNames(Map<String, String> incoming) {
+    incoming.forEach((userId, name) {
+      final trimmed = name.trim();
+      if (trimmed.isNotEmpty) _staffNames[userId] = trimmed;
+    });
+  }
+
   @override
   void initState() {
     super.initState();
+    _mergeStaffNames(widget.staffNames);
     _reload();
   }
 
@@ -637,14 +650,27 @@ class _DashEventManagementScreenState extends State<DashEventManagementScreen> {
       _error = null;
     });
     try {
+      final nameLoader = widget.loadStaffNames;
       final results = await Future.wait([
         widget.loadEvent(),
         widget.loadAssignments(),
+        if (nameLoader != null)
+          () async {
+            try {
+              return await nameLoader();
+            } catch (_) {
+              // Keep existing labels and distinct fallbacks if name lookup fails.
+              return const <String, String>{};
+            }
+          }(),
       ]);
       if (!mounted) return;
       setState(() {
         _detail = results[0] as ManagedEventDetail;
         _assignments = results[1] as List<EventStaffAssignment>;
+        if (nameLoader != null) {
+          _mergeStaffNames(results[2] as Map<String, String>);
+        }
         _loading = false;
       });
     } catch (_) {
@@ -961,6 +987,14 @@ class _DashEventManagementScreenState extends State<DashEventManagementScreen> {
       return;
     }
     if (!mounted) return;
+    _mergeStaffNames({
+      for (final candidate in candidates)
+        if (candidate.fullName != null) candidate.userId: candidate.fullName!,
+    });
+    final candidateLabels = resolveDistinctStaffLabels(
+      candidates.map((c) => c.userId),
+      _staffNames,
+    );
     setState(() => _actionBusy = false);
 
     final selected = await showModalBottomSheet<EventStaffCandidate>(
@@ -998,10 +1032,13 @@ class _DashEventManagementScreenState extends State<DashEventManagementScreen> {
                   itemCount: candidates.length,
                   itemBuilder: (_, index) {
                     final candidate = candidates[index];
+                    final label =
+                        candidateLabels[candidate.userId] ??
+                        candidate.displayName;
                     return ListTile(
                       key: Key('assign-candidate-${candidate.userId}'),
                       leading: const Icon(Icons.person_outline_rounded),
-                      title: Text(candidate.displayName),
+                      title: Text(label),
                       trailing: FilledButton.tonal(
                         style: dashTonalButtonStyle(
                           Theme.of(sheetContext).colorScheme,
@@ -1018,10 +1055,12 @@ class _DashEventManagementScreenState extends State<DashEventManagementScreen> {
       ),
     );
     if (selected == null || !mounted) return;
+    final selectedLabel =
+        candidateLabels[selected.userId] ?? selected.displayName;
     setState(() => _actionBusy = true);
     try {
       await widget.onAssignStaff(selected.userId);
-      _showSnack('Assigned ${selected.displayName} to this event.');
+      _showSnack('Assigned $selectedLabel to this event.');
       await _reload();
     } catch (_) {
       _showSnack('Could not assign Staff member. Refresh and try again.');
@@ -1030,14 +1069,18 @@ class _DashEventManagementScreenState extends State<DashEventManagementScreen> {
     }
   }
 
-  Future<void> _revokeAssignment(EventStaffAssignment assignment) async {
+  Future<void> _revokeAssignment(
+    EventStaffAssignment assignment,
+    String staffLabel,
+  ) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Revoke event scanning access?'),
-        content: const Text(
-          'This removes the Staff member\'s active assignment for this event. '
-          'Any already submitted or pending offline evidence stays preserved.',
+        content: Text(
+          'Revoking $staffLabel removes their active scanning assignment for '
+          'this event. Any already submitted or pending offline evidence stays '
+          'preserved.',
         ),
         actions: [
           TextButton(
@@ -1056,7 +1099,7 @@ class _DashEventManagementScreenState extends State<DashEventManagementScreen> {
     setState(() => _actionBusy = true);
     try {
       await widget.onRevokeAssignment(assignment.assignmentId);
-      _showSnack('Event assignment revoked.');
+      _showSnack('Revoked $staffLabel from this event.');
       await _reload();
     } catch (_) {
       _showSnack('Could not revoke assignment. Refresh and try again.');
@@ -1254,6 +1297,10 @@ class _DashEventManagementScreenState extends State<DashEventManagementScreen> {
     final canAssign = detail.capabilities.canAssign;
     final active = _assignments.where((a) => a.isActive).toList();
     final revoked = _assignments.where((a) => !a.isActive).toList();
+    final staffLabels = resolveDistinctStaffLabels(
+      _assignments.map((a) => a.staffUserId),
+      _staffNames,
+    );
     return ListView(
       padding: const EdgeInsets.all(DashSpace.lg),
       children: [
@@ -1283,29 +1330,38 @@ class _DashEventManagementScreenState extends State<DashEventManagementScreen> {
           )
         else
           for (final a in active)
-            Card(
-              margin: const EdgeInsets.only(bottom: DashSpace.sm),
-              child: ListTile(
-                leading: Icon(
-                  a.isPrepared
-                      ? Icons.offline_pin_rounded
-                      : Icons.person_outline_rounded,
-                ),
-                title: Text(
-                  'Staff · ${a.staffUserId.substring(0, 8)}',
-                  style: Theme.of(context).textTheme.bodyLarge,
-                ),
-                subtitle: Text(
-                  a.isPrepared
-                      ? 'Prepared · ${a.uploadedCount ?? 0} uploaded'
-                      : 'Not prepared yet',
-                ),
-                trailing: TextButton(
-                  key: Key('revoke-assignment-${a.assignmentId}'),
-                  onPressed: _actionBusy ? null : () => _revokeAssignment(a),
-                  child: const Text('Revoke'),
-                ),
-              ),
+            Builder(
+              builder: (context) {
+                final staffLabel =
+                    staffLabels[a.staffUserId] ??
+                    formatStaffDisplayName(a.staffUserId);
+                return Card(
+                  margin: const EdgeInsets.only(bottom: DashSpace.sm),
+                  child: ListTile(
+                    leading: Icon(
+                      a.isPrepared
+                          ? Icons.offline_pin_rounded
+                          : Icons.person_outline_rounded,
+                    ),
+                    title: Text(
+                      staffLabel,
+                      style: Theme.of(context).textTheme.bodyLarge,
+                    ),
+                    subtitle: Text(
+                      a.isPrepared
+                          ? 'Prepared · ${a.uploadedCount ?? 0} uploaded'
+                          : 'Not prepared yet',
+                    ),
+                    trailing: TextButton(
+                      key: Key('revoke-assignment-${a.assignmentId}'),
+                      onPressed: _actionBusy
+                          ? null
+                          : () => _revokeAssignment(a, staffLabel),
+                      child: const Text('Revoke'),
+                    ),
+                  ),
+                );
+              },
             ),
         if (revoked.isNotEmpty) ...[
           const SizedBox(height: DashSpace.md),
@@ -1319,7 +1375,10 @@ class _DashEventManagementScreenState extends State<DashEventManagementScreen> {
               margin: const EdgeInsets.only(bottom: DashSpace.sm),
               child: ListTile(
                 leading: const Icon(Icons.person_off_outlined),
-                title: Text('Staff · ${a.staffUserId.substring(0, 8)}'),
+                title: Text(
+                  staffLabels[a.staffUserId] ??
+                      formatStaffDisplayName(a.staffUserId),
+                ),
                 subtitle: Text('Revoked · ${a.uploadedCount ?? 0} uploaded'),
               ),
             ),

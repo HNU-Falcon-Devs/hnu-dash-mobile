@@ -66,6 +66,67 @@ int _parseNonNegativeInt(Object? raw, {required String field}) {
   throw FormatException('Invalid $field.');
 }
 
+/// Collision-resistant short identifier for fallback Staff labels and
+/// disambiguating distinct Staff members who share the same full name.
+String shortDistinctStaffId(String userId) {
+  final trimmed = userId.trim();
+  if (trimmed.length <= 16) return trimmed;
+  return '${trimmed.substring(0, 8)}…${trimmed.substring(trimmed.length - 8)}';
+}
+
+/// Returns the trimmed [fullName] when available, or a collision-resistant
+/// fallback label incorporating both prefix and suffix of [userId].
+String formatStaffDisplayName(String userId, {String? fullName}) {
+  final trimmed = fullName?.trim();
+  if (trimmed != null && trimmed.isNotEmpty) return trimmed;
+  return 'Staff · ${shortDistinctStaffId(userId)}';
+}
+
+/// Resolves display labels for [userIds] so distinct Staff members remain
+/// distinguishable even when names are missing or duplicated.
+Map<String, String> resolveDistinctStaffLabels(
+  Iterable<String> userIds,
+  Map<String, String> namesByUserId,
+) {
+  final uniqueIds = userIds.toSet();
+  final baseById = <String, String>{};
+  final hasNameById = <String, bool>{};
+  final baseCounts = <String, int>{};
+
+  for (final id in uniqueIds) {
+    final trimmedName = namesByUserId[id]?.trim();
+    final hasName = trimmedName != null && trimmedName.isNotEmpty;
+    final base = hasName ? trimmedName : formatStaffDisplayName(id);
+    baseById[id] = base;
+    hasNameById[id] = hasName;
+    final key = base.toLowerCase();
+    baseCounts[key] = (baseCounts[key] ?? 0) + 1;
+  }
+
+  final candidateById = <String, String>{};
+  final candidateCounts = <String, int>{};
+  for (final id in uniqueIds) {
+    final base = baseById[id]!;
+    final candidate = (baseCounts[base.toLowerCase()] ?? 0) <= 1
+        ? base
+        : hasNameById[id]!
+        ? '$base (${shortDistinctStaffId(id)})'
+        : 'Staff · ${id.trim()}';
+    candidateById[id] = candidate;
+    final key = candidate.toLowerCase();
+    candidateCounts[key] = (candidateCounts[key] ?? 0) + 1;
+  }
+
+  return {
+    for (final id in uniqueIds)
+      id: (candidateCounts[candidateById[id]!.toLowerCase()] ?? 0) <= 1
+          ? candidateById[id]!
+          : hasNameById[id]!
+          ? '${baseById[id]!} (${id.trim()})'
+          : 'Staff · ${id.trim()}',
+  };
+}
+
 /// Active/inactive membership entry read from `public.organization_memberships`
 /// and optionally enriched with display name from `list_staff_candidates_v1`.
 class ManagedStaffMember {
@@ -85,12 +146,7 @@ class ManagedStaffMember {
 
   bool get isHead => role == 'leader';
 
-  String get displayName {
-    final trimmed = fullName?.trim();
-    if (trimmed != null && trimmed.isNotEmpty) return trimmed;
-    final prefix = userId.length >= 8 ? userId.substring(0, 8) : userId;
-    return 'Staff · $prefix';
-  }
+  String get displayName => formatStaffDisplayName(userId, fullName: fullName);
 
   factory ManagedStaffMember.parse(
     Object? raw, {
@@ -708,12 +764,7 @@ class EventStaffCandidate {
   final String userId;
   final String? fullName;
 
-  String get displayName {
-    final trimmed = fullName?.trim();
-    if (trimmed != null && trimmed.isNotEmpty) return trimmed;
-    final prefix = userId.length >= 8 ? userId.substring(0, 8) : userId;
-    return 'Staff · $prefix';
-  }
+  String get displayName => formatStaffDisplayName(userId, fullName: fullName);
 
   factory EventStaffCandidate.parse(Object? raw) {
     if (raw is! Map ||

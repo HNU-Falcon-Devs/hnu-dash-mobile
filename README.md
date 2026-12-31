@@ -76,6 +76,10 @@ Session fencing (`fence_sessions_after_recovery_v1()` / `42501`) and onboarding 
 - **Institutional email promotion (P5-02):** Immediately after `sync_hnu_identity_link()` returns `status == "linked"`, Mobile calls `POST <DASH_AUTH_API_URL>/api/auth/promote-hnu-email` (HTTPS enforced except loopback) with a pinned authenticated bearer token and refreshes the Supabase session. If promotion fails or is pending, users remain on `DashOnboardingView` with **Retry email sync** rather than silently continuing on `@id.hnudash.invalid`.
 - **Head officer-management parity (P5-03):** For online organization Heads only (`lib/head_management.dart`, `lib/ui/event_management_sheet.dart`), Mobile adds read-only academic population chips, active Staff revocation with warning confirmation (`update_head_staff`), A2 draft event creation (`create_event_obligations_v2` with stable UUIDv4 `requestId` retained across retries), and a three-tab `DashEventManagementScreen` (edit details, checkpoints with obligation rules, preview/freeze roster, open event with zero-prepared acknowledgement, and event Staff assign/revoke). Platform Admin-exclusive workflows remain Web-only, and ordinary Staff see no management controls.
 
+### Phase 5 Mobile R2 reconciliation
+
+- **Recognizable assigned Staff identity (P5-R1-01):** `DashEventManagementScreen` and `DashOrganizationWorkspace` now display recognizable Staff names (and collision-resistant disambiguated labels when names are missing or duplicated) in event Staff assignment rows, revocation confirmations, and snackbars, reusing existing authorized Head identity lookups (`list_staff_candidates_v1(p_purpose: 'settlement')`, `list_staff_candidates_v1(p_purpose: 'event')`, `list_staff_appointment_candidates_v1`, and the signed-in officer's own account identity) with no new Backend RPCs.
+
 The exact 5-key `my_account_identity()` contract, SQLCipher v5 schema, `staff_user_id` UUID store keying, blocked-claim non-starvation, and offline evidence guarantees remain unchanged.
 
 The app remains on `supabase_flutter` **2.18.3**. It supplies the v2 `FlutterAuthClientOptions.localStorage` and `pkceAsyncStorage` interfaces using `flutter_secure_storage` 11.x. On Android, the plugin protects values with Android Keystore-backed encryption.
@@ -97,7 +101,7 @@ Android app backups are disabled. This prevents the encrypted attendance databas
 - Blocked (terminal conflict): SQLSTATE `23505` or `22023` marks immutable local evidence as `blocked`, visible to the owning Staff member with its original scan UUID for support/escalation. No retry, deletion, UUID reuse, or replacement capture of the same `(Staff, event, checkpoint, Student ID)` tuple is permitted. **Unrelated** captures can proceed when no pending records remain; blocked evidence stays prioritized in the recent-scan list. This avoids permanently disabling a Staff account without concealing unresolved submissions. Support must investigate the original UUID and Backend history; the app does not automatically repair or reconcile evidence.
 - Authorization failures are not bypassed. Backend RLS and RPC checks remain authoritative; mocked tests do not prove live Backend security.
 
-The Mobile client does not read or cache the frozen student roster, decide eligibility, use device time as proof of an open checkpoint, or mutate event state. It does not save camera images.
+The scanning/capture path and ordinary Staff do not read or cache the general frozen student roster, decide eligibility, use device time as proof of an open checkpoint, or mutate event state. Online organization Heads may manage A2 event configuration and lifecycle transitions exclusively through the authoritative Backend manager RPCs described above. Mobile never saves camera images.
 
 ## M4.3A synthetic offline foundation
 

@@ -629,13 +629,14 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
   Future<void> _confirmRevokeStaff(
     BuildContext context,
     ManagedStaffMember member,
+    String staffLabel,
   ) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Revoke Staff access?'),
         content: Text(
-          'Revoking ${member.displayName} removes their active event scanning '
+          'Revoking $staffLabel removes their active event scanning '
           'assignments in ${widget.organization.name}. Pending offline '
           'evidence already recorded stays preserved.',
         ),
@@ -668,6 +669,13 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
         isHeadOnline &&
         widget.onRevokeStaff != null &&
         activeManagedStaff.isNotEmpty;
+    final managedStaffLabels = resolveDistinctStaffLabels(
+      activeManagedStaff.map((m) => m.userId),
+      {
+        for (final m in activeManagedStaff)
+          if (m.fullName != null) m.userId: m.fullName!,
+      },
+    );
 
     if (widget.peopleLoading && people == null) {
       return ListView(
@@ -788,16 +796,27 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
               child: Column(
                 children: [
                   for (final member in activeManagedStaff)
-                    ListTile(
-                      key: Key('managed-staff-row-${member.userId}'),
-                      leading: const Icon(Icons.person_outline_rounded),
-                      title: Text(member.displayName),
-                      subtitle: Text('Revision ${member.revision}'),
-                      trailing: TextButton(
-                        key: Key('revoke-staff-button-${member.userId}'),
-                        onPressed: () => _confirmRevokeStaff(context, member),
-                        child: const Text('Revoke'),
-                      ),
+                    Builder(
+                      builder: (context) {
+                        final staffLabel =
+                            managedStaffLabels[member.userId] ??
+                            member.displayName;
+                        return ListTile(
+                          key: Key('managed-staff-row-${member.userId}'),
+                          leading: const Icon(Icons.person_outline_rounded),
+                          title: Text(staffLabel),
+                          subtitle: Text('Revision ${member.revision}'),
+                          trailing: TextButton(
+                            key: Key('revoke-staff-button-${member.userId}'),
+                            onPressed: () => _confirmRevokeStaff(
+                              context,
+                              member,
+                              staffLabel,
+                            ),
+                            child: const Text('Revoke'),
+                          ),
+                        );
+                      },
                     ),
                 ],
               ),

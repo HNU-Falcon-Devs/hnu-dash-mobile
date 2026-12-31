@@ -3403,6 +3403,18 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     final generation = _accountEpoch;
     bool current() => _validScanAccount(owner, generation);
     final population = _orgPopulation[organization.organizationId] ?? const [];
+    final ownerName =
+        _dashAccount?.displayName ??
+        _dashAccount?.student?.fullName ??
+        _identity?.studentName;
+    final initialStaffNames = <String, String>{
+      if (ownerName != null && ownerName.trim().isNotEmpty)
+        owner: ownerName.trim(),
+      for (final member
+          in _orgManagedStaff[organization.organizationId] ?? const [])
+        if (member.fullName != null && member.fullName!.trim().isNotEmpty)
+          member.userId: member.fullName!.trim(),
+    };
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => DashEventManagementScreen(
@@ -3410,6 +3422,47 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           organizationId: organization.organizationId,
           organizationName: organization.name,
           population: population,
+          staffNames: initialStaffNames,
+          loadStaffNames: () async {
+            final resolved = <String, String>{
+              if (ownerName != null && ownerName.trim().isNotEmpty)
+                owner: ownerName.trim(),
+            };
+            try {
+              final members = await gateway.listManagedStaff(
+                owner,
+                organization.organizationId,
+                current,
+              );
+              for (final member in members) {
+                if (member.fullName != null &&
+                    member.fullName!.trim().isNotEmpty) {
+                  resolved[member.userId] = member.fullName!.trim();
+                }
+              }
+            } catch (_) {
+              if (!current()) throw StateError('Account context changed.');
+            }
+            final Object appointmentGateway = gateway;
+            if (appointmentGateway is HeadStaffManagementGateway) {
+              try {
+                final page = await appointmentGateway
+                    .listStaffAppointmentCandidates(
+                      owner,
+                      organization.organizationId,
+                      current: current,
+                    );
+                for (final candidate in page.items) {
+                  if (candidate.fullName.trim().isNotEmpty) {
+                    resolved[candidate.userId] = candidate.fullName.trim();
+                  }
+                }
+              } catch (_) {
+                if (!current()) throw StateError('Account context changed.');
+              }
+            }
+            return resolved;
+          },
           loadEvent: () => gateway.getManagedEvent(owner, eventId, current),
           onUpdateDetails:
               ({
