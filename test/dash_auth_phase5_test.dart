@@ -170,6 +170,25 @@ class _Phase5Gateway extends FakeGateway
   }
 
   @override
+  Stream<String> get passwordRecoveryAccounts => const Stream.empty();
+
+  @override
+  Future<void> completePasswordRecovery(
+    String owner,
+    String newPassword,
+    bool Function() current,
+  ) async {}
+
+  @override
+  bool needsEmailPromotion(DashAccountState account) => false;
+
+  @override
+  Future<String> promoteVerifiedHnuEmail(
+    String owner,
+    bool Function() current,
+  ) async => accountState?.verifiedHnuEmail ?? 'elena.rivera@hnu.edu.ph';
+
+  @override
   Future<void> fenceRecoverySessions(
     String owner,
     bool Function() current,

@@ -17,6 +17,8 @@ class DashOnboardingView extends StatefulWidget {
     this.error,
     this.statusMessage,
     this.unresolvedCount = 0,
+    this.emailPromotionPending = false,
+    this.onRetryEmailSync,
     required this.onSavePassword,
     required this.onStartGoogleLink,
     required this.onVerifyGoogleLink,
@@ -29,6 +31,8 @@ class DashOnboardingView extends StatefulWidget {
   final String? error;
   final String? statusMessage;
   final int unresolvedCount;
+  final bool emailPromotionPending;
+  final VoidCallback? onRetryEmailSync;
   final Future<void> Function(String newPassword) onSavePassword;
   final VoidCallback onStartGoogleLink;
   final VoidCallback onVerifyGoogleLink;
@@ -351,6 +355,69 @@ class _DashOnboardingViewState extends State<DashOnboardingView> {
     );
   }
 
+  Widget _buildEmailPromotionCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final email = widget.account.verifiedHnuEmail;
+
+    return Card(
+      key: const Key('onboarding-email-promotion-card'),
+      child: Padding(
+        padding: const EdgeInsets.all(DashSpace.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: const DashStatusPill(
+                status: DashStatus.warning,
+                icon: Icons.sync_problem_rounded,
+                label: 'Email sync pending',
+              ),
+            ),
+            const SizedBox(height: DashSpace.md),
+            Text(
+              'Finish syncing your @hnu.edu.ph email',
+              style: theme.textTheme.headlineSmall,
+            ),
+            const SizedBox(height: DashSpace.xs),
+            Text(
+              email != null
+                  ? 'Your Google account ($email) is linked, but DASH could not '
+                        'finish updating your sign-in email yet. Retry below '
+                        'before continuing.'
+                  : 'Your @hnu.edu.ph Google account is linked, but DASH could '
+                        'not finish updating your sign-in email yet. Retry '
+                        'below before continuing.',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: DashSpace.lg),
+            FilledButton.icon(
+              key: const Key('onboarding-retry-email-sync-button'),
+              onPressed: widget.busy
+                  ? null
+                  : (widget.onRetryEmailSync ?? widget.onVerifyGoogleLink),
+              style: FilledButton.styleFrom(minimumSize: const Size(48, 52)),
+              icon: widget.busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.sync_rounded, size: 20),
+              label: Text(widget.busy ? 'Syncing email…' : 'Retry email sync'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildStatusCard(BuildContext context) {
     final account = widget.account;
     if (account.onboardingStep == 'inactive_student') {
@@ -405,7 +472,9 @@ class _DashOnboardingViewState extends State<DashOnboardingView> {
     final step = widget.account.onboardingStep;
 
     final Widget primarySection;
-    if (step == 'change_password') {
+    if (widget.emailPromotionPending) {
+      primarySection = _buildEmailPromotionCard(context);
+    } else if (step == 'change_password') {
       primarySection = _buildPasswordStep(context);
     } else if (step == 'link_hnu_google') {
       primarySection = _buildGoogleLinkStep(context);

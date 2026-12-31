@@ -18,30 +18,55 @@ bool isHnuInstitutionalEmail(String raw) {
   return at > 0 && at == email.lastIndexOf('@');
 }
 
-/// Validates and builds the Student ID login endpoint URI.
+/// Validates and builds a DASH Auth API endpoint URI.
 /// Enforces HTTPS everywhere except explicit loopback (`localhost` / `127.0.0.1`).
-Uri resolveDashAuthApiUri(String baseUrl) {
+Uri resolveDashAuthApiUri(
+  String baseUrl, {
+  String path = '/api/auth/student-login',
+}) {
   final trimmed = baseUrl.trim();
   if (trimmed.isEmpty) {
     throw StateError(
-      'Student ID sign-in is not configured in this build. Use Continue with Google or contact your coordinator.',
+      path == '/api/auth/student-login'
+          ? 'Student ID sign-in is not configured in this build. Use Continue with Google or contact your coordinator.'
+          : 'DASH Auth API endpoint is not configured in this build.',
     );
   }
   final parsed = Uri.tryParse(trimmed);
   if (parsed == null || !parsed.hasScheme || parsed.host.isEmpty) {
-    throw StateError('Student ID sign-in endpoint is misconfigured.');
+    throw StateError('DASH Auth API endpoint is misconfigured.');
   }
   final isHttps = parsed.scheme == 'https';
   final isLoopbackHttp =
       parsed.scheme == 'http' &&
       (parsed.host == 'localhost' || parsed.host == '127.0.0.1');
   if (!isHttps && !isLoopbackHttp) {
-    throw StateError('Student ID sign-in requires a secure HTTPS endpoint.');
+    throw StateError('DASH Auth API requires a secure HTTPS endpoint.');
   }
   final basePath = parsed.path.endsWith('/')
       ? parsed.path.substring(0, parsed.path.length - 1)
       : parsed.path;
-  return parsed.replace(path: '$basePath/api/auth/student-login');
+  final suffix = path.startsWith('/') ? path : '/$path';
+  return parsed.replace(path: '$basePath$suffix');
+}
+
+/// Typed error returned when `POST /api/auth/promote-hnu-email` does not succeed.
+class HnuEmailPromotionException implements Exception {
+  const HnuEmailPromotionException({
+    required this.statusCode,
+    required this.message,
+    this.status,
+    this.code,
+  });
+
+  final int statusCode;
+  final String message;
+  final String? status;
+  final String? code;
+
+  @override
+  String toString() =>
+      'HnuEmailPromotionException($statusCode, ${status ?? code ?? 'error'}): $message';
 }
 
 /// Presentation only. The Backend still authorizes every event operation.
@@ -565,6 +590,8 @@ class StaffAppointmentCandidatePage {
 
 /// Native student authentication & mandatory onboarding contract (R4).
 abstract interface class DashAccountGateway {
+  Stream<String> get passwordRecoveryAccounts;
+
   Future<DashAccountState?> dashAccountState(
     String owner,
     bool Function() current,
@@ -573,6 +600,12 @@ abstract interface class DashAccountGateway {
   Future<void> signInWithStudentId(String studentId, String password);
 
   Future<void> requestPasswordRecovery(String hnuEmail);
+
+  Future<void> completePasswordRecovery(
+    String owner,
+    String newPassword,
+    bool Function() current,
+  );
 
   Future<({bool requiresHnuGoogleLink})> rotateInitialPassword(
     String owner,
@@ -584,6 +617,10 @@ abstract interface class DashAccountGateway {
 
   Future<({String status, bool onboardingComplete, String? hnuEmail})>
   syncHnuIdentityLink(String owner, bool Function() current);
+
+  bool needsEmailPromotion(DashAccountState account);
+
+  Future<String> promoteVerifiedHnuEmail(String owner, bool Function() current);
 
   Future<void> fenceRecoverySessions(String owner, bool Function() current);
 }
@@ -685,6 +722,85 @@ postStudentIdLogin({
     );
   } finally {
     client.close(force: true);
+  }
+}
+
+/// Calls `POST <DASH_AUTH_API_URL>/api/auth/promote-hnu-email` with a pinned
+/// authenticated bearer token to promote the linked verified `@hnu.edu.ph`
+/// email onto `auth.users.email`. Never ships or uses a service-role key.
+Future<({bool promoted, String email, bool onboardingComplete})>
+postPromoteHnuEmail({
+  required String apiBaseUrl,
+  required String accessToken,
+  HttpClient? httpClient,
+}) async {
+  if (accessToken.trim().isEmpty) {
+    throw StateError('Live account session unavailable.');
+  }
+  final endpoint = resolveDashAuthApiUri(
+    apiBaseUrl,
+    path: '/api/auth/promote-hnu-email',
+  );
+  final ownsClient = httpClient == null;
+  final client = httpClient ?? HttpClient();
+  if (ownsClient) {
+    client.connectionTimeout = const Duration(seconds: 10);
+  }
+  try {
+    final request = await client
+        .postUrl(endpoint)
+        .timeout(const Duration(seconds: 15));
+    request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $accessToken');
+    request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+    request.headers.contentType = ContentType.json;
+    final response = await request.close().timeout(const Duration(seconds: 15));
+    final body = await response
+        .transform(utf8.decoder)
+        .join()
+        .timeout(const Duration(seconds: 15));
+    Object? decoded;
+    try {
+      decoded = body.trim().isEmpty ? null : jsonDecode(body);
+    } on FormatException {
+      decoded = null;
+    }
+
+    if (response.statusCode == 200) {
+      if (decoded is! Map || decoded['ok'] != true) {
+        throw const FormatException('Invalid email promotion response.');
+      }
+      final email = decoded['email'];
+      final promoted = decoded['promoted'];
+      final onboardingComplete = decoded['onboarding_complete'];
+      if (email is! String ||
+          !isHnuInstitutionalEmail(email) ||
+          promoted is! bool ||
+          onboardingComplete is! bool) {
+        throw const FormatException('Invalid email promotion response.');
+      }
+      return (
+        promoted: promoted,
+        email: email.trim().toLowerCase(),
+        onboardingComplete: onboardingComplete,
+      );
+    }
+
+    final map = decoded is Map ? decoded : const <Object?, Object?>{};
+    final status = map['status'] is String ? map['status'] as String : null;
+    final code = map['code'] is String ? map['code'] as String : null;
+    final error = map['error'] is String && (map['error'] as String).isNotEmpty
+        ? map['error'] as String
+        : 'Could not finish syncing your @hnu.edu.ph email.';
+    throw HnuEmailPromotionException(
+      statusCode: response.statusCode,
+      status: status,
+      code: code,
+      message: error,
+    );
+  } finally {
+    if (ownsClient) {
+      client.close(force: true);
+    }
   }
 }
 

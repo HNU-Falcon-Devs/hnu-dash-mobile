@@ -8,6 +8,7 @@ import 'dash_theme.dart';
 import 'development_scan_policy.dart';
 import 'entry_v2.dart';
 import 'entry_v2_workspace.dart';
+import 'head_management.dart';
 import 'offline_capture.dart';
 import 'offline_completion.dart';
 import 'offline_v2_gateway.dart';
@@ -20,10 +21,12 @@ import 'student_qr_scanner.dart';
 import 'ui/account_sheet.dart';
 import 'ui/dash_components.dart';
 import 'ui/dash_drawer.dart';
+import 'ui/event_management_sheet.dart';
 import 'ui/events_tab.dart';
 import 'ui/home_view.dart';
 import 'ui/onboarding_view.dart';
 import 'ui/organization_workspace.dart';
+import 'ui/recovery_password_view.dart';
 import 'ui/settings_view.dart';
 import 'ui/sign_in_view.dart';
 import 'ui/staff_appointment_sheet.dart';
@@ -97,6 +100,7 @@ class SupabaseStaffGateway
         AccountIdentityGateway,
         DashAccountGateway,
         HeadStaffManagementGateway,
+        HeadEventManagementGateway,
         OrganizationReadsGateway,
         InvitationGateway {
   @override
@@ -117,6 +121,22 @@ class SupabaseStaffGateway
   @override
   Stream<String?> get authChanges =>
       client.auth.onAuthStateChange.map((event) => event.session?.user.id);
+
+  @override
+  Stream<String> get passwordRecoveryAccounts {
+    try {
+      return client.auth.onAuthStateChange
+          .where(
+            (event) =>
+                event.event == AuthChangeEvent.passwordRecovery &&
+                event.session?.user.id != null,
+          )
+          .map((event) => event.session!.user.id);
+    } on AuthException {
+      // Clients configured with an explicit accessToken do not expose auth streams.
+      return const Stream.empty();
+    }
+  }
 
   @override
   Future<void> signIn() async {
@@ -149,6 +169,75 @@ class SupabaseStaffGateway
       throw const FormatException('Enter a valid @hnu.edu.ph email address.');
     }
     await client.auth.resetPasswordForEmail(email, redirectTo: redirect);
+  }
+
+  @override
+  Future<void> completePasswordRecovery(
+    String owner,
+    String newPassword,
+    bool Function() current,
+  ) async {
+    if (newPassword.length < 12) {
+      throw const FormatException(
+        'Password must be at least 12 characters long.',
+      );
+    }
+    void ensureCurrent() {
+      if (account != owner || !current()) {
+        throw StateError('Account context changed.');
+      }
+    }
+
+    ensureCurrent();
+    await client.auth.updateUser(UserAttributes(password: newPassword));
+    ensureCurrent();
+    final session = await currentStaffSession();
+    ensureCurrent();
+    if (session == null || session.staffUserId != owner) {
+      throw StateError('Live account session unavailable.');
+    }
+    final result = await client
+        .rpc('fence_sessions_after_recovery_v1')
+        .setHeader('Authorization', 'Bearer ${session.accessToken}');
+    ensureCurrent();
+    if (result is! Map || result['fenced'] != true) {
+      throw StateError('Recovery session fencing could not be confirmed.');
+    }
+  }
+
+  @override
+  bool needsEmailPromotion(DashAccountState account) {
+    final verified = account.verifiedHnuEmail?.toLowerCase();
+    if (!account.hnuLinked || verified == null) return false;
+    final sessionEmail = client.auth.currentSession?.user.email?.toLowerCase();
+    return sessionEmail != verified;
+  }
+
+  @override
+  Future<String> promoteVerifiedHnuEmail(
+    String owner,
+    bool Function() current,
+  ) async {
+    void ensureCurrent() {
+      if (account != owner || !current()) {
+        throw StateError('Account context changed.');
+      }
+    }
+
+    ensureCurrent();
+    final session = await currentStaffSession();
+    ensureCurrent();
+    if (session == null || session.staffUserId != owner) {
+      throw StateError('Live account session unavailable.');
+    }
+    final promoted = await postPromoteHnuEmail(
+      apiBaseUrl: dashAuthApiUrl,
+      accessToken: session.accessToken,
+    );
+    ensureCurrent();
+    await client.auth.refreshSession();
+    ensureCurrent();
+    return promoted.email;
   }
 
   @override
@@ -255,6 +344,24 @@ class SupabaseStaffGateway
       }
       return (status: status, onboardingComplete: false, hnuEmail: null);
     }
+    if (status == 'linked') {
+      try {
+        await postPromoteHnuEmail(
+          apiBaseUrl: dashAuthApiUrl,
+          accessToken: session.accessToken,
+        );
+        ensureCurrent();
+        await client.auth.refreshSession();
+        ensureCurrent();
+      } catch (_) {
+        if (!current()) rethrow;
+        return (
+          status: 'email_promotion_failed',
+          onboardingComplete: false,
+          hnuEmail: hnuEmail,
+        );
+      }
+    }
     return (
       status: status,
       onboardingComplete: result['onboarding_complete'] == true,
@@ -331,6 +438,255 @@ class SupabaseStaffGateway
     userId: userId,
     active: active,
     expectedRevision: expectedRevision,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<List<ManagedStaffMember>> listManagedStaff(
+    String owner,
+    String organizationId,
+    bool Function() current,
+  ) => readOrganizationManagedStaff(
+    client: client,
+    owner: owner,
+    organizationId: organizationId,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<List<OrgPopulationPair>> getOrganizationPopulation(
+    String owner,
+    String organizationId,
+    bool Function() current,
+  ) => readOrganizationPopulationV2(
+    client: client,
+    owner: owner,
+    organizationId: organizationId,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<ManagedEventPage> listManagedEvents(
+    String owner,
+    String organizationId, {
+    int limit = 100,
+    int offset = 0,
+    required bool Function() current,
+  }) => readManagedEventsObligationsV2(
+    client: client,
+    owner: owner,
+    organizationId: organizationId,
+    limit: limit,
+    offset: offset,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<ManagedEventDetail> getManagedEvent(
+    String owner,
+    String eventId,
+    bool Function() current,
+  ) => readManagedEventObligationsV2(
+    client: client,
+    owner: owner,
+    eventId: eventId,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<({String eventId, bool replayed})> createManagedEvent({
+    required String owner,
+    required String organizationId,
+    required String requestId,
+    required String title,
+    required DateTime startsAt,
+    required DateTime endsAt,
+    required EventAudience audience,
+    required bool Function() current,
+  }) => executeCreateEventObligationsV2(
+    client: client,
+    owner: owner,
+    organizationId: organizationId,
+    requestId: requestId,
+    title: title,
+    startsAt: startsAt,
+    endsAt: endsAt,
+    audience: audience,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<void> updateDraftManagedEvent({
+    required String owner,
+    required String eventId,
+    required String title,
+    required DateTime startsAt,
+    required DateTime endsAt,
+    required EventAudience audience,
+    required bool Function() current,
+  }) => executeUpdateDraftEventObligationsV2(
+    client: client,
+    owner: owner,
+    eventId: eventId,
+    title: title,
+    startsAt: startsAt,
+    endsAt: endsAt,
+    audience: audience,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<ManagedCheckpoint> saveManagedCheckpoint({
+    required String owner,
+    required String eventId,
+    required String checkpointId,
+    required String mode,
+    required String label,
+    required String direction,
+    required DateTime opensAt,
+    required DateTime closesAt,
+    required int sortOrder,
+    required bool regularRequired,
+    required int regularRateCentavos,
+    required bool officerRequired,
+    required int officerRateCentavos,
+    required bool Function() current,
+  }) => executeSaveCheckpointObligationsV2(
+    client: client,
+    owner: owner,
+    eventId: eventId,
+    checkpointId: checkpointId,
+    mode: mode,
+    label: label,
+    direction: direction,
+    opensAt: opensAt,
+    closesAt: closesAt,
+    sortOrder: sortOrder,
+    regularRequired: regularRequired,
+    regularRateCentavos: regularRateCentavos,
+    officerRequired: officerRequired,
+    officerRateCentavos: officerRateCentavos,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<void> deleteManagedCheckpoint({
+    required String owner,
+    required String eventId,
+    required String checkpointId,
+    required bool Function() current,
+  }) => executeDeleteCheckpointV2(
+    client: client,
+    owner: owner,
+    eventId: eventId,
+    checkpointId: checkpointId,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<ObligationPreview> previewEventObligations(
+    String owner,
+    String eventId,
+    bool Function() current,
+  ) => readPreviewEventObligationsV2(
+    client: client,
+    owner: owner,
+    eventId: eventId,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<({int rosterCount, DateTime frozenAt})> freezeEventObligations({
+    required String owner,
+    required String eventId,
+    required String expectedToken,
+    required bool Function() current,
+  }) => executeFreezeEventObligationsV2(
+    client: client,
+    owner: owner,
+    eventId: eventId,
+    expectedToken: expectedToken,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<({String eventState, DateTime openedAt})> openManagedEvent({
+    required String owner,
+    required String eventId,
+    required bool acknowledgeNoPreparedStaff,
+    required bool Function() current,
+  }) => executeOpenEventV2(
+    client: client,
+    owner: owner,
+    eventId: eventId,
+    acknowledgeNoPreparedStaff: acknowledgeNoPreparedStaff,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<List<EventStaffAssignment>> listEventStaffAssignments(
+    String owner,
+    String eventId,
+    bool Function() current,
+  ) => readEventStaffAssignmentsV2(
+    client: client,
+    owner: owner,
+    eventId: eventId,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<List<EventStaffCandidate>> listEventStaffCandidates(
+    String owner,
+    String organizationId,
+    String eventId,
+    bool Function() current,
+  ) => readEventStaffCandidatesV1(
+    client: client,
+    owner: owner,
+    organizationId: organizationId,
+    eventId: eventId,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<({String assignmentId})> assignEventStaff({
+    required String owner,
+    required String eventId,
+    required String staffUserId,
+    required bool Function() current,
+  }) => executeAssignEventStaffV2(
+    client: client,
+    owner: owner,
+    eventId: eventId,
+    staffUserId: staffUserId,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<void> revokeEventStaff({
+    required String owner,
+    required String assignmentId,
+    required bool Function() current,
+  }) => executeRevokeEventStaff(
+    client: client,
+    owner: owner,
+    assignmentId: assignmentId,
     session: currentStaffSession,
     current: () => account == owner && current(),
   );
@@ -475,7 +831,12 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     with WidgetsBindingObserver {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   StreamSubscription<String?>? _auth;
+  StreamSubscription<String>? _recoveryAuth;
   String? _account;
+  String? _recoveryPendingOwner;
+  bool _recoveryBusy = false;
+  String? _recoveryError;
+  bool _emailPromotionPending = false;
   DashDestination _destination = DashDestination.home;
   String? _activeOrganizationId;
   String? _selectedOrganizationId;
@@ -518,6 +879,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   Map<String, List<OrganizationPerson>> _orgPeople = const {};
   Set<String> _orgPeopleLoading = const {};
   Map<String, OrganizationReadException> _orgPeopleErrors = const {};
+  Map<String, List<OrgPopulationPair>> _orgPopulation = const {};
+  Map<String, List<ManagedStaffMember>> _orgManagedStaff = const {};
+  Set<String> _orgManagedStaffLoading = const {};
+  Map<String, ManagedEventPage> _orgManagedEvents = const {};
 
   // Policy-2 direct Events & Sync snapshot state
   List<V2AssignedEvent> _v2Events = [];
@@ -706,6 +1071,13 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     WidgetsBinding.instance.addObserver(this);
     _account = widget.gateway.account;
     _auth = widget.gateway.authChanges.listen(_onAuth, onError: _onAuthError);
+    final Object gateway = widget.gateway;
+    if (gateway is DashAccountGateway) {
+      _recoveryAuth = gateway.passwordRecoveryAccounts.listen(
+        _onPasswordRecovery,
+        onError: (Object _) {},
+      );
+    }
     _rosterNetwork = rosterConnectivity.listen((connected) {
       final preparation = _offlinePreparation;
       final gateway = widget.scanGateway;
@@ -887,6 +1259,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _lastUpdated = null;
       _identity = null;
       _dashAccount = null;
+      _recoveryPendingOwner = null;
+      _recoveryBusy = false;
+      _recoveryError = null;
+      _emailPromotionPending = false;
       _onboardingBusy = false;
       _onboardingError = null;
       _onboardingStatusMessage = null;
@@ -900,6 +1276,10 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _orgPeople = const {};
       _orgPeopleLoading = const {};
       _orgPeopleErrors = const {};
+      _orgPopulation = const {};
+      _orgManagedStaff = const {};
+      _orgManagedStaffLoading = const {};
+      _orgManagedEvents = const {};
       _events = [];
       _legacyLoadedOnce = false;
       _selected = null;
@@ -1164,7 +1544,62 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     }
   }
 
-  Future<void> _refreshDashAccount() async {
+  void _onPasswordRecovery(String userId) {
+    if (!mounted) return;
+    setState(() {
+      _recoveryPendingOwner = userId;
+      _recoveryBusy = false;
+      _recoveryError = null;
+    });
+  }
+
+  Future<void> _submitRecoveryPassword(String newPassword) async {
+    final owner = _account;
+    final Object gateway = widget.gateway;
+    if (owner == null || gateway is! DashAccountGateway || _recoveryBusy) {
+      return;
+    }
+    final generation = _accountEpoch;
+    bool current() => _validScanAccount(owner, generation);
+    setState(() {
+      _recoveryBusy = true;
+      _recoveryError = null;
+    });
+    try {
+      await gateway.completePasswordRecovery(owner, newPassword, current);
+      if (!current()) return;
+      setState(() {
+        _recoveryPendingOwner = null;
+        _recoveryBusy = false;
+        _recoveryError = null;
+      });
+      await _refreshDashAccount();
+      if (!current()) return;
+      if (_dashAccount?.onboardingStep != 'link_hnu_google') {
+        unawaited(_refreshIdentity());
+        unawaited(_refresh());
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Password updated. Other active sessions were signed out.',
+            ),
+          ),
+        );
+      }
+    } catch (_) {
+      if (!current()) return;
+      setState(() {
+        _recoveryBusy = false;
+        _recoveryError =
+            'Could not update your password. Choose a strong password with at '
+            'least 12 characters and try again.';
+      });
+    }
+  }
+
+  Future<void> _refreshDashAccount({bool allowAutoPromote = true}) async {
     final owner = _account;
     final Object gateway = widget.gateway;
     if (owner == null || gateway is! DashAccountGateway) return;
@@ -1178,8 +1613,41 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     try {
       final state = await gateway.dashAccountState(owner, current);
       if (!current()) return;
+      var promotionPending = false;
+      String? promotionError;
+      if (state != null &&
+          state.hnuLinked &&
+          state.verifiedHnuEmail != null &&
+          gateway.needsEmailPromotion(state)) {
+        if (allowAutoPromote) {
+          try {
+            await gateway.promoteVerifiedHnuEmail(owner, current);
+            if (!current()) return;
+            final refreshed = await gateway.dashAccountState(owner, current);
+            if (!current()) return;
+            setState(() {
+              _dashAccount = refreshed;
+              _emailPromotionPending = false;
+              _onboardingError = null;
+            });
+            return;
+          } catch (_) {
+            if (!current()) return;
+            promotionPending = true;
+            promotionError =
+                'Could not finish syncing your @hnu.edu.ph email. Tap Retry '
+                'email sync to continue.';
+          }
+        } else {
+          promotionPending = true;
+        }
+      }
       setState(() {
         _dashAccount = state;
+        _emailPromotionPending = promotionPending;
+        if (promotionError != null) {
+          _onboardingError = promotionError;
+        }
       });
     } catch (_) {
       // Keep prior state / fail closed to normal error banners without clearing SQLCipher.
@@ -1278,11 +1746,18 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _linkingGooglePendingSync = false;
       String? errorMessage;
       String? statusMessage;
+      var promotionPending = false;
       switch (result.status) {
         case 'linked':
           statusMessage = result.hnuEmail != null
               ? 'Linked ${result.hnuEmail}. Loading your workspace…'
               : 'Google account linked. Loading your workspace…';
+          break;
+        case 'email_promotion_failed':
+          promotionPending = true;
+          errorMessage =
+              'Your @hnu.edu.ph Google account is linked, but DASH could not '
+              'finish syncing your sign-in email. Tap Retry email sync below.';
           break;
         case 'non_hnu_google':
           errorMessage =
@@ -1306,14 +1781,19 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           statusMessage =
               'Could not confirm the link right now. Please try again.';
       }
-      await _refreshDashAccount();
+      await _refreshDashAccount(allowAutoPromote: !promotionPending);
       if (!current()) return;
+      final effectivePending = promotionPending || _emailPromotionPending;
       setState(() {
         _onboardingBusy = false;
-        _onboardingError = errorMessage;
-        _onboardingStatusMessage = statusMessage;
+        _emailPromotionPending = effectivePending;
+        _onboardingError =
+            errorMessage ?? (effectivePending ? _onboardingError : null);
+        _onboardingStatusMessage = effectivePending ? null : statusMessage;
       });
-      if (result.status == 'linked' && result.onboardingComplete) {
+      if (result.status == 'linked' &&
+          result.onboardingComplete &&
+          !effectivePending) {
         unawaited(_refresh());
       }
     } catch (_) {
@@ -1521,10 +2001,87 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     }
   }
 
+  Future<void> _loadHeadManagementReads(String organizationId) async {
+    final owner = _account;
+    final Object gateway = widget.gateway;
+    if (owner == null ||
+        gateway is! HeadEventManagementGateway ||
+        _offlineMode ||
+        _scanBusy) {
+      return;
+    }
+    final isHead = _organizations.any(
+      (org) => org.organizationId == organizationId && org.isHead,
+    );
+    if (!isHead) return;
+    final epoch = _orgReadsEpoch;
+    final generation = _accountEpoch;
+    bool current() =>
+        _foreground &&
+        epoch == _orgReadsEpoch &&
+        _validScanAccount(owner, generation);
+
+    setState(() {
+      _orgManagedStaffLoading = {..._orgManagedStaffLoading, organizationId};
+    });
+
+    await Future.wait([
+      () async {
+        try {
+          final pop = await gateway.getOrganizationPopulation(
+            owner,
+            organizationId,
+            current,
+          );
+          if (!current()) return;
+          setState(() {
+            _orgPopulation = {..._orgPopulation, organizationId: pop};
+          });
+        } catch (_) {}
+      }(),
+      () async {
+        try {
+          final staff = await gateway.listManagedStaff(
+            owner,
+            organizationId,
+            current,
+          );
+          if (!current()) return;
+          setState(() {
+            _orgManagedStaff = {..._orgManagedStaff, organizationId: staff};
+          });
+        } catch (_) {
+        } finally {
+          if (current()) {
+            setState(() {
+              _orgManagedStaffLoading = Set<String>.from(
+                _orgManagedStaffLoading,
+              )..remove(organizationId);
+            });
+          }
+        }
+      }(),
+      () async {
+        try {
+          final events = await gateway.listManagedEvents(
+            owner,
+            organizationId,
+            current: current,
+          );
+          if (!current()) return;
+          setState(() {
+            _orgManagedEvents = {..._orgManagedEvents, organizationId: events};
+          });
+        } catch (_) {}
+      }(),
+    ]);
+  }
+
   Future<void> _loadOrganizationReads(String organizationId) async {
     await Future.wait([
       _loadOrganizationSummaries(organizationId),
       _loadOrganizationPeople(organizationId),
+      _loadHeadManagementReads(organizationId),
     ]);
   }
 
@@ -2737,6 +3294,212 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     );
     if (current()) {
       unawaited(_loadOrganizationPeople(organization.organizationId));
+      unawaited(_loadHeadManagementReads(organization.organizationId));
+    }
+  }
+
+  Future<void> _revokeStaffMember(
+    DashOrgEntry organization,
+    ManagedStaffMember member,
+  ) async {
+    final owner = _account;
+    final Object gateway = widget.gateway;
+    if (owner == null ||
+        gateway is! HeadStaffManagementGateway ||
+        _showOfflineStrip) {
+      return;
+    }
+    final generation = _accountEpoch;
+    bool current() => _validScanAccount(owner, generation);
+    try {
+      final result = await gateway.updateHeadStaff(
+        owner,
+        organization.organizationId,
+        member.userId,
+        false,
+        member.revision,
+        current,
+      );
+      if (!current() || !mounted) return;
+      final message = switch (result.status) {
+        'updated' => '${member.displayName} was revoked from Staff.',
+        'state_conflict' =>
+          'Membership changed before revocation completed. List refreshed.',
+        'rate_limited' =>
+          'Too many membership updates right now. Please wait and try again.',
+        _ => 'Staff revocation status: ${result.status}.',
+      };
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+      unawaited(_loadOrganizationPeople(organization.organizationId));
+      unawaited(_loadHeadManagementReads(organization.organizationId));
+    } catch (_) {
+      if (!current() || !mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not revoke Staff member. Refresh and try again.',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _openCreateEventSheet(DashOrgEntry organization) async {
+    final owner = _account;
+    final Object gateway = widget.gateway;
+    if (owner == null ||
+        gateway is! HeadEventManagementGateway ||
+        _showOfflineStrip) {
+      return;
+    }
+    final generation = _accountEpoch;
+    bool current() => _validScanAccount(owner, generation);
+    final population = _orgPopulation[organization.organizationId] ?? const [];
+    final createdEventId = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => DashCreateEventSheet(
+        organizationName: organization.name,
+        population: population,
+        onCreate:
+            ({
+              required requestId,
+              required title,
+              required startsAt,
+              required endsAt,
+              required audience,
+            }) => gateway.createManagedEvent(
+              owner: owner,
+              organizationId: organization.organizationId,
+              requestId: requestId,
+              title: title,
+              startsAt: startsAt,
+              endsAt: endsAt,
+              audience: audience,
+              current: current,
+            ),
+      ),
+    );
+    if (!current()) return;
+    unawaited(_loadOrganizationReads(organization.organizationId));
+    if (createdEventId != null) {
+      unawaited(_openManageEventScreen(organization, createdEventId));
+    }
+  }
+
+  Future<void> _openManageEventScreen(
+    DashOrgEntry organization,
+    String eventId,
+  ) async {
+    final owner = _account;
+    final Object gateway = widget.gateway;
+    if (owner == null ||
+        gateway is! HeadEventManagementGateway ||
+        _showOfflineStrip) {
+      return;
+    }
+    final generation = _accountEpoch;
+    bool current() => _validScanAccount(owner, generation);
+    final population = _orgPopulation[organization.organizationId] ?? const [];
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => DashEventManagementScreen(
+          eventId: eventId,
+          organizationId: organization.organizationId,
+          organizationName: organization.name,
+          population: population,
+          loadEvent: () => gateway.getManagedEvent(owner, eventId, current),
+          onUpdateDetails:
+              ({
+                required title,
+                required startsAt,
+                required endsAt,
+                required audience,
+              }) => gateway.updateDraftManagedEvent(
+                owner: owner,
+                eventId: eventId,
+                title: title,
+                startsAt: startsAt,
+                endsAt: endsAt,
+                audience: audience,
+                current: current,
+              ),
+          onSaveCheckpoint:
+              ({
+                required checkpointId,
+                required mode,
+                required label,
+                required direction,
+                required opensAt,
+                required closesAt,
+                required sortOrder,
+                required regularRequired,
+                required regularRateCentavos,
+                required officerRequired,
+                required officerRateCentavos,
+              }) => gateway.saveManagedCheckpoint(
+                owner: owner,
+                eventId: eventId,
+                checkpointId: checkpointId,
+                mode: mode,
+                label: label,
+                direction: direction,
+                opensAt: opensAt,
+                closesAt: closesAt,
+                sortOrder: sortOrder,
+                regularRequired: regularRequired,
+                regularRateCentavos: regularRateCentavos,
+                officerRequired: officerRequired,
+                officerRateCentavos: officerRateCentavos,
+                current: current,
+              ),
+          onDeleteCheckpoint: (checkpointId) => gateway.deleteManagedCheckpoint(
+            owner: owner,
+            eventId: eventId,
+            checkpointId: checkpointId,
+            current: current,
+          ),
+          onPreviewObligations: () =>
+              gateway.previewEventObligations(owner, eventId, current),
+          onFreezeObligations: (expectedToken) =>
+              gateway.freezeEventObligations(
+                owner: owner,
+                eventId: eventId,
+                expectedToken: expectedToken,
+                current: current,
+              ),
+          onOpenEvent: (ack) => gateway.openManagedEvent(
+            owner: owner,
+            eventId: eventId,
+            acknowledgeNoPreparedStaff: ack,
+            current: current,
+          ),
+          loadAssignments: () =>
+              gateway.listEventStaffAssignments(owner, eventId, current),
+          loadCandidates: () => gateway.listEventStaffCandidates(
+            owner,
+            organization.organizationId,
+            eventId,
+            current,
+          ),
+          onAssignStaff: (staffUserId) => gateway.assignEventStaff(
+            owner: owner,
+            eventId: eventId,
+            staffUserId: staffUserId,
+            current: current,
+          ),
+          onRevokeAssignment: (assignmentId) => gateway.revokeEventStaff(
+            owner: owner,
+            assignmentId: assignmentId,
+            current: current,
+          ),
+        ),
+      ),
+    );
+    if (current()) {
+      unawaited(_loadOrganizationReads(organization.organizationId));
     }
   }
 
@@ -2773,6 +3536,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     _orgReadsEpoch++;
     _v2DiscoveryEpoch++;
     _auth?.cancel();
+    _recoveryAuth?.cancel();
     _rosterReconnect.cancelQueued();
     _rosterNetwork?.cancel();
     _offlineTimer?.cancel();
@@ -3022,16 +3786,30 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       );
     }
 
+    if (_recoveryPendingOwner != null && _recoveryPendingOwner == _account) {
+      return DashRecoveryPasswordView(
+        busy: _recoveryBusy || _busy,
+        error: _recoveryError,
+        unresolvedCount: _syncBadgeCount,
+        onSubmitPassword: _submitRecoveryPassword,
+        onSignOut: _signOut,
+      );
+    }
+
     final dashAccount = _dashAccount;
     if (widget.gateway is DashAccountGateway &&
         dashAccount != null &&
-        (dashAccount.needsOnboarding || !dashAccount.isOfficer)) {
+        (dashAccount.needsOnboarding ||
+            !dashAccount.isOfficer ||
+            _emailPromotionPending)) {
       return DashOnboardingView(
         account: dashAccount,
         busy: _onboardingBusy || _busy,
         error: _onboardingError,
         statusMessage: _onboardingStatusMessage,
         unresolvedCount: _syncBadgeCount,
+        emailPromotionPending: _emailPromotionPending,
+        onRetryEmailSync: _verifyGoogleLink,
         onSavePassword: _saveOnboardingPassword,
         onStartGoogleLink: _startGoogleLink,
         onVerifyGoogleLink: _verifyGoogleLink,
@@ -3112,6 +3890,29 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
                 widget.gateway is HeadStaffManagementGateway &&
                 !_showOfflineStrip
             ? () => unawaited(_openAppointStaffSheet(activeOrg))
+            : null,
+        organizationPopulation: _orgPopulation[orgId],
+        managedStaff: _orgManagedStaff[orgId],
+        managedStaffLoading: _orgManagedStaffLoading.contains(orgId),
+        onRevokeStaff:
+            activeOrg.isHead &&
+                widget.gateway is HeadStaffManagementGateway &&
+                !_showOfflineStrip
+            ? (member) => _revokeStaffMember(activeOrg, member)
+            : null,
+        managedEvents: _orgManagedEvents[orgId]?.items,
+        creationEnabled: _orgManagedEvents[orgId]?.creationEnabled ?? false,
+        onCreateEvent:
+            activeOrg.isHead &&
+                widget.gateway is HeadEventManagementGateway &&
+                !_showOfflineStrip
+            ? () => unawaited(_openCreateEventSheet(activeOrg))
+            : null,
+        onManageEvent:
+            activeOrg.isHead &&
+                widget.gateway is HeadEventManagementGateway &&
+                !_showOfflineStrip
+            ? (eventId) => unawaited(_openManageEventScreen(activeOrg, eventId))
             : null,
       );
     } else {

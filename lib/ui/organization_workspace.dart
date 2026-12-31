@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../dash_theme.dart';
 import '../entry_v2.dart';
+import '../head_management.dart';
 import '../organization_reads.dart';
 import '../scan_ingestion.dart';
 import '../staff_workspace.dart';
@@ -36,6 +37,14 @@ class DashOrganizationWorkspace extends StatefulWidget {
     required this.onOpenLegacyEvent,
     required this.onOpenUnassignedSummary,
     this.onOpenAppointStaff,
+    this.organizationPopulation,
+    this.managedStaff,
+    this.managedStaffLoading = false,
+    this.onRevokeStaff,
+    this.managedEvents,
+    this.creationEnabled = false,
+    this.onCreateEvent,
+    this.onManageEvent,
   });
 
   final DashOrgEntry organization;
@@ -58,6 +67,14 @@ class DashOrganizationWorkspace extends StatefulWidget {
   final void Function(StaffEvent event) onOpenLegacyEvent;
   final void Function(OrganizationEventSummary summary) onOpenUnassignedSummary;
   final VoidCallback? onOpenAppointStaff;
+  final List<OrgPopulationPair>? organizationPopulation;
+  final List<ManagedStaffMember>? managedStaff;
+  final bool managedStaffLoading;
+  final Future<void> Function(ManagedStaffMember member)? onRevokeStaff;
+  final List<ManagedEventItem>? managedEvents;
+  final bool creationEnabled;
+  final VoidCallback? onCreateEvent;
+  final void Function(String eventId)? onManageEvent;
 
   @override
   State<DashOrganizationWorkspace> createState() =>
@@ -179,6 +196,11 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
       );
     }
 
+    final canManageEvent =
+        widget.organization.isHead &&
+        !widget.offline &&
+        widget.onManageEvent != null;
+
     return DashEventCard(
       title: event.title,
       organization: widget.organization.name,
@@ -192,7 +214,18 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
                 : widget.onOpenV2Event(event)
           : null,
       primaryAction: primaryAction,
-      secondaryAction: secondaryAction,
+      secondaryAction:
+          secondaryAction ??
+          (canManageEvent
+              ? OutlinedButton(
+                  key: Key('manage-event-${event.eventId}'),
+                  onPressed: () => widget.onManageEvent!(event.eventId),
+                  child: const Text('Manage'),
+                )
+              : null),
+      footerNote: secondaryAction != null && canManageEvent
+          ? 'Head controls available from the event menu.'
+          : null,
     );
   }
 
@@ -232,9 +265,25 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
         .where((s) => !s.assigned && !assignedIds.contains(s.eventId))
         .toList();
 
+    final summaryIds = {for (final s in unassignedSummaries) s.eventId};
+    final canHeadManage = org.isHead && !widget.offline;
+    final canManageEvent = canHeadManage && widget.onManageEvent != null;
+    final canCreateEvent =
+        canHeadManage && widget.onCreateEvent != null && widget.creationEnabled;
+    final extraManagedEvents = canManageEvent
+        ? (widget.managedEvents ?? const <ManagedEventItem>[])
+              .where(
+                (e) =>
+                    !assignedIds.contains(e.eventId) &&
+                    !summaryIds.contains(e.eventId),
+              )
+              .toList()
+        : const <ManagedEventItem>[];
+
     final assignedCount =
         orgV2.length + orgLegacy.length + standalonePreps.length;
-    final totalCount = assignedCount + unassignedSummaries.length;
+    final totalCount =
+        assignedCount + unassignedSummaries.length + extraManagedEvents.length;
     final showFilterChips = assignedCount > 0 && unassignedSummaries.isNotEmpty;
     final effectiveFilter = showFilterChips ? _filter : _OrgEventFilter.all;
     final showAssigned =
@@ -270,6 +319,19 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
             minHeight: 120,
             borderRadius: BorderRadius.circular(DashRadius.lg),
           ),
+          if (canCreateEvent) ...[
+            const SizedBox(height: DashSpace.md),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilledButton.tonalIcon(
+                key: const Key('create-event-button'),
+                style: dashTonalButtonStyle(Theme.of(context).colorScheme),
+                onPressed: widget.onCreateEvent,
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('Create event'),
+              ),
+            ),
+          ],
           const SizedBox(height: DashSpace.md),
 
           if (showFilterChips) ...[
@@ -374,7 +436,22 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
             for (final event in orgV2)
               Padding(
                 padding: const EdgeInsets.only(bottom: DashSpace.md),
-                child: _buildV2AssignedCard(context, event, _findPrep(event)),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildV2AssignedCard(context, event, _findPrep(event)),
+                    if (canManageEvent && _findPrep(event) != null)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          key: Key('manage-event-inline-${event.eventId}'),
+                          onPressed: () => widget.onManageEvent!(event.eventId),
+                          icon: const Icon(Icons.tune_rounded, size: 16),
+                          label: const Text('Manage'),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             for (final event in orgLegacy)
               Padding(
@@ -431,6 +508,42 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
                         ? null
                         : () => widget.onOpenUnassignedSummary(summary),
                     child: const Text('View summary'),
+                  ),
+                  secondaryAction: canManageEvent && summary.policyVersion == 2
+                      ? FilledButton.tonal(
+                          key: Key('manage-event-${summary.eventId}'),
+                          style: dashTonalButtonStyle(
+                            Theme.of(context).colorScheme,
+                          ),
+                          onPressed: () =>
+                              widget.onManageEvent!(summary.eventId),
+                          child: const Text('Manage'),
+                        )
+                      : null,
+                ),
+              ),
+          ],
+
+          if (showOrgWide && extraManagedEvents.isNotEmpty) ...[
+            const DashSectionHeader(
+              title: 'Managed events',
+              trailing: 'Head access',
+            ),
+            const SizedBox(height: DashSpace.sm),
+            for (final managed in extraManagedEvents)
+              Padding(
+                padding: const EdgeInsets.only(bottom: DashSpace.md),
+                child: DashEventCard(
+                  title: managed.title,
+                  organization: org.name,
+                  schedule: manilaWindow(managed.startsAt, managed.endsAt),
+                  primaryPill: dashEventStatePill(managed.state),
+                  onTap: () => widget.onManageEvent!(managed.eventId),
+                  primaryAction: FilledButton.tonal(
+                    key: Key('manage-event-${managed.eventId}'),
+                    style: dashTonalButtonStyle(Theme.of(context).colorScheme),
+                    onPressed: () => widget.onManageEvent!(managed.eventId),
+                    child: const Text('Manage'),
                   ),
                 ),
               ),
@@ -513,8 +626,48 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
     );
   }
 
+  Future<void> _confirmRevokeStaff(
+    BuildContext context,
+    ManagedStaffMember member,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Revoke Staff access?'),
+        content: Text(
+          'Revoking ${member.displayName} removes their active event scanning '
+          'assignments in ${widget.organization.name}. Pending offline '
+          'evidence already recorded stays preserved.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('revoke-staff-confirm-button'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Revoke'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && widget.onRevokeStaff != null) {
+      await widget.onRevokeStaff!(member);
+    }
+  }
+
   Widget _buildPeopleTab(BuildContext context) {
     final people = widget.people;
+    final isHeadOnline = widget.organization.isHead && !widget.offline;
+    final population = widget.organizationPopulation;
+    final activeManagedStaff = (widget.managedStaff ?? const [])
+        .where((m) => m.active && !m.isHead)
+        .toList();
+    final canRevokeStaff =
+        isHeadOnline &&
+        widget.onRevokeStaff != null &&
+        activeManagedStaff.isNotEmpty;
 
     if (widget.peopleLoading && people == null) {
       return ListView(
@@ -589,6 +742,28 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
                 ? 'Head access'
                 : 'View only',
           ),
+          if (isHeadOnline && population != null && population.isNotEmpty) ...[
+            const SizedBox(height: DashSpace.md),
+            Text(
+              'Academic population',
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: DashSpace.xs),
+            Wrap(
+              key: const Key('org-population-chips'),
+              spacing: DashSpace.xs + 2,
+              runSpacing: DashSpace.xs,
+              children: [
+                for (final pair in population)
+                  Chip(
+                    label: Text(pair.label),
+                    visualDensity: VisualDensity.compact,
+                  ),
+              ],
+            ),
+          ],
           if (canAppointStaff) ...[
             const SizedBox(height: DashSpace.sm),
             Align(
@@ -599,6 +774,32 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
                 onPressed: widget.onOpenAppointStaff,
                 icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
                 label: const Text('Appoint Staff'),
+              ),
+            ),
+          ],
+          if (canRevokeStaff) ...[
+            const SizedBox(height: DashSpace.md),
+            DashSectionHeader(
+              title: 'Manage active Staff',
+              trailing: '${activeManagedStaff.length}',
+            ),
+            const SizedBox(height: DashSpace.xs),
+            Card(
+              child: Column(
+                children: [
+                  for (final member in activeManagedStaff)
+                    ListTile(
+                      key: Key('managed-staff-row-${member.userId}'),
+                      leading: const Icon(Icons.person_outline_rounded),
+                      title: Text(member.displayName),
+                      subtitle: Text('Revision ${member.revision}'),
+                      trailing: TextButton(
+                        key: Key('revoke-staff-button-${member.userId}'),
+                        onPressed: () => _confirmRevokeStaff(context, member),
+                        child: const Text('Revoke'),
+                      ),
+                    ),
+                ],
               ),
             ),
           ],
