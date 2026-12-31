@@ -22,9 +22,11 @@ import 'ui/dash_components.dart';
 import 'ui/dash_drawer.dart';
 import 'ui/events_tab.dart';
 import 'ui/home_view.dart';
+import 'ui/onboarding_view.dart';
 import 'ui/organization_workspace.dart';
 import 'ui/settings_view.dart';
 import 'ui/sign_in_view.dart';
+import 'ui/staff_appointment_sheet.dart';
 import 'ui/sync_tab.dart';
 import 'ui/unassigned_event_summary_view.dart';
 
@@ -93,6 +95,8 @@ class SupabaseStaffGateway
     implements
         StaffGateway,
         AccountIdentityGateway,
+        DashAccountGateway,
+        HeadStaffManagementGateway,
         OrganizationReadsGateway,
         InvitationGateway {
   @override
@@ -105,6 +109,7 @@ class SupabaseStaffGateway
 
   final SupabaseClient client;
   static const redirect = 'dev.hnudash.mobile://login-callback';
+  static const dashAuthApiUrl = String.fromEnvironment('DASH_AUTH_API_URL');
 
   @override
   String? get account => client.auth.currentSession?.user.id;
@@ -122,6 +127,213 @@ class SupabaseStaffGateway
     );
     if (!launched) throw StateError('Could not open Google sign-in.');
   }
+
+  @override
+  Future<void> signInWithStudentId(String studentId, String password) async {
+    final tokens = await postStudentIdLogin(
+      apiBaseUrl: dashAuthApiUrl,
+      studentId: studentId,
+      password: password,
+    );
+    final auth = await client.auth.setSession(tokens.refreshToken);
+    if (auth.user?.id != tokens.userId) {
+      await client.auth.signOut();
+      throw const AuthException('Sign-in session could not be verified.');
+    }
+  }
+
+  @override
+  Future<void> requestPasswordRecovery(String hnuEmail) async {
+    final email = hnuEmail.trim().toLowerCase();
+    if (!isHnuInstitutionalEmail(email)) {
+      throw const FormatException('Enter a valid @hnu.edu.ph email address.');
+    }
+    await client.auth.resetPasswordForEmail(email, redirectTo: redirect);
+  }
+
+  @override
+  Future<DashAccountState?> dashAccountState(
+    String owner,
+    bool Function() current,
+  ) => readDashAccountState(
+    client: client,
+    owner: owner,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<({bool requiresHnuGoogleLink})> rotateInitialPassword(
+    String owner,
+    String newPassword,
+    bool Function() current,
+  ) async {
+    if (newPassword.length < 12) {
+      throw const FormatException(
+        'Password must be at least 12 characters long.',
+      );
+    }
+    void ensureCurrent() {
+      if (account != owner || !current()) {
+        throw StateError('Account context changed.');
+      }
+    }
+
+    ensureCurrent();
+    await client.auth.updateUser(UserAttributes(password: newPassword));
+    ensureCurrent();
+    final session = await currentStaffSession();
+    ensureCurrent();
+    if (session == null || session.staffUserId != owner) {
+      throw StateError('Live account session unavailable.');
+    }
+    final result = await client
+        .rpc('confirm_password_rotated_v1')
+        .setHeader('Authorization', 'Bearer ${session.accessToken}');
+    ensureCurrent();
+    if (result is! Map || result['rotated'] != true) {
+      throw StateError('Password rotation could not be confirmed.');
+    }
+    return (requiresHnuGoogleLink: result['requires_hnu_google_link'] == true);
+  }
+
+  @override
+  Future<void> startHnuGoogleLink() async {
+    final launched = await client.auth.linkIdentity(
+      OAuthProvider.google,
+      redirectTo: redirect,
+      authScreenLaunchMode: LaunchMode.externalApplication,
+    );
+    if (!launched) {
+      throw StateError('Could not open Google account linking.');
+    }
+  }
+
+  @override
+  Future<({String status, bool onboardingComplete, String? hnuEmail})>
+  syncHnuIdentityLink(String owner, bool Function() current) async {
+    void ensureCurrent() {
+      if (account != owner || !current()) {
+        throw StateError('Account context changed.');
+      }
+    }
+
+    ensureCurrent();
+    final session = await currentStaffSession();
+    ensureCurrent();
+    if (session == null || session.staffUserId != owner) {
+      throw StateError('Live account session unavailable.');
+    }
+    final result = await client
+        .rpc('sync_hnu_identity_link')
+        .setHeader('Authorization', 'Bearer ${session.accessToken}');
+    ensureCurrent();
+    if (result is! Map || result['status'] is! String) {
+      throw const FormatException('Invalid Google link verification response.');
+    }
+    final status = result['status'] as String;
+    final hnuEmail = result['hnu_email'] is String
+        ? (result['hnu_email'] as String).toLowerCase()
+        : null;
+    if (status == 'non_hnu_google' ||
+        status == 'unverified_google_email' ||
+        status == 'conflict') {
+      final badIdentityId = result['google_identity_id'];
+      if (badIdentityId is String && badIdentityId.isNotEmpty) {
+        try {
+          final user = (await client.auth.getUser(session.accessToken)).user;
+          final target = user?.identities?.cast<UserIdentity?>().firstWhere(
+            (item) => item?.id == badIdentityId,
+            orElse: () => null,
+          );
+          if (target != null && account == owner && current()) {
+            await client.auth.unlinkIdentity(target);
+          }
+        } catch (_) {
+          // Best-effort unlink rollback; caller still receives rejection status.
+        }
+      }
+      return (status: status, onboardingComplete: false, hnuEmail: null);
+    }
+    return (
+      status: status,
+      onboardingComplete: result['onboarding_complete'] == true,
+      hnuEmail: hnuEmail,
+    );
+  }
+
+  @override
+  Future<void> fenceRecoverySessions(
+    String owner,
+    bool Function() current,
+  ) async {
+    if (account != owner || !current()) {
+      throw StateError('Account context changed.');
+    }
+    final session = await currentStaffSession();
+    if (account != owner ||
+        !current() ||
+        session == null ||
+        session.staffUserId != owner) {
+      throw StateError('Live account session unavailable.');
+    }
+    await client
+        .rpc('fence_sessions_after_recovery_v1')
+        .setHeader('Authorization', 'Bearer ${session.accessToken}');
+  }
+
+  @override
+  Future<StaffAppointmentCandidatePage> listStaffAppointmentCandidates(
+    String owner,
+    String organizationId, {
+    String? search,
+    int limit = 50,
+    int offset = 0,
+    required bool Function() current,
+  }) => readStaffAppointmentCandidates(
+    client: client,
+    owner: owner,
+    organizationId: organizationId,
+    search: search,
+    limit: limit,
+    offset: offset,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<({String status, bool replayed})> appointHeadStaff(
+    String owner,
+    String organizationId,
+    String verifiedEmail,
+    bool Function() current,
+  ) => executeAppointHeadStaff(
+    client: client,
+    owner: owner,
+    organizationId: organizationId,
+    verifiedEmail: verifiedEmail,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
+  Future<({String status, bool replayed})> updateHeadStaff(
+    String owner,
+    String organizationId,
+    String userId,
+    bool active,
+    int expectedRevision,
+    bool Function() current,
+  ) => executeUpdateHeadStaff(
+    client: client,
+    owner: owner,
+    organizationId: organizationId,
+    userId: userId,
+    active: active,
+    expectedRevision: expectedRevision,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
 
   @override
   Future<void> signOut() => client.auth.signOut();
@@ -286,8 +498,14 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   bool _invitationsPending = true;
   bool _showInvitationRetry = false;
   int _identityEpoch = 0;
+  int _dashAccountEpoch = 0;
   int _orgReadsEpoch = 0;
   AccountIdentity? _identity;
+  DashAccountState? _dashAccount;
+  bool _onboardingBusy = false;
+  String? _onboardingError;
+  String? _onboardingStatusMessage;
+  bool _linkingGooglePendingSync = false;
   bool _identityLoading = false;
   bool _identityUnavailable = false;
   bool _refreshFailedOffline = false;
@@ -538,6 +756,26 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   }
 
   (String, String) _describeSignInError(Object error) {
+    if (error is FormatException && error.message.isNotEmpty) {
+      return ('Check your sign-in details', error.message);
+    }
+    if (error is AuthException && error.message.isNotEmpty) {
+      final msg = error.message.toLowerCase();
+      if (msg.contains('invalid student id') ||
+          msg.contains('invalid login credentials')) {
+        return (
+          'Sign-in failed',
+          'Invalid Student ID or password. Check your credentials and try again.',
+        );
+      }
+      if (msg.contains('too many')) {
+        return ('Too many attempts', error.message);
+      }
+    }
+    if (error is StateError &&
+        error.message.toLowerCase().contains('not configured')) {
+      return ('Student ID sign-in unavailable', error.message);
+    }
     final text = error.toString().toLowerCase();
     if (text.contains('hnu.edu.ph') ||
         text.contains('domain') ||
@@ -547,7 +785,8 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         text.contains('restricted')) {
       return (
         'Use your @hnu.edu.ph account',
-        'HNU DASH only accepts verified @hnu.edu.ph Google accounts.',
+        'Sign in with your Student ID and password, or use Google with your '
+            'linked and verified @hnu.edu.ph account.',
       );
     }
     if (text.contains('cancel') ||
@@ -555,7 +794,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         text.contains('abort')) {
       return (
         'Sign-in did not complete',
-        'Google sign-in was cancelled or interrupted before verification '
+        'Sign-in was cancelled or interrupted before verification '
             'finished. Try again to continue.',
       );
     }
@@ -566,7 +805,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         text.contains('connection')) {
       return (
         'No internet connection',
-        'Connect to the internet to verify your @hnu.edu.ph Google account.',
+        'Connect to the internet to sign in and verify your HNU DASH account.',
       );
     }
     return (
@@ -584,10 +823,17 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       if (widget.gateway.account != _account) {
         _onAuth(widget.gateway.account);
       } else if (_account != null) {
-        if (wasBackgrounded) {
+        if (_dashAccount?.onboardingStep == 'link_hnu_google' &&
+            _linkingGooglePendingSync &&
+            !_onboardingBusy) {
+          unawaited(_verifyGoogleLink());
+        } else if (wasBackgrounded) {
           if (!_offlineMode && !_scanBusy) _refresh();
           if (!_scanBusy) _refreshScanRecords(_account!);
         } else {
+          if (widget.gateway is DashAccountGateway) {
+            unawaited(_refreshDashAccount());
+          }
           unawaited(_refreshIdentity());
         }
       }
@@ -626,6 +872,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     _invitationsPending = true;
     _showInvitationRetry = false;
     _identityEpoch++;
+    _dashAccountEpoch++;
     _orgReadsEpoch++;
     _v2DiscoveryEpoch++;
     _syncEpoch++;
@@ -639,6 +886,11 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       _selectedOrganizationId = null;
       _lastUpdated = null;
       _identity = null;
+      _dashAccount = null;
+      _onboardingBusy = false;
+      _onboardingError = null;
+      _onboardingStatusMessage = null;
+      _linkingGooglePendingSync = false;
       _identityLoading = false;
       _identityUnavailable = false;
       _refreshFailedOffline = false;
@@ -715,6 +967,9 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
       widget.onSessionChanged?.call(false);
       unawaited(widget.scanGateway?.close());
     } else if (!_activationByOwner.containsKey(id)) {
+      if (widget.gateway is DashAccountGateway) {
+        unawaited(_refreshDashAccount());
+      }
       unawaited(_refreshIdentity());
     }
   }
@@ -905,6 +1160,167 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         _preparationStatus = null;
         _offlineCounts = const OfflineQueueCounts(0, 0, 0);
         _offlineTimer?.cancel();
+      });
+    }
+  }
+
+  Future<void> _refreshDashAccount() async {
+    final owner = _account;
+    final Object gateway = widget.gateway;
+    if (owner == null || gateway is! DashAccountGateway) return;
+    final epoch = ++_dashAccountEpoch;
+    final generation = _accountEpoch;
+    bool current() =>
+        _foreground &&
+        epoch == _dashAccountEpoch &&
+        _validScanAccount(owner, generation);
+    if (!current() || _offlineMode || _scanBusy) return;
+    try {
+      final state = await gateway.dashAccountState(owner, current);
+      if (!current()) return;
+      setState(() {
+        _dashAccount = state;
+      });
+    } catch (_) {
+      // Keep prior state / fail closed to normal error banners without clearing SQLCipher.
+    }
+  }
+
+  Future<void> _saveOnboardingPassword(String newPassword) async {
+    final owner = _account;
+    final Object gateway = widget.gateway;
+    if (owner == null || gateway is! DashAccountGateway || _onboardingBusy) {
+      return;
+    }
+    final generation = _accountEpoch;
+    bool current() => _validScanAccount(owner, generation);
+    setState(() {
+      _onboardingBusy = true;
+      _onboardingError = null;
+      _onboardingStatusMessage = null;
+    });
+    try {
+      final result = await gateway.rotateInitialPassword(
+        owner,
+        newPassword,
+        current,
+      );
+      if (!current()) return;
+      await _refreshDashAccount();
+      if (!current()) return;
+      setState(() {
+        _onboardingBusy = false;
+        _onboardingStatusMessage = result.requiresHnuGoogleLink
+            ? 'Password updated. Next, link your verified @hnu.edu.ph Google account.'
+            : 'Password updated.';
+      });
+      if (!result.requiresHnuGoogleLink) {
+        unawaited(_refresh());
+      }
+    } catch (_) {
+      if (!current()) return;
+      setState(() {
+        _onboardingBusy = false;
+        _onboardingError =
+            'Could not save your new password. Use at least 12 characters and '
+            'choose a password different from your initial password.';
+      });
+    }
+  }
+
+  Future<void> _startGoogleLink() async {
+    final owner = _account;
+    final Object gateway = widget.gateway;
+    if (owner == null || gateway is! DashAccountGateway || _onboardingBusy) {
+      return;
+    }
+    setState(() {
+      _onboardingBusy = true;
+      _onboardingError = null;
+      _onboardingStatusMessage = null;
+      _linkingGooglePendingSync = true;
+    });
+    try {
+      await gateway.startHnuGoogleLink();
+      if (mounted && _account == owner) {
+        setState(() {
+          _onboardingBusy = false;
+          _onboardingStatusMessage = 'Complete Google sign-in in your browser, then return here to finish linking.';
+        });
+      }
+    } catch (_) {
+      if (mounted && _account == owner) {
+        setState(() {
+          _onboardingBusy = false;
+          _linkingGooglePendingSync = false;
+          _onboardingError = 'Could not open Google account linking. Check your connection and try again.';
+        });
+      }
+    }
+  }
+
+  Future<void> _verifyGoogleLink() async {
+    final owner = _account;
+    final Object gateway = widget.gateway;
+    if (owner == null || gateway is! DashAccountGateway || _onboardingBusy) {
+      return;
+    }
+    final generation = _accountEpoch;
+    bool current() => _validScanAccount(owner, generation);
+    setState(() {
+      _onboardingBusy = true;
+      _onboardingError = null;
+      _onboardingStatusMessage = null;
+    });
+    try {
+      final result = await gateway.syncHnuIdentityLink(owner, current);
+      if (!current()) return;
+      _linkingGooglePendingSync = false;
+      String? errorMessage;
+      String? statusMessage;
+      switch (result.status) {
+        case 'linked':
+          statusMessage = result.hnuEmail != null
+              ? 'Linked ${result.hnuEmail}. Loading your workspace…'
+              : 'Google account linked. Loading your workspace…';
+          break;
+        case 'non_hnu_google':
+          errorMessage =
+              'Only verified @hnu.edu.ph Google accounts can be linked. The '
+              'selected account was unlinked — please try again with your HNU Google account.';
+          break;
+        case 'unverified_google_email':
+          errorMessage =
+              'That Google email is not verified. Verify it with HNU Google '
+              'Workspace and try linking again.';
+          break;
+        case 'conflict':
+          errorMessage =
+              'That @hnu.edu.ph Google account is already linked to another '
+              'DASH account. Contact your coordinator if this is unexpected.';
+          break;
+        case 'not_linked':
+          statusMessage = 'No linked Google account was detected yet. Tap Link @hnu.edu.ph Google account to continue.';
+          break;
+        default:
+          statusMessage =
+              'Could not confirm the link right now. Please try again.';
+      }
+      await _refreshDashAccount();
+      if (!current()) return;
+      setState(() {
+        _onboardingBusy = false;
+        _onboardingError = errorMessage;
+        _onboardingStatusMessage = statusMessage;
+      });
+      if (result.status == 'linked' && result.onboardingComplete) {
+        unawaited(_refresh());
+      }
+    } catch (_) {
+      if (!current()) return;
+      setState(() {
+        _onboardingBusy = false;
+        _onboardingError = 'Could not verify your linked Google account. Check your connection and try again.';
       });
     }
   }
@@ -1293,6 +1709,20 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
         _showInvitationRetry = _invitationsPending;
       });
       if (!_foreground || _offlineMode || _scanBusy) return;
+    }
+    if (gateway is DashAccountGateway) {
+      await _refreshDashAccount();
+      if (!_validScanAccount(id, _accountEpoch) ||
+          !_foreground ||
+          _offlineMode ||
+          _scanBusy) {
+        return;
+      }
+      final accountState = _dashAccount;
+      if (accountState != null &&
+          (accountState.needsOnboarding || !accountState.isOfficer)) {
+        return;
+      }
     }
     unawaited(_refreshIdentity());
     if (_supportsV2) {
@@ -2236,6 +2666,80 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     }
   }
 
+  Future<void> _signInWithStudentId(String studentId, String password) async {
+    final Object gateway = widget.gateway;
+    if (gateway is! DashAccountGateway) return;
+    setState(() {
+      _busy = true;
+      _errorTitle = null;
+      _error = null;
+    });
+    try {
+      await gateway.signInWithStudentId(studentId, password);
+    } catch (error) {
+      if (mounted) {
+        final (title, message) = _describeSignInError(error);
+        setState(() {
+          _errorTitle = title;
+          _error = message;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _requestPasswordRecovery(String hnuEmail) async {
+    final Object gateway = widget.gateway;
+    if (gateway is! DashAccountGateway) {
+      throw StateError('Password recovery is not configured in this build.');
+    }
+    await gateway.requestPasswordRecovery(hnuEmail);
+  }
+
+  Future<void> _openAppointStaffSheet(DashOrgEntry organization) async {
+    final owner = _account;
+    final Object gateway = widget.gateway;
+    if (owner == null ||
+        gateway is! HeadStaffManagementGateway ||
+        _showOfflineStrip) {
+      return;
+    }
+    final generation = _accountEpoch;
+    bool current() => _validScanAccount(owner, generation);
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => DashStaffAppointmentSheet(
+        organizationName: organization.name,
+        loadCandidates: (search) => gateway.listStaffAppointmentCandidates(
+          owner,
+          organization.organizationId,
+          search: search,
+          current: current,
+        ),
+        onAppointCandidate: (candidate) => gateway.appointHeadStaff(
+          owner,
+          organization.organizationId,
+          candidate.verifiedEmail,
+          current,
+        ),
+        onReactivateCandidate: (candidate) => gateway.updateHeadStaff(
+          owner,
+          organization.organizationId,
+          candidate.userId,
+          true,
+          candidate.inactiveStaffRevision!,
+          current,
+        ),
+      ),
+    );
+    if (current()) {
+      unawaited(_loadOrganizationPeople(organization.organizationId));
+    }
+  }
+
   Future<void> _signOut() async {
     _clearRosterMetadataOnAccountChange();
     _account = null;
@@ -2265,6 +2769,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
     _epoch++;
     _scanEpoch++;
     _identityEpoch++;
+    _dashAccountEpoch++;
     _orgReadsEpoch++;
     _v2DiscoveryEpoch++;
     _auth?.cancel();
@@ -2465,6 +2970,7 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             widget.gateway is AccountIdentityGateway &&
             widget.gateway.account == _account,
         identity: _identity,
+        dashAccount: _dashAccount,
         identityLoading: _identityLoading,
         identityUnavailable: _identityUnavailable,
         organizations: _organizations,
@@ -2501,13 +3007,36 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
   Widget build(BuildContext context) {
     final signedIn = _account != null;
     if (!signedIn) {
+      final supportsDashAuth = widget.gateway is DashAccountGateway;
       return Scaffold(
         body: DashSignInView(
           busy: _busy,
           errorTitle: _errorTitle,
           error: _error,
           onSignIn: _signIn,
+          onSignInWithStudentId: supportsDashAuth ? _signInWithStudentId : null,
+          onRequestPasswordRecovery: supportsDashAuth
+              ? _requestPasswordRecovery
+              : null,
         ),
+      );
+    }
+
+    final dashAccount = _dashAccount;
+    if (widget.gateway is DashAccountGateway &&
+        dashAccount != null &&
+        (dashAccount.needsOnboarding || !dashAccount.isOfficer)) {
+      return DashOnboardingView(
+        account: dashAccount,
+        busy: _onboardingBusy || _busy,
+        error: _onboardingError,
+        statusMessage: _onboardingStatusMessage,
+        unresolvedCount: _syncBadgeCount,
+        onSavePassword: _saveOnboardingPassword,
+        onStartGoogleLink: _startGoogleLink,
+        onVerifyGoogleLink: _verifyGoogleLink,
+        onRefreshStatus: () => unawaited(_refresh()),
+        onSignOut: _signOut,
       );
     }
 
@@ -2578,6 +3107,12 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
             ),
         onOpenLegacyEvent: _open,
         onOpenUnassignedSummary: _openUnassignedSummary,
+        onOpenAppointStaff:
+            activeOrg.isHead &&
+                widget.gateway is HeadStaffManagementGateway &&
+                !_showOfflineStrip
+            ? () => unawaited(_openAppointStaffSheet(activeOrg))
+            : null,
       );
     } else {
       bodyContent = switch (destination) {

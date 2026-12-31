@@ -5,14 +5,15 @@ import '../dash_theme.dart';
 import 'dash_components.dart';
 import 'dash_drawer.dart';
 
-/// Profile-avatar modal Account interface matching the accepted UX2 design
-/// (single verified @hnu.edu.ph session, organizations list, unresolved local
-/// evidence reassurance, Settings shortcut, and Sign out).
+/// Profile-avatar modal Account interface (display name, Student ID, linked
+/// @hnu.edu.ph status, organizations list, unresolved local evidence
+/// reassurance, Settings shortcut, and Sign out).
 class DashAccountDialog extends StatelessWidget {
   const DashAccountDialog({
     super.key,
     required this.supportsIdentity,
     required this.identity,
+    this.dashAccount,
     required this.identityLoading,
     required this.identityUnavailable,
     required this.organizations,
@@ -28,6 +29,7 @@ class DashAccountDialog extends StatelessWidget {
 
   final bool supportsIdentity;
   final AccountIdentity? identity;
+  final DashAccountState? dashAccount;
   final bool identityLoading;
   final bool identityUnavailable;
   final List<DashOrgEntry> organizations;
@@ -44,10 +46,14 @@ class DashAccountDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final initials = dashInitials(
-      identity?.studentName ?? identity?.email,
-      fallback: 'H',
-    );
+    final displayName =
+        dashAccount?.displayName ??
+        dashAccount?.student?.fullName ??
+        identity?.studentName;
+    final studentId =
+        dashAccount?.loginIdentifier ?? dashAccount?.student?.studentId;
+    final email = dashAccount?.verifiedHnuEmail ?? identity?.email;
+    final initials = dashInitials(displayName ?? email, fallback: 'H');
 
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(
@@ -131,7 +137,7 @@ class DashAccountDialog extends StatelessWidget {
                             ),
                           ),
                         )
-                      else if (identity != null)
+                      else if (identity != null || dashAccount != null)
                         DecoratedBox(
                           decoration: BoxDecoration(
                             color: scheme.surfaceContainer,
@@ -173,20 +179,33 @@ class DashAccountDialog extends StatelessWidget {
                                         crossAxisAlignment:
                                             CrossAxisAlignment.start,
                                         children: [
-                                          if (identity!.studentName != null)
+                                          if (displayName != null)
                                             Text(
-                                              identity!.studentName!,
+                                              displayName,
                                               style: theme.textTheme.titleMedium
                                                   ?.copyWith(
                                                     fontWeight: FontWeight.w700,
                                                   ),
                                             ),
-                                          Text(
-                                            identity!.email,
-                                            style: identity!.studentName == null
-                                                ? theme.textTheme.titleSmall
-                                                : theme.textTheme.bodySmall,
-                                          ),
+                                          if (studentId != null)
+                                            Text(
+                                              'Student ID: $studentId',
+                                              style: theme.textTheme.bodySmall
+                                                  ?.copyWith(
+                                                    fontFeatures: const [
+                                                      FontFeature.tabularFigures(),
+                                                    ],
+                                                  ),
+                                            ),
+                                          if (email != null)
+                                            Text(
+                                              email,
+                                              style:
+                                                  displayName == null &&
+                                                      studentId == null
+                                                  ? theme.textTheme.titleSmall
+                                                  : theme.textTheme.bodySmall,
+                                            ),
                                         ],
                                       ),
                                     ),
@@ -197,12 +216,22 @@ class DashAccountDialog extends StatelessWidget {
                                   spacing: DashSpace.sm,
                                   runSpacing: DashSpace.xs,
                                   children: [
-                                    const DashStatusPill(
-                                      status: DashStatus.success,
-                                      icon: Icons.verified_outlined,
-                                      label: 'Verified HNU account',
-                                    ),
-                                    if (identity!.studentName != null)
+                                    if (email != null)
+                                      const DashStatusPill(
+                                        status: DashStatus.success,
+                                        icon: Icons.verified_outlined,
+                                        label: 'Verified @hnu.edu.ph',
+                                      ),
+                                    if (dashAccount?.platformAdmin == true)
+                                      const DashStatusPill(
+                                        status: DashStatus.info,
+                                        useBrand: true,
+                                        icon:
+                                            Icons.admin_panel_settings_outlined,
+                                        label: 'Platform Admin',
+                                      ),
+                                    if (displayName != null ||
+                                        studentId != null)
                                       const DashStatusPill(
                                         status: DashStatus.neutral,
                                         icon:
@@ -217,7 +246,8 @@ class DashAccountDialog extends StatelessWidget {
                                       ),
                                   ],
                                 ),
-                                if (identity!.studentName == null) ...[
+                                if (displayName == null &&
+                                    studentId == null) ...[
                                   const SizedBox(height: DashSpace.sm),
                                   Text(
                                     'Your Student ID isn\'t linked yet. Open '

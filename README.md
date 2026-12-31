@@ -46,14 +46,31 @@ Run:
 
 ```bash
 flutter pub get
-flutter run --dart-define=SUPABASE_URL=https://YOUR-PROJECT.supabase.co --dart-define=SUPABASE_PUBLISHABLE_KEY=YOUR-PUBLISHABLE-KEY
+flutter run \
+  --dart-define=SUPABASE_URL=https://YOUR-PROJECT.supabase.co \
+  --dart-define=SUPABASE_PUBLISHABLE_KEY=YOUR-PUBLISHABLE-KEY \
+  --dart-define=DASH_AUTH_API_URL=https://YOUR-DASH-WEB-ORIGIN
 ```
 
-Use only a Supabase publishable or supported public anon key, **never service-role credentials or Google client secrets**. Build-time defines are embedded into the client and are **not** secret storage. Missing or failed secure configuration disables sign-in and scanning.
+Use only a Supabase publishable or supported public anon key, **never service-role credentials or Google client secrets**. `DASH_AUTH_API_URL` points Student ID + DASH password login to the Web server's `/api/auth/student-login` route (`mode: "token"`); HTTPS is enforced for non-loopback origins. Build-time defines are embedded into the client and are **not** secret storage. Missing or failed secure configuration disables sign-in and scanning.
 
 An authorized operator must configure the Google OAuth provider in Supabase Auth / Google Cloud, permit **dev.hnudash.mobile://login-callback** under Supabase Authentication → URL Configuration → Redirect URLs, and enable the existing verified `@hnu.edu.ph` account policy. No hosted settings are changed by this repository. Existing Android application ID: `dev.hnudash.hnu_dash_mobile`; production identifier still requires approval.
 
 ## Authentication and secure storage
+
+Phase 5 (`DASH-AUTH-IMPLEMENTATION-001`, Backend R4 `7b229dd6d20377fccc1fbedcbc9eb9c09ac69051`) supports **exactly two** officer sign-in methods and preserves Mobile's officers-only boundary:
+
+1. **Student ID + DASH password** via `DASH_AUTH_API_URL` (`/api/auth/student-login` in `mode: "token"`). Mobile never bundles `service_role` or `SUPABASE_SECRET_KEY`.
+2. **Continue with Google** via `dev.hnudash.mobile://login-callback` for eligible, fully onboarded accounts with a verified linked `@hnu.edu.ph` Google identity.
+
+After sign-in, Mobile checks `my_dash_account_v1()` and routes incomplete accounts through the mandatory two-step `DashOnboardingView` before unlocking the officer workspace or QR scanner:
+
+1. **Replace password (`change_password`)** — set a private DASH password (>= 12 characters) and call `confirm_password_rotated_v1()`.
+2. **Link HNU Google (`link_hnu_google`)** — link a verified `@hnu.edu.ph` Google Workspace account and confirm with `sync_hnu_identity_link()`, with best-effort unlink rollback on `non_hnu_google`, `unverified_google_email`, or `conflict`.
+
+Session fencing (`fence_sessions_after_recovery_v1()` / `42501`) and onboarding gates **never delete** owner-scoped SQLCipher v5 local attendance records. Staff invitation pre-gates (`lib/staff_invitations.dart`) check linked verified `@hnu.edu.ph` Google identities rather than assuming pre-link `auth.users.email` equality, and organization Heads can select, appoint, and reactivate Staff from `list_staff_appointment_candidates_v1` inside `DashStaffAppointmentSheet` (no separate organization masterlist).
+
+The exact 5-key `my_account_identity()` contract, SQLCipher v5 schema, `staff_user_id` UUID store keying, blocked-claim non-starvation, and offline evidence guarantees remain unchanged.
 
 The app remains on `supabase_flutter` **2.18.3**. It supplies the v2 `FlutterAuthClientOptions.localStorage` and `pkceAsyncStorage` interfaces using `flutter_secure_storage` 11.x. On Android, the plugin protects values with Android Keystore-backed encryption.
 

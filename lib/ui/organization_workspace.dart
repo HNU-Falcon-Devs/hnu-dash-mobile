@@ -35,6 +35,7 @@ class DashOrganizationWorkspace extends StatefulWidget {
     required this.onOpenV2Preparation,
     required this.onOpenLegacyEvent,
     required this.onOpenUnassignedSummary,
+    this.onOpenAppointStaff,
   });
 
   final DashOrgEntry organization;
@@ -56,6 +57,7 @@ class DashOrganizationWorkspace extends StatefulWidget {
   onOpenV2Preparation;
   final void Function(StaffEvent event) onOpenLegacyEvent;
   final void Function(OrganizationEventSummary summary) onOpenUnassignedSummary;
+  final VoidCallback? onOpenAppointStaff;
 
   @override
   State<DashOrganizationWorkspace> createState() =>
@@ -561,6 +563,10 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
     final list = people ?? const <OrganizationPerson>[];
     final heads = list.where((p) => p.isHead).toList();
     final staff = list.where((p) => !p.isHead).toList();
+    final canAppointStaff =
+        widget.organization.isHead &&
+        widget.onOpenAppointStaff != null &&
+        !widget.offline;
 
     return RefreshIndicator(
       onRefresh: widget.onRefresh,
@@ -577,8 +583,25 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
             title:
                 'Members · ${list.length} '
                 '${list.length == 1 ? 'member' : 'members'}',
-            trailing: widget.offline ? 'Offline' : 'View only',
+            trailing: widget.offline
+                ? 'Offline'
+                : canAppointStaff
+                ? 'Head access'
+                : 'View only',
           ),
+          if (canAppointStaff) ...[
+            const SizedBox(height: DashSpace.sm),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilledButton.tonalIcon(
+                key: const Key('appoint-staff-button'),
+                style: dashTonalButtonStyle(Theme.of(context).colorScheme),
+                onPressed: widget.onOpenAppointStaff,
+                icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
+                label: const Text('Appoint Staff'),
+              ),
+            ),
+          ],
           const SizedBox(height: DashSpace.sm),
           if (list.isEmpty)
             const DashStateCard(
@@ -625,10 +648,15 @@ class _DashOrganizationWorkspaceState extends State<DashOrganizationWorkspace> {
           DashNotice(
             status: DashStatus.neutral,
             icon: Icons.info_outline_rounded,
-            title: 'View-only member list',
-            message:
-                'Shows organization Heads and Staff members. '
-                '${widget.offline ? 'Refresh when you\'re back online to see updates.' : 'Membership changes are managed on HNU DASH Web.'}',
+            title: canAppointStaff
+                ? 'Manage Staff members'
+                : 'View-only member list',
+            message: canAppointStaff
+                ? 'Appoint or reactivate Staff from this organization\'s '
+                      'student population. Event scanning access is assigned '
+                      'separately per event.'
+                : 'Shows organization Heads and Staff members. '
+                      '${widget.offline ? 'Refresh when you\'re back online to see updates.' : 'Membership changes are managed on HNU DASH Web.'}',
           ),
           if (widget.peopleError != null && people != null) ...[
             const SizedBox(height: DashSpace.md),
