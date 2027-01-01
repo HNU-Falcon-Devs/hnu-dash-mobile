@@ -28,30 +28,38 @@ Future<InvitationCheck> checkStaffInvitations(
       if (!active() || session == null || session.user.id != owner) return null;
       final token = session.accessToken;
       final user = (await client.auth.getUser(token)).user;
-      final email = user?.email?.toLowerCase();
       if (!active() ||
           client.auth.currentSession?.accessToken != token ||
           user == null ||
           user.id != owner ||
           user.isAnonymous ||
-          user.emailConfirmedAt == null ||
-          email == null ||
-          !email.endsWith('@hnu.edu.ph') ||
-          email != session.user.email?.toLowerCase() ||
-          (verifiedEmail != null && email != verifiedEmail) ||
-          user.identities?.any((identity) {
-                final data = identity.identityData;
-                final address = data?['email'];
-                return identity.provider == 'google' &&
-                    identity.userId == owner &&
-                    address is String &&
-                    address.toLowerCase() == email &&
-                    data?['email_verified'] == true;
-              }) !=
-              true) {
+          user.emailConfirmedAt == null) {
         return null;
       }
-      verifiedEmail = email;
+      final userEmail = user.email?.toLowerCase();
+      final sessionEmail = session.user.email?.toLowerCase();
+      final linkedHnuEmails = <String>{
+        for (final identity in user.identities ?? const <UserIdentity>[])
+          if (identity.provider == 'google' &&
+              identity.userId == owner &&
+              identity.identityData?['email_verified'] == true &&
+              identity.identityData?['email'] is String &&
+              (identity.identityData!['email'] as String)
+                  .toLowerCase()
+                  .endsWith('@hnu.edu.ph'))
+            (identity.identityData!['email'] as String).toLowerCase(),
+      };
+      // Must have exactly one verified Google @hnu.edu.ph identity bound to owner.
+      if (linkedHnuEmails.length != 1) return null;
+      final googleEmail = linkedHnuEmails.single;
+      // When auth.users.email is already @hnu.edu.ph, keep strict equality checks.
+      if (userEmail != null &&
+          userEmail.endsWith('@hnu.edu.ph') &&
+          (userEmail != googleEmail || userEmail != sessionEmail)) {
+        return null;
+      }
+      if (verifiedEmail != null && googleEmail != verifiedEmail) return null;
+      verifiedEmail = googleEmail;
       return client
           .rpc('activate_staff_invitations', params: {})
           .setHeader('Authorization', 'Bearer $token')

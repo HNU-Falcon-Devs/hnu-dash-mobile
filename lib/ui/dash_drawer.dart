@@ -344,7 +344,7 @@ class DashNavigationDrawer extends StatelessWidget {
                     ? (hasOfflineReadyEvents
                           ? 'You\'re offline · Offline-ready events available'
                           : 'You\'re offline')
-                    : 'Signed in with @hnu.edu.ph',
+                    : 'Signed in to HNU DASH',
                 style: theme.textTheme.bodySmall,
               ),
             ),

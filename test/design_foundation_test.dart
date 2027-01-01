@@ -354,7 +354,11 @@ void main() {
     addTearDown(gateway.changes.close);
     await tester.pumpWidget(HnuDashMobileApp(gateway: gateway));
     final action = find.widgetWithText(FilledButton, 'Continue with Google');
-    await tester.scrollUntilVisible(action, 100);
+    await tester.scrollUntilVisible(
+      action,
+      100,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     expect(action.hitTestable(), findsOneWidget);
     expect(tester.getSize(action).height, greaterThanOrEqualTo(48));

@@ -1,18 +1,23 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../account_identity.dart';
 import '../dash_theme.dart';
 import 'dash_components.dart';
 
-/// Animated minimalist Google-only sign-in screen matching the accepted UX2
-/// design: the seamless DASH mark pans upward from the splash position while
-/// the single Google sign-in button appears in the center, with meaningful
-/// authentication error feedback anchored cleanly beneath it.
+/// Branded two-method sign-in screen supporting:
+/// 1. Student ID + DASH password (+ Forgot password? recovery via @hnu.edu.ph)
+/// 2. Continue with Google (after the student's @hnu.edu.ph account is linked)
+///
+/// Optional callbacks keep existing Google-button widget tests backward
+/// compatible. Public registration and HNU-email+password login are excluded.
 class DashSignInView extends StatefulWidget {
   const DashSignInView({
     super.key,
     required this.busy,
     required this.onSignIn,
+    this.onSignInWithStudentId,
+    this.onRequestPasswordRecovery,
     this.errorTitle,
     this.error,
     this.animateEntrance = true,
@@ -20,6 +25,9 @@ class DashSignInView extends StatefulWidget {
 
   final bool busy;
   final VoidCallback onSignIn;
+  final Future<void> Function(String studentId, String password)?
+  onSignInWithStudentId;
+  final Future<void> Function(String hnuEmail)? onRequestPasswordRecovery;
   final String? errorTitle;
   final String? error;
   final bool animateEntrance;
@@ -30,6 +38,11 @@ class DashSignInView extends StatefulWidget {
 
 class _DashSignInViewState extends State<DashSignInView>
     with SingleTickerProviderStateMixin {
+  final _studentIdController = TextEditingController();
+  final _passwordController = TextEditingController();
+  bool _obscurePassword = true;
+  String? _formError;
+
   late final AnimationController _controller;
   late final Animation<double> _logoSlide;
   late final Animation<double> _logoScale;
@@ -78,8 +91,160 @@ class _DashSignInViewState extends State<DashSignInView>
 
   @override
   void dispose() {
+    _studentIdController.dispose();
+    _passwordController.dispose();
     _controller.dispose();
     super.dispose();
+  }
+
+  Future<void> _submitStudentLogin() async {
+    final studentId = _studentIdController.text.trim();
+    final password = _passwordController.text;
+    if (studentId.isEmpty || password.isEmpty) {
+      setState(() => _formError = 'Enter your Student ID and password.');
+      return;
+    }
+    setState(() => _formError = null);
+    final handler = widget.onSignInWithStudentId;
+    if (handler != null) {
+      await handler(studentId, password);
+    }
+  }
+
+  Future<void> _openRecoveryDialog() async {
+    final emailController = TextEditingController();
+    String? dialogError;
+    String? dialogSuccess;
+    bool sending = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final theme = Theme.of(context);
+          final scheme = theme.colorScheme;
+          return AlertDialog(
+            title: const Text('Reset DASH password'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Enter your verified @hnu.edu.ph institutional email to '
+                    'receive a password recovery link.',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: DashSpace.md),
+                  TextField(
+                    key: const Key('recovery-email-field'),
+                    controller: emailController,
+                    enabled: !sending && dialogSuccess == null,
+                    keyboardType: TextInputType.emailAddress,
+                    autofillHints: const [AutofillHints.email],
+                    autocorrect: false,
+                    decoration: InputDecoration(
+                      labelText: 'Institutional email',
+                      hintText: 'name@hnu.edu.ph',
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(DashRadius.md),
+                      ),
+                    ),
+                  ),
+                  if (dialogError != null) ...[
+                    const SizedBox(height: DashSpace.sm),
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        dialogError!,
+                        key: const Key('recovery-error'),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.error,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (dialogSuccess != null) ...[
+                    const SizedBox(height: DashSpace.md),
+                    Semantics(
+                      liveRegion: true,
+                      child: DashNotice(
+                        status: DashStatus.success,
+                        icon: Icons.mark_email_read_outlined,
+                        title: 'Check your email',
+                        message: dialogSuccess!,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: sending
+                    ? null
+                    : () => Navigator.of(dialogContext).pop(),
+                child: Text(dialogSuccess == null ? 'Cancel' : 'Done'),
+              ),
+              if (dialogSuccess == null)
+                FilledButton(
+                  key: const Key('recovery-submit-button'),
+                  onPressed: sending
+                      ? null
+                      : () async {
+                          final email = emailController.text
+                              .trim()
+                              .toLowerCase();
+                          if (!isHnuInstitutionalEmail(email)) {
+                            setDialogState(() {
+                              dialogError =
+                                  'Enter a valid @hnu.edu.ph email address.';
+                            });
+                            return;
+                          }
+                          setDialogState(() {
+                            sending = true;
+                            dialogError = null;
+                          });
+                          try {
+                            final handler = widget.onRequestPasswordRecovery;
+                            if (handler == null) {
+                              throw StateError(
+                                'Password recovery is not configured in this build.',
+                              );
+                            }
+                            await handler(email);
+                            if (context.mounted) {
+                              setDialogState(() {
+                                sending = false;
+                                dialogSuccess =
+                                    'If an eligible linked account matches '
+                                    'that address, a recovery link has been '
+                                    'sent.';
+                              });
+                            }
+                          } catch (_) {
+                            if (context.mounted) {
+                              setDialogState(() {
+                                sending = false;
+                                dialogError =
+                                    'Could not send recovery email right now. '
+                                    'Check your connection and try again.';
+                              });
+                            }
+                          }
+                        },
+                  child: Text(sending ? 'Sending…' : 'Send link'),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+    emailController.dispose();
   }
 
   @override
@@ -103,15 +268,17 @@ class _DashSignInViewState extends State<DashSignInView>
         ? const Color(0xFF3B384C)
         : const Color(0xFFD8D5E6);
 
+    final studentAuthEnabled = !widget.busy;
+
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: overlayStyle,
-      child: ColoredBox(
+      child: Material(
         color: canvas,
         child: SafeArea(
           child: LayoutBuilder(
             builder: (context, constraints) {
               final compactHeight = constraints.maxHeight < 560;
-              final panDistance = compactHeight ? 28.0 : 64.0;
+              final panDistance = compactHeight ? 24.0 : 52.0;
               final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
 
               return SingleChildScrollView(
@@ -146,22 +313,14 @@ class _DashSignInViewState extends State<DashSignInView>
                                 ),
                                 child: Transform.scale(
                                   scale: _logoScale.value,
-                                  child: const DashSplashMark(size: 88),
+                                  child: const DashSplashMark(size: 80),
                                 ),
-                              ),
-                            ),
-                            const SizedBox(height: DashSpace.lg),
-                            Text(
-                              'Use your verified @hnu.edu.ph Google Workspace account.',
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: scheme.onSurfaceVariant,
                               ),
                             ),
                             SizedBox(
                               height: compactHeight
-                                  ? DashSpace.xl
-                                  : DashSpace.xxxl,
+                                  ? DashSpace.lg
+                                  : DashSpace.xxl,
                             ),
                             Opacity(
                               opacity: _actionFade.value,
@@ -171,6 +330,137 @@ class _DashSignInViewState extends State<DashSignInView>
                                   crossAxisAlignment:
                                       CrossAxisAlignment.stretch,
                                   children: [
+                                    TextField(
+                                      key: const Key('student-id-field'),
+                                      controller: _studentIdController,
+                                      enabled: studentAuthEnabled,
+                                      autocorrect: false,
+                                      enableSuggestions: false,
+                                      textInputAction: TextInputAction.next,
+                                      onChanged: (_) {
+                                        if (_formError != null) {
+                                          setState(() => _formError = null);
+                                        }
+                                      },
+                                      decoration: InputDecoration(
+                                        labelText: 'Student ID',
+                                        border: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            DashRadius.md,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(height: DashSpace.md),
+                                    TextField(
+                                      key: const Key('password-field'),
+                                      controller: _passwordController,
+                                      enabled: studentAuthEnabled,
+                                      obscureText: _obscurePassword,
+                                      autofillHints: const [
+                                        AutofillHints.password,
+                                      ],
+                                      textInputAction: TextInputAction.done,
+                                      onChanged: (_) {
+                                        if (_formError != null) {
+                                          setState(() => _formError = null);
+                                        }
+                                      },
+                                      onSubmitted: (_) {
+                                        if (studentAuthEnabled) {
+                                          _submitStudentLogin();
+                                        }
+                                      },
+                                      decoration: InputDecoration(
+                                        labelText: 'Password',
+                                        border: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            DashRadius.md,
+                                          ),
+                                        ),
+                                        suffixIcon: IconButton(
+                                          tooltip: _obscurePassword
+                                              ? 'Show password'
+                                              : 'Hide password',
+                                          onPressed: () => setState(
+                                            () => _obscurePassword =
+                                                !_obscurePassword,
+                                          ),
+                                          icon: Icon(
+                                            _obscurePassword
+                                                ? Icons.visibility_outlined
+                                                : Icons.visibility_off_outlined,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    if (_formError != null) ...[
+                                      const SizedBox(height: DashSpace.sm),
+                                      Semantics(
+                                        liveRegion: true,
+                                        child: Text(
+                                          _formError!,
+                                          key: const Key(
+                                            'student-login-form-error',
+                                          ),
+                                          style: theme.textTheme.bodySmall
+                                              ?.copyWith(
+                                                color: scheme.error,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                        ),
+                                      ),
+                                    ],
+                                    const SizedBox(height: DashSpace.md),
+                                    FilledButton(
+                                      key: const Key('student-sign-in-button'),
+                                      onPressed: studentAuthEnabled
+                                          ? _submitStudentLogin
+                                          : null,
+                                      style: FilledButton.styleFrom(
+                                        minimumSize: const Size(48, 52),
+                                      ),
+                                      child: const Text('Sign in'),
+                                    ),
+                                    const SizedBox(height: DashSpace.xs),
+                                    Align(
+                                      alignment: Alignment.centerRight,
+                                      child: TextButton(
+                                        key: const Key(
+                                          'forgot-password-button',
+                                        ),
+                                        onPressed: studentAuthEnabled
+                                            ? _openRecoveryDialog
+                                            : null,
+                                        child: const Text('Forgot password?'),
+                                      ),
+                                    ),
+                                    const SizedBox(height: DashSpace.sm),
+                                    Row(
+                                      children: [
+                                        const Expanded(child: Divider()),
+                                        Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: DashSpace.md,
+                                          ),
+                                          child: Text(
+                                            'or',
+                                            style: theme.textTheme.bodySmall,
+                                          ),
+                                        ),
+                                        const Expanded(child: Divider()),
+                                      ],
+                                    ),
+                                    const SizedBox(height: DashSpace.md),
+                                    Text(
+                                      'Continue with Google after your @hnu.edu.ph account is linked.',
+                                      textAlign: TextAlign.center,
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                    ),
+                                    const SizedBox(height: DashSpace.md),
                                     FilledButton(
                                       key: const Key('google-sign-in-button'),
                                       onPressed: widget.busy

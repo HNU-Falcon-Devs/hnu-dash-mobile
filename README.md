@@ -46,14 +46,45 @@ Run:
 
 ```bash
 flutter pub get
-flutter run --dart-define=SUPABASE_URL=https://YOUR-PROJECT.supabase.co --dart-define=SUPABASE_PUBLISHABLE_KEY=YOUR-PUBLISHABLE-KEY
+flutter run \
+  --dart-define=SUPABASE_URL=https://YOUR-PROJECT.supabase.co \
+  --dart-define=SUPABASE_PUBLISHABLE_KEY=YOUR-PUBLISHABLE-KEY \
+  --dart-define=DASH_AUTH_API_URL=https://YOUR-DASH-WEB-ORIGIN
 ```
 
-Use only a Supabase publishable or supported public anon key, **never service-role credentials or Google client secrets**. Build-time defines are embedded into the client and are **not** secret storage. Missing or failed secure configuration disables sign-in and scanning.
+Use only a Supabase publishable or supported public anon key, **never service-role credentials or Google client secrets**. `DASH_AUTH_API_URL` points Student ID + DASH password login to the Web server's `/api/auth/student-login` route (`mode: "token"`); HTTPS is enforced for non-loopback origins. Build-time defines are embedded into the client and are **not** secret storage. Missing or failed secure configuration disables sign-in and scanning.
 
 An authorized operator must configure the Google OAuth provider in Supabase Auth / Google Cloud, permit **dev.hnudash.mobile://login-callback** under Supabase Authentication → URL Configuration → Redirect URLs, and enable the existing verified `@hnu.edu.ph` account policy. No hosted settings are changed by this repository. Existing Android application ID: `dev.hnudash.hnu_dash_mobile`; production identifier still requires approval.
 
 ## Authentication and secure storage
+
+Phase 5 (`DASH-AUTH-IMPLEMENTATION-001`, Backend R4 `7b229dd6d20377fccc1fbedcbc9eb9c09ac69051`) supports **exactly two** officer sign-in methods and preserves Mobile's officers-only boundary:
+
+1. **Student ID + DASH password** via `DASH_AUTH_API_URL` (`/api/auth/student-login` in `mode: "token"`). Mobile never bundles `service_role` or `SUPABASE_SECRET_KEY`.
+2. **Continue with Google** via `dev.hnudash.mobile://login-callback` for eligible, fully onboarded accounts with a verified linked `@hnu.edu.ph` Google identity.
+
+After sign-in, Mobile checks `my_dash_account_v1()` and routes incomplete accounts through the mandatory two-step `DashOnboardingView` before unlocking the officer workspace or QR scanner:
+
+1. **Replace password (`change_password`)** — set a private DASH password (>= 12 characters) and call `confirm_password_rotated_v1()`.
+2. **Link HNU Google (`link_hnu_google`)** — link a verified `@hnu.edu.ph` Google Workspace account and confirm with `sync_hnu_identity_link()`, with best-effort unlink rollback on `non_hnu_google`, `unverified_google_email`, or `conflict`.
+
+Session fencing (`fence_sessions_after_recovery_v1()` / `42501`) and onboarding gates **never delete** owner-scoped SQLCipher v5 local attendance records. Staff invitation pre-gates (`lib/staff_invitations.dart`) check linked verified `@hnu.edu.ph` Google identities rather than assuming pre-link `auth.users.email` equality, and organization Heads can select, appoint, and reactivate Staff from `list_staff_appointment_candidates_v1` inside `DashStaffAppointmentSheet` (no separate organization masterlist).
+
+### Phase 5 R1 additions
+
+- **Password recovery gating & session fencing (P5-01):** When Supabase emits `AuthChangeEvent.passwordRecovery`, Mobile gates the officer workspace with `DashRecoveryPasswordView` (`lib/ui/recovery_password_view.dart`) until the user enters a new password (`>= 12` characters) and `completePasswordRecovery(...)` confirms `fence_sessions_after_recovery_v1()` (`fenced == true`), signing out all other active sessions while preserving owner-scoped SQLCipher records.
+- **Institutional email promotion (P5-02):** Immediately after `sync_hnu_identity_link()` returns `status == "linked"`, Mobile calls `POST <DASH_AUTH_API_URL>/api/auth/promote-hnu-email` (HTTPS enforced except loopback) with a pinned authenticated bearer token and refreshes the Supabase session. If promotion fails or is pending, users remain on `DashOnboardingView` with **Retry email sync** rather than silently continuing on `@id.hnudash.invalid`.
+- **Head officer-management parity (P5-03):** For online organization Heads only (`lib/head_management.dart`, `lib/ui/event_management_sheet.dart`), Mobile adds read-only academic population chips, active Staff revocation with warning confirmation (`update_head_staff`), A2 draft event creation (`create_event_obligations_v2` with stable UUIDv4 `requestId` retained across retries), and a three-tab `DashEventManagementScreen` (edit details, checkpoints with obligation rules, preview/freeze roster, open event with zero-prepared acknowledgement, and event Staff assign/revoke). Platform Admin-exclusive workflows remain Web-only, and ordinary Staff see no management controls.
+
+### Phase 5 Mobile R2 reconciliation
+
+- **Recognizable assigned Staff identity (P5-R1-01):** `DashEventManagementScreen` and `DashOrganizationWorkspace` now display recognizable Staff names (and collision-resistant disambiguated labels when names are missing or duplicated) in event Staff assignment rows, revocation confirmations, and snackbars, reusing existing authorized Head identity lookups (`list_staff_candidates_v1(p_purpose: 'settlement')`, `list_staff_candidates_v1(p_purpose: 'event')`, `list_staff_appointment_candidates_v1`, and the signed-in officer's own account identity) with no new Backend RPCs.
+
+### Phase 5 Mobile R3 reconciliation
+
+- **Complete Staff name-resolution pagination:** `resolveAuthorizedStaffNames` (`lib/head_management.dart`) and `readOrganizationManagedStaff` now paginate through `list_staff_candidates_v1(p_purpose: 'settlement')` and `list_staff_appointment_candidates_v1` until all relevant unresolved Staff identities are resolved (early completion) or available pages are exhausted, while preserving duplicate-name disambiguation, named revocation confirmations, and distinct fallback identifiers (`Staff · <8>…<8>`) for departed or ineligible Staff whose names are unavailable through existing contracts.
+
+The exact 5-key `my_account_identity()` contract, SQLCipher v5 schema, `staff_user_id` UUID store keying, blocked-claim non-starvation, and offline evidence guarantees remain unchanged.
 
 The app remains on `supabase_flutter` **2.18.3**. It supplies the v2 `FlutterAuthClientOptions.localStorage` and `pkceAsyncStorage` interfaces using `flutter_secure_storage` 11.x. On Android, the plugin protects values with Android Keystore-backed encryption.
 
@@ -74,7 +105,7 @@ Android app backups are disabled. This prevents the encrypted attendance databas
 - Blocked (terminal conflict): SQLSTATE `23505` or `22023` marks immutable local evidence as `blocked`, visible to the owning Staff member with its original scan UUID for support/escalation. No retry, deletion, UUID reuse, or replacement capture of the same `(Staff, event, checkpoint, Student ID)` tuple is permitted. **Unrelated** captures can proceed when no pending records remain; blocked evidence stays prioritized in the recent-scan list. This avoids permanently disabling a Staff account without concealing unresolved submissions. Support must investigate the original UUID and Backend history; the app does not automatically repair or reconcile evidence.
 - Authorization failures are not bypassed. Backend RLS and RPC checks remain authoritative; mocked tests do not prove live Backend security.
 
-The Mobile client does not read or cache the frozen student roster, decide eligibility, use device time as proof of an open checkpoint, or mutate event state. It does not save camera images.
+The scanning/capture path and ordinary Staff do not read or cache the general frozen student roster, decide eligibility, use device time as proof of an open checkpoint, or mutate event state. Online organization Heads may manage A2 event configuration and lifecycle transitions exclusively through the authoritative Backend manager RPCs described above. Mobile never saves camera images.
 
 ## M4.3A synthetic offline foundation
 
