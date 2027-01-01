@@ -80,6 +80,10 @@ Session fencing (`fence_sessions_after_recovery_v1()` / `42501`) and onboarding 
 
 - **Recognizable assigned Staff identity (P5-R1-01):** `DashEventManagementScreen` and `DashOrganizationWorkspace` now display recognizable Staff names (and collision-resistant disambiguated labels when names are missing or duplicated) in event Staff assignment rows, revocation confirmations, and snackbars, reusing existing authorized Head identity lookups (`list_staff_candidates_v1(p_purpose: 'settlement')`, `list_staff_candidates_v1(p_purpose: 'event')`, `list_staff_appointment_candidates_v1`, and the signed-in officer's own account identity) with no new Backend RPCs.
 
+### Phase 5 Mobile R3 reconciliation
+
+- **Complete Staff name-resolution pagination:** `resolveAuthorizedStaffNames` (`lib/head_management.dart`) and `readOrganizationManagedStaff` now paginate through `list_staff_candidates_v1(p_purpose: 'settlement')` and `list_staff_appointment_candidates_v1` until all relevant unresolved Staff identities are resolved (early completion) or available pages are exhausted, while preserving duplicate-name disambiguation, named revocation confirmations, and distinct fallback identifiers (`Staff · <8>…<8>`) for departed or ineligible Staff whose names are unavailable through existing contracts.
+
 The exact 5-key `my_account_identity()` contract, SQLCipher v5 schema, `staff_user_id` UUID store keying, blocked-claim non-starvation, and offline evidence guarantees remain unchanged.
 
 The app remains on `supabase_flutter` **2.18.3**. It supplies the v2 `FlutterAuthClientOptions.localStorage` and `pkceAsyncStorage` interfaces using `flutter_secure_storage` 11.x. On Android, the plugin protects values with Android Keystore-backed encryption.

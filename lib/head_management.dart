@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'account_identity.dart';
 import 'entry_v2.dart';
 import 'offline_capture.dart';
 import 'scan_ingestion.dart';
@@ -891,6 +892,14 @@ abstract interface class HeadEventManagementGateway {
     bool Function() current,
   );
 
+  Future<List<EventStaffCandidate>> listSettlementStaffCandidates(
+    String owner,
+    String organizationId, {
+    int limit = 100,
+    int offset = 0,
+    required bool Function() current,
+  });
+
   Future<({String assignmentId})> assignEventStaff({
     required String owner,
     required String eventId,
@@ -919,15 +928,149 @@ Future<StaffScanSession> _requirePinnedSession({
   return auth;
 }
 
+/// Reads one page of eligible Staff from `list_staff_candidates_v1(p_purpose: 'settlement')`.
+Future<List<EventStaffCandidate>> readSettlementStaffCandidatesV1({
+  required SupabaseClient client,
+  required String owner,
+  required String organizationId,
+  required CurrentStaffSession session,
+  required bool Function() current,
+  int limit = 100,
+  int offset = 0,
+}) async {
+  final orgUuid = offlineUuid(organizationId);
+  if (limit < 1 || limit > 100 || offset < 0) {
+    throw RangeError('Invalid settlement Staff candidate pagination.');
+  }
+  final auth = await _requirePinnedSession(
+    owner: owner,
+    session: session,
+    current: current,
+  );
+  final raw = await pinnedV2DiscoveryRpc(client, 'list_staff_candidates_v1', {
+    'p_organization_id': orgUuid,
+    'p_purpose': 'settlement',
+    'p_event_id': null,
+    'p_limit': limit,
+    'p_offset': offset,
+  }, auth.accessToken);
+  if (!current()) throw StateError('Account context changed.');
+  if (raw is! List) {
+    throw const FormatException('Invalid settlement staff candidates.');
+  }
+  return List.unmodifiable(raw.map(EventStaffCandidate.parse).toList());
+}
+
+/// Paginates authorized settlement and appointment candidate lookups until all
+/// [targetUserIds] are resolved or available pages are exhausted.
+/// Fails closed if [current] becomes false mid-pagination.
+Future<Map<String, String>> resolveAuthorizedStaffNames({
+  required Set<String> targetUserIds,
+  Map<String, String> initialNames = const {},
+  Future<List<EventStaffCandidate>> Function(int limit, int offset)?
+  loadSettlementPage,
+  Future<StaffAppointmentCandidatePage> Function(int limit, int offset)?
+  loadAppointmentPage,
+  bool Function()? current,
+  int pageSize = 100,
+}) async {
+  if (pageSize < 1 || pageSize > 100) {
+    throw RangeError.range(pageSize, 1, 100, 'pageSize');
+  }
+  void ensureCurrent() {
+    if (current != null && !current()) {
+      throw StateError('Account context changed.');
+    }
+  }
+
+  ensureCurrent();
+  final resolved = <String, String>{};
+  initialNames.forEach((userId, name) {
+    final trimmed = name.trim();
+    if (trimmed.isNotEmpty) resolved[userId] = trimmed;
+  });
+  final remaining = targetUserIds
+      .where((id) => !resolved.containsKey(id))
+      .toSet();
+  if (remaining.isEmpty) {
+    return Map.unmodifiable(resolved);
+  }
+
+  if (loadSettlementPage != null && remaining.isNotEmpty) {
+    var offset = 0;
+    final seenIds = <String>{};
+    while (remaining.isNotEmpty) {
+      ensureCurrent();
+      List<EventStaffCandidate> page;
+      try {
+        page = await loadSettlementPage(pageSize, offset);
+      } catch (_) {
+        ensureCurrent();
+        break;
+      }
+      ensureCurrent();
+      if (page.isEmpty) break;
+      var progressed = false;
+      for (final candidate in page) {
+        if (seenIds.add(candidate.userId)) progressed = true;
+        final trimmed = candidate.fullName?.trim();
+        if (trimmed != null && trimmed.isNotEmpty) {
+          resolved[candidate.userId] = trimmed;
+          remaining.remove(candidate.userId);
+        }
+      }
+      if (remaining.isEmpty || page.length < pageSize || !progressed) break;
+      offset += page.length;
+    }
+  }
+
+  if (loadAppointmentPage != null && remaining.isNotEmpty) {
+    var offset = 0;
+    final seenIds = <String>{};
+    while (remaining.isNotEmpty) {
+      ensureCurrent();
+      StaffAppointmentCandidatePage page;
+      try {
+        page = await loadAppointmentPage(pageSize, offset);
+      } catch (_) {
+        ensureCurrent();
+        break;
+      }
+      ensureCurrent();
+      if (page.items.isEmpty) break;
+      var progressed = false;
+      for (final candidate in page.items) {
+        if (seenIds.add(candidate.userId)) progressed = true;
+        final trimmed = candidate.fullName.trim();
+        if (trimmed.isNotEmpty) {
+          resolved[candidate.userId] = trimmed;
+          remaining.remove(candidate.userId);
+        }
+      }
+      offset += page.items.length;
+      if (remaining.isEmpty ||
+          page.items.length < pageSize ||
+          offset >= page.total ||
+          !progressed) {
+        break;
+      }
+    }
+  }
+
+  return Map.unmodifiable(resolved);
+}
+
 /// Reads active/inactive memberships from `public.organization_memberships`
-/// with a pinned bearer header, enriching active Staff names from
-/// `list_staff_candidates_v1(p_purpose: 'settlement')` when available.
+/// with a pinned bearer header, enriching active Staff names across all pages
+/// of `list_staff_candidates_v1(p_purpose: 'settlement')` until resolved or
+/// exhausted.
 Future<List<ManagedStaffMember>> readOrganizationManagedStaff({
   required SupabaseClient client,
   required String owner,
   required String organizationId,
   required CurrentStaffSession session,
   required bool Function() current,
+  int settlementPageSize = 100,
 }) async {
   final orgUuid = offlineUuid(organizationId);
   final auth = await _requirePinnedSession(
@@ -942,33 +1085,28 @@ Future<List<ManagedStaffMember>> readOrganizationManagedStaff({
       .setHeader('Authorization', 'Bearer ${auth.accessToken}');
   if (!current()) throw StateError('Account context changed.');
 
-  final namesByUserId = <String, String>{};
-  try {
-    final rawCandidates = await pinnedV2DiscoveryRpc(
-      client,
-      'list_staff_candidates_v1',
-      {
-        'p_organization_id': orgUuid,
-        'p_purpose': 'settlement',
-        'p_event_id': null,
-        'p_limit': 100,
-        'p_offset': 0,
-      },
-      auth.accessToken,
-    );
-    if (!current()) throw StateError('Account context changed.');
-    if (rawCandidates is List) {
-      for (final item in rawCandidates) {
-        final parsed = EventStaffCandidate.parse(item);
-        if (parsed.fullName != null) {
-          namesByUserId[parsed.userId] = parsed.fullName!;
-        }
-      }
-    }
-  } catch (_) {
-    if (!current()) rethrow;
-    // Gracefully fall back so Heads can still revoke departed/ineligible Staff.
-  }
+  final targetStaffIds = <String>{
+    for (final row in rows)
+      if (row['role'] == 'staff' &&
+          row['active'] == true &&
+          row['user_id'] is String &&
+          row['user_id'] != owner)
+        row['user_id'] as String,
+  };
+  final namesByUserId = await resolveAuthorizedStaffNames(
+    targetUserIds: targetStaffIds,
+    loadSettlementPage: (limit, offset) => readSettlementStaffCandidatesV1(
+      client: client,
+      owner: owner,
+      organizationId: orgUuid,
+      session: session,
+      current: current,
+      limit: limit,
+      offset: offset,
+    ),
+    current: current,
+    pageSize: settlementPageSize,
+  );
 
   final members = rows
       .map(

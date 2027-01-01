@@ -578,7 +578,8 @@ class DashEventManagementScreen extends StatefulWidget {
   final String organizationName;
   final List<OrgPopulationPair> population;
   final Map<String, String> staffNames;
-  final Future<Map<String, String>> Function()? loadStaffNames;
+  final Future<Map<String, String>> Function(Set<String> targetUserIds)?
+  loadStaffNames;
   final Future<ManagedEventDetail> Function() loadEvent;
   final Future<void> Function({
     required String title,
@@ -650,27 +651,32 @@ class _DashEventManagementScreenState extends State<DashEventManagementScreen> {
       _error = null;
     });
     try {
-      final nameLoader = widget.loadStaffNames;
       final results = await Future.wait([
         widget.loadEvent(),
         widget.loadAssignments(),
-        if (nameLoader != null)
-          () async {
-            try {
-              return await nameLoader();
-            } catch (_) {
-              // Keep existing labels and distinct fallbacks if name lookup fails.
-              return const <String, String>{};
-            }
-          }(),
       ]);
+      final detail = results[0] as ManagedEventDetail;
+      final assignments = results[1] as List<EventStaffAssignment>;
+      final nameLoader = widget.loadStaffNames;
+      final unresolvedIds = {
+        for (final assignment in assignments)
+          if (!_staffNames.containsKey(assignment.staffUserId))
+            assignment.staffUserId,
+      };
+      var loadedNames = const <String, String>{};
+      if (nameLoader != null && unresolvedIds.isNotEmpty) {
+        try {
+          loadedNames = await nameLoader(unresolvedIds);
+        } catch (_) {
+          // Keep existing labels and distinct fallbacks if name lookup fails.
+          loadedNames = const <String, String>{};
+        }
+      }
       if (!mounted) return;
       setState(() {
-        _detail = results[0] as ManagedEventDetail;
-        _assignments = results[1] as List<EventStaffAssignment>;
-        if (nameLoader != null) {
-          _mergeStaffNames(results[2] as Map<String, String>);
-        }
+        _detail = detail;
+        _assignments = assignments;
+        _mergeStaffNames(loadedNames);
         _loading = false;
       });
     } catch (_) {

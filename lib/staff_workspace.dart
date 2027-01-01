@@ -664,6 +664,23 @@ class SupabaseStaffGateway
   );
 
   @override
+  Future<List<EventStaffCandidate>> listSettlementStaffCandidates(
+    String owner,
+    String organizationId, {
+    int limit = 100,
+    int offset = 0,
+    required bool Function() current,
+  }) => readSettlementStaffCandidatesV1(
+    client: client,
+    owner: owner,
+    organizationId: organizationId,
+    limit: limit,
+    offset: offset,
+    session: currentStaffSession,
+    current: () => account == owner && current(),
+  );
+
+  @override
   Future<({String assignmentId})> assignEventStaff({
     required String owner,
     required String eventId,
@@ -3423,45 +3440,35 @@ class _StaffWorkspaceState extends State<StaffWorkspace>
           organizationName: organization.name,
           population: population,
           staffNames: initialStaffNames,
-          loadStaffNames: () async {
-            final resolved = <String, String>{
-              if (ownerName != null && ownerName.trim().isNotEmpty)
-                owner: ownerName.trim(),
-            };
-            try {
-              final members = await gateway.listManagedStaff(
-                owner,
-                organization.organizationId,
-                current,
-              );
-              for (final member in members) {
-                if (member.fullName != null &&
-                    member.fullName!.trim().isNotEmpty) {
-                  resolved[member.userId] = member.fullName!.trim();
-                }
-              }
-            } catch (_) {
-              if (!current()) throw StateError('Account context changed.');
-            }
+          loadStaffNames: (targetUserIds) {
             final Object appointmentGateway = gateway;
-            if (appointmentGateway is HeadStaffManagementGateway) {
-              try {
-                final page = await appointmentGateway
-                    .listStaffAppointmentCandidates(
-                      owner,
-                      organization.organizationId,
-                      current: current,
-                    );
-                for (final candidate in page.items) {
-                  if (candidate.fullName.trim().isNotEmpty) {
-                    resolved[candidate.userId] = candidate.fullName.trim();
-                  }
-                }
-              } catch (_) {
-                if (!current()) throw StateError('Account context changed.');
-              }
-            }
-            return resolved;
+            return resolveAuthorizedStaffNames(
+              targetUserIds: targetUserIds,
+              initialNames: {
+                if (ownerName != null && ownerName.trim().isNotEmpty)
+                  owner: ownerName.trim(),
+              },
+              loadSettlementPage: (limit, offset) =>
+                  gateway.listSettlementStaffCandidates(
+                    owner,
+                    organization.organizationId,
+                    limit: limit,
+                    offset: offset,
+                    current: current,
+                  ),
+              loadAppointmentPage:
+                  appointmentGateway is HeadStaffManagementGateway
+                  ? (limit, offset) =>
+                        appointmentGateway.listStaffAppointmentCandidates(
+                          owner,
+                          organization.organizationId,
+                          limit: limit,
+                          offset: offset,
+                          current: current,
+                        )
+                  : null,
+              current: current,
+            );
           },
           loadEvent: () => gateway.getManagedEvent(owner, eventId, current),
           onUpdateDetails:

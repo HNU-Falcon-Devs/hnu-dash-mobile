@@ -57,7 +57,8 @@ ManagedEventDetail _detail({bool canAssign = true}) =>
 Widget _wrapEventScreen({
   required List<EventStaffAssignment> assignments,
   Map<String, String> staffNames = const {},
-  Future<Map<String, String>> Function()? loadStaffNames,
+  Future<Map<String, String>> Function(Set<String> targetUserIds)?
+  loadStaffNames,
   Future<List<EventStaffCandidate>> Function()? loadCandidates,
   Future<void> Function(String assignmentId)? onRevokeAssignment,
   Future<({String assignmentId})> Function(String staffUserId)? onAssignStaff,
@@ -181,7 +182,7 @@ void main() {
         await tester.pumpWidget(
           _wrapEventScreen(
             staffNames: const {_staff1: 'Marco Reyes'},
-            loadStaffNames: () async => const {
+            loadStaffNames: (_) async => const {
               _staff1: 'Marco Reyes',
               _staff2: 'Tala Santos',
             },
@@ -238,7 +239,7 @@ void main() {
       (tester) async {
         await tester.pumpWidget(
           _wrapEventScreen(
-            loadStaffNames: () async => throw Exception('offline'),
+            loadStaffNames: (_) async => throw Exception('offline'),
             assignments: [
               EventStaffAssignment(
                 assignmentId: _assign1,
