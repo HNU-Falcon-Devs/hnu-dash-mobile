@@ -1550,18 +1550,16 @@ class OfflineV2Controller {
     final claims = _store.unresolvedV2Claims(id);
     // Recover the exact attempted payloads first. A closed preparation may
     // permit those replays but must never admit a new queued upload.
+    // Blocked claims stay retained in SQLCipher and are never retried, but
+    // they must not starve remaining queued claims.
     final ordered = [
       ...claims.where((claim) => claim.state == V2ClaimState.attempted),
       if (!recoveryOnly)
-        ...claims.where((claim) => claim.state != V2ClaimState.attempted),
+        ...claims.where((claim) => claim.state == V2ClaimState.queued),
     ];
     var recoveredAttempt = false;
     for (final claim in ordered) {
       _ensureNetwork(epoch);
-      if (claim.state == V2ClaimState.blocked) {
-        if (recoveredAttempt) return;
-        throw V2RecoveryRestriction(V2RecoveryReason.uploadPaused);
-      }
       if (claim.state == V2ClaimState.queued && !status.permitsNewUpload) {
         if (recoveredAttempt) return;
         throw V2RecoveryRestriction(V2RecoveryReason.uploadPaused);

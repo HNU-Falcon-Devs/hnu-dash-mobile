@@ -1833,6 +1833,245 @@ void main() {
       },
     );
 
+    test('blocked claim never starves later queued claims and keeps completion blocked', () async {
+      await prepare();
+      start();
+      final blocked = await capture();
+      final second = await capture(id: 'SYNTHETIC-SECOND', qr: 3604200);
+      final third = await capture(id: 'SYNTHETIC-THIRD', qr: 3605200);
+      controller.stop();
+      backend.state = 'SYNCING';
+
+      // Live 23505 stops the current pass with PostgrestException and retains
+      // the blocked claim plus subsequent queued claims untouched.
+      backend.denySubmit = '23505';
+      await expectLater(
+        controller.sync(),
+        throwsA(
+          isA<PostgrestException>().having((e) => e.code, 'code', '23505'),
+        ),
+      );
+      expect(controller.counts!.blocked, 1);
+      expect(controller.counts!.queued, 2);
+      expect(controller.counts!.submitted, 0);
+      expect(backend.sent, [blocked.parameters]);
+
+      // On retry while uploads remain open, blocked evidence is retained and
+      // never retried, while later queued claims upload in order.
+      backend.denySubmit = null;
+      await controller.sync();
+      expect(backend.sent, [
+        blocked.parameters,
+        second.parameters,
+        third.parameters,
+      ]);
+      expect(controller.counts!.blocked, 1);
+      expect(controller.counts!.queued, 0);
+      expect(controller.counts!.attempted, 0);
+      expect(controller.counts!.submitted, 2);
+      expect(
+        store.unresolvedV2Claims(preparationV2).single.payload,
+        blocked.payload,
+      );
+      expect(
+        store.unresolvedV2Claims(preparationV2).single.state,
+        V2ClaimState.blocked,
+      );
+
+      // Completion accounting must still refuse while a blocked claim exists.
+      await expectLater(
+        controller.complete(2),
+        throwsA(
+          isA<V2RecoveryRestriction>().having(
+            (e) => e.reason,
+            'reason',
+            V2RecoveryReason.countMismatch,
+          ),
+        ),
+      );
+      expect(backend.completions, isEmpty);
+
+      // Calling sync() again with only blocked claims remaining is a no-op.
+      await controller.sync();
+      expect(backend.sent, [
+        blocked.parameters,
+        second.parameters,
+        third.parameters,
+      ]);
+      expect(controller.counts!.blocked, 1);
+    });
+
+    test('blocked claim before attempted and queued replays attempted first then uploads queued', () async {
+      await prepare();
+      start();
+      final blocked = await capture();
+      final attempted = await capture(id: 'SYNTHETIC-SECOND', qr: 3604200);
+      final queued = await capture(id: 'SYNTHETIC-THIRD', qr: 3605200);
+      controller.stop();
+      // Put claim 1 in blocked state and claim 2 in attempted state so
+      // unresolvedV2Claims(id) returns [blocked, attempted, queued].
+      store.markV2Attempted(blocked);
+      store.blockV2(blocked);
+      store.markV2Attempted(attempted);
+
+      backend.state = 'SYNCING';
+      await controller.sync();
+      expect(backend.sent, [attempted.parameters, queued.parameters]);
+      expect(controller.counts!.blocked, 1);
+      expect(controller.counts!.attempted, 0);
+      expect(controller.counts!.queued, 0);
+      expect(controller.counts!.submitted, 2);
+      expect(
+        store.unresolvedV2Claims(preparationV2).single.payload,
+        blocked.payload,
+      );
+      await expectLater(
+        controller.complete(2),
+        throwsA(
+          isA<V2RecoveryRestriction>().having(
+            (e) => e.reason,
+            'reason',
+            V2RecoveryReason.countMismatch,
+          ),
+        ),
+      );
+    });
+
+    test('blocked claim before attempted and queued respects recoveryOnly and sealed gates', () async {
+      await prepare();
+      start();
+      final blocked = await capture();
+      final attempted = await capture(id: 'SYNTHETIC-SECOND', qr: 3604200);
+      final queued = await capture(id: 'SYNTHETIC-THIRD', qr: 3605200);
+      controller.stop();
+      store.markV2Attempted(blocked);
+      store.blockV2(blocked);
+      store.markV2Attempted(attempted);
+
+      backend.state = 'SYNCING';
+      backend.claims[attempted.id] = attempted.payload;
+      backend.sealed = true;
+      await controller.sync(recoveryOnly: true);
+      expect(backend.sent, [attempted.parameters]);
+      expect(controller.counts!.blocked, 1);
+      expect(controller.counts!.attempted, 0);
+      expect(controller.counts!.submitted, 1);
+      expect(controller.counts!.queued, 1);
+
+      // With only blocked and queued remaining while sealed, sync() still
+      // refuses new queued upload and leaves blocked untouched.
+      await expectLater(
+        controller.sync(),
+        throwsA(
+          isA<V2RecoveryRestriction>().having(
+            (e) => e.reason,
+            'reason',
+            V2RecoveryReason.uploadPaused,
+          ),
+        ),
+      );
+      expect(backend.sent, [attempted.parameters]);
+      expect(
+        store
+            .unresolvedV2Claims(preparationV2)
+            .map((c) => (c.id, c.state))
+            .toList(),
+        [(blocked.id, V2ClaimState.blocked), (queued.id, V2ClaimState.queued)],
+      );
+    });
+
+    test('blocked claim before queued still respects 42501 revocation fence and cross-preparation isolation', () async {
+      await prepare();
+      start();
+      final blocked = await capture();
+      final second = await capture(id: 'SYNTHETIC-SECOND', qr: 3604200);
+      final third = await capture(id: 'SYNTHETIC-THIRD', qr: 3605200);
+      controller.stop();
+      store.markV2Attempted(blocked);
+      store.blockV2(blocked);
+
+      // Seed a separate preparation with its own queued claim to verify
+      // syncing preparationV2 never touches another preparation.
+      const otherEvent = '92000000-0000-4000-8000-000000000099';
+      const otherAssignment = '93000000-0000-4000-8000-000000000099';
+      const otherPrep = '94000000-0000-4000-8000-000000000099';
+      const otherCheckpoint = '95000000-0000-4000-8000-000000000099';
+      final otherScope = V2Scope(
+        eventId: otherEvent,
+        assignmentId: otherAssignment,
+        organizationId: organization,
+        checkpoints: [
+          OfflineCheckpoint(
+            otherCheckpoint,
+            'Other Gate',
+            'IN',
+            issued.add(const Duration(hours: 1)),
+            issued.add(const Duration(hours: 2)),
+          ),
+        ],
+      );
+      final otherRequest = store.reserveV2Request(
+        otherScope,
+        observation(1000),
+      );
+      store.saveV2Preparation(
+        otherRequest,
+        V2Preparation.parse(
+          {
+            ...prepResponse(otherRequest.id),
+            'preparation_id': otherPrep,
+            'event_id': otherEvent,
+            'assignment_id': otherAssignment,
+            'checkpoints': otherScope.checkpoints
+                .map((c) => c.toJson())
+                .toList(),
+          },
+          otherScope,
+          staffA,
+          otherRequest.id,
+        ),
+        V2Anchor(otherRequest.observation, observation(1400), 'original'),
+      );
+      final otherClaim = store.createV2Claim(
+        preparationId: otherPrep,
+        checkpointId: otherCheckpoint,
+        studentId: 'SYNTHETIC-OTHER',
+        qr: observation(3604200),
+        confirmation: observation(3604300),
+      );
+
+      // 42501 on second stops immediately, reverts second to queued, fences
+      // preparationV2, and never sends blocked or third or otherClaim.
+      backend.state = 'SYNCING';
+      backend.denySubmit = '42501';
+      await expectLater(
+        controller.sync(),
+        throwsA(
+          isA<PostgrestException>().having((e) => e.code, 'code', '42501'),
+        ),
+      );
+      expect(backend.sent, [second.parameters]);
+      expect(controller.counts!.blocked, 1);
+      expect(controller.counts!.queued, 2);
+      expect(controller.selected!.canCapture, isFalse);
+      expect(
+        store.unresolvedV2Claims(preparationV2).map((c) => (c.id, c.state)),
+        [
+          (blocked.id, V2ClaimState.blocked),
+          (second.id, V2ClaimState.queued),
+          (third.id, V2ClaimState.queued),
+        ],
+      );
+      expect(
+        store.unresolvedV2Claims(otherPrep).single.payload,
+        otherClaim.payload,
+      );
+      expect(
+        store.unresolvedV2Claims(otherPrep).single.state,
+        V2ClaimState.queued,
+      );
+    });
+
     test(
       'revocation retains the original evidence and stops capture',
       () async {
